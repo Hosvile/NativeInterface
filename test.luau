@@ -1,7 +1,7 @@
 -- Standalone UI exercise for interface/init.luau.
 -- Bundle: darklua process interface/test.luau build/interface-test.luau -c ./builder/debug.json
 
-local Library = loadstring(readfile("nativeinterface.lua"))()
+local Library = loadstring(game:HttpGet("https://raw.githubusercontent.com/Hosvile/NativeInterface/refs/heads/main/init.luau"))()
 
 local BrandIcon = "rbxassetid://105446948869784"
 
