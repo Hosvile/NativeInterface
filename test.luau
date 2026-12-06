@@ -1,12 +1,28 @@
 -- Standalone UI exercise for interface/init.luau.
 -- Bundle: darklua process interface/test.luau build/interface-test.luau -c ./builder/debug.json
+--
+-- Controls  one of each row, then Set* without rebuilding
+-- Lists     suffixes, saved SelectedOption, UpdateOptions, multi-select, capped panel
+-- Gates     lock on every row, keybind chips
+-- Layout    two sections, header and description, paragraph
+-- Window    hide, theme, toasts, search, destroy
+--
+-- Console lines are prefixed with [interface-test].
+-- Theme buttons write Native/Interface/settings.json.
 
 local Library = loadstring(game:HttpGet("https://raw.githubusercontent.com/Hosvile/NativeInterface/refs/heads/main/init.luau"))()
 
 local BrandIcon = "rbxassetid://105446948869784"
 
 local Memory = {
-	States = {},
+	States = {
+		Keybinds = {
+			InterfaceTestSaved = "J",
+		},
+		InterfaceTestRoute = {
+			SelectedOption = "Beta",
+		},
+	},
 }
 
 Memory.GetState = function(self, name, key)
@@ -28,6 +44,24 @@ Memory.SetState = function(self, name, key, value)
 	end
 
 	Bucket[key] = value
+end
+
+local Log = function(...)
+	print("[interface-test]", ...)
+end
+
+local Joined = function(options)
+	local Names = {}
+
+	for name, enabled in next, options do
+		if enabled then
+			Names[#Names + 1] = name
+		end
+	end
+
+	table.sort(Names)
+
+	return table.concat(Names, ", ")
 end
 
 local ResolveParent = function()
@@ -57,7 +91,45 @@ local Window = Root:CreateWindow({
 	BrandText = "Interface",
 	VersionText = "test",
 	Parent = ResolveParent(),
+	OnSettingsClick = function()
+		Log("settings click")
+	end,
 })
+
+local ThemeRoot = function()
+	local References = Window.References
+
+	if type(References) ~= "table" then
+		return nil
+	end
+
+	return References["ScreenGui"]
+end
+
+local Toast = function(title, description, kind, extra)
+	local Config = {
+		Title = title,
+		Description = description,
+		Kind = kind or "Info",
+		Duration = 4,
+	}
+
+	if extra then
+		for key, value in next, extra do
+			Config[key] = value
+		end
+	end
+
+	Window:CreateNotification(Config)
+end
+
+Library.OnWindowVisibilityChanged:Connect(function(window, visible)
+	if window ~= Window then
+		return
+	end
+
+	Log("visible", visible)
+end)
 
 local Controls = Window:CreateTab({
 	Text = "Controls",
@@ -66,20 +138,20 @@ local Controls = Window:CreateTab({
 	LayoutOrder = 1,
 })
 
-local Section = Controls:CreateSection()
+local ControlsSection = Controls:CreateSection()
 
-local Rows = Section:CreateSectionOption({
+local Rows = ControlsSection:CreateSectionOption({
 	Text = "Rows",
 	IsSelected = true,
 })
 
 local Group = Rows:CreateLabel({
 	Header = "Controls",
-	Description = "Search: InterfaceTestToggle",
+	Description = "Search: InterfaceTestToggle. Callbacks print when they run.",
 })
 
-Group:CreateParagraph({
-	Text = "Callbacks print to the console.",
+local Hint = Group:CreateParagraph({
+	Text = "Set* buttons below change these rows. The second argument false skips the callback.",
 })
 
 Group:CreateSeparator({})
@@ -89,7 +161,7 @@ local DemoToggle = Group:CreateToggle({
 	State = false,
 	Default = false,
 	Callback = function(state)
-		print("toggle", state)
+		Log("toggle", state)
 	end,
 })
 
@@ -105,44 +177,81 @@ local DemoSlider = Group:CreateSlider({
 			return
 		end
 
-		print("slider", value)
+		Log("slider", value)
 	end,
 })
 
-Group:CreateInput({
+local FineSlider = Group:CreateSlider({
+	Text = "Fine",
+	Min = 0,
+	Max = 1,
+	Value = 0.5,
+	Default = 0.5,
+	Increment = 0.1,
+	Callback = function(isDragging, value)
+		if isDragging then
+			return
+		end
+
+		Log("fine", value)
+	end,
+})
+
+local NameInput = Group:CreateInput({
 	Text = "Name",
 	Default = "Native",
 	PlaceholderText = "Type a name",
 	Callback = function(value, enterPressed)
 		if enterPressed then
-			print("input", value)
+			Log("input", value)
 		end
 	end,
 })
 
-Group:CreateColorPicker({
+Group:CreateInput({
+	Text = "Uppercase",
+	Default = "",
+	PlaceholderText = "Enter uppercases",
+	Callback = function(value, enterPressed)
+		if not enterPressed then
+			return
+		end
+
+		Log("uppercase", value)
+
+		return string.upper(value)
+	end,
+})
+
+Group:CreateInput({
+	Text = "Count",
+	Default = "1",
+	PlaceholderText = "Integer",
+	NumberOnly = true,
+	IntegerOnly = true,
+	Callback = function(value, enterPressed)
+		if enterPressed then
+			Log("count", value)
+		end
+	end,
+})
+
+local DemoColor = Group:CreateColorPicker({
 	Text = "Accent",
 	Default = Color3.fromRGB(235, 94, 94),
-	Callback = function(color)
-		print("color", math.round(color.R * 255), math.round(color.G * 255), math.round(color.B * 255))
+	Callback = function(color, fromUser)
+		Log("color", math.round(color.R * 255), math.round(color.G * 255), math.round(color.B * 255), fromUser)
 	end,
 })
 
 local DemoDropdown = Group:CreateDropdown({
 	Text = "Route",
-	StateKey = "InterfaceTestRoute",
 	MultiSelect = false,
 	FitDropdownHeight = true,
-	-- Keys are the saved values. Suffixes are painted with the first row build.
 	Options = {
 		Alpha = true,
 		Beta = false,
 		Gamma = false,
-	},
-	Suffixes = {
-		Alpha = "C$ 1,250",
-		Beta = "C$ 40,000",
-		Gamma = "C$ 500,000",
 	},
 	Default = {
 		Alpha = true,
@@ -150,11 +259,11 @@ local DemoDropdown = Group:CreateDropdown({
 		Gamma = false,
 	},
 	Callback = function(option, enabled)
-		print("dropdown", option, enabled)
+		Log("dropdown", option, enabled)
 	end,
 })
 
-Group:CreateMode({
+local DemoMode = Group:CreateMode({
 	Text = "Pace",
 	Options = {
 		Fast = true,
@@ -165,8 +274,8 @@ Group:CreateMode({
 		Safe = false,
 	},
 	Modes = { "Fast", "Safe" },
-	Callback = function(modeName, enabled)
-		print("mode", modeName, enabled)
+	Callback = function(modeName, fromUser, options)
+		Log("mode", modeName, fromUser, Joined(options))
 	end,
 })
 
@@ -176,129 +285,851 @@ local Actions = Rows:CreateLabel({
 })
 
 Actions:CreateButton({
-	Text = "Flip toggle",
+	Text = "Flip toggle, skip callback",
 	Callback = function()
+		DemoToggle:SetText("InterfaceTestToggle (renamed)")
 		DemoToggle:SetState(not DemoToggle.config.State, false)
 	end,
 })
 
 Actions:CreateButton({
-	Text = "Slider to 75",
+	Text = "Flip toggle, fire callback",
 	Callback = function()
+		DemoToggle:SetState(not DemoToggle.config.State, true)
+	end,
+})
+
+Actions:CreateButton({
+	Text = "Slider to 75, skip callback",
+	Callback = function()
+		DemoSlider:SetText("Speed (75)")
 		DemoSlider:SetValue(75, false)
 	end,
 })
 
 Actions:CreateButton({
-	Text = "Select Beta",
+	Text = "Fine to 0.3, fire callback",
 	Callback = function()
+		FineSlider:SetValue(0.3, true)
+	end,
+})
+
+Actions:CreateButton({
+	Text = "Name to Native",
+	Callback = function()
+		NameInput:SetText("Name (set)")
+		NameInput:UpdateInput("Native")
+	end,
+})
+
+Actions:CreateButton({
+	Text = "Color green, skip callback",
+	Callback = function()
+		DemoColor:SetText("Accent (green)")
+		DemoColor:SetValue(Color3.fromRGB(100, 200, 80), false)
+	end,
+})
+
+Actions:CreateButton({
+	Text = "Color from table, fire callback",
+	Callback = function()
+		DemoColor:SetValue({ R = 40, G = 120, B = 220 }, true)
+	end,
+})
+
+Actions:CreateButton({
+	Text = "Open color picker",
+	Callback = function()
+		DemoColor:OpenPopover()
+	end,
+})
+
+Actions:CreateButton({
+	Text = "Close color picker",
+	Callback = function()
+		DemoColor:ClosePopover(false)
+	end,
+})
+
+Actions:CreateButton({
+	Text = "Select Beta, skip callback",
+	Callback = function()
+		DemoDropdown:SetText("Route (Beta)")
 		DemoDropdown:SetSelected("Beta", false)
 	end,
 })
 
 Actions:CreateButton({
-	Text = "Info toast",
+	Text = "Select Gamma, fire callback",
 	Callback = function()
-		Window:CreateNotification({
-			Title = "Interface test",
-			Description = "Info toast.",
-			Kind = "Info",
-			Duration = 3,
-		})
+		DemoDropdown:SetSelected("Gamma", true)
 	end,
 })
 
 Actions:CreateButton({
-	Text = "Error toast",
+	Text = "Select Safe",
 	Callback = function()
-		Window:CreateNotification({
-			Title = "Interface test",
-			Description = "Error toast.",
-			Kind = "Error",
-			Duration = 3,
-		})
+		DemoMode:SetText("Pace (Safe)")
+		DemoMode:SelectMode("Safe")
 	end,
 })
 
-local Gates = Section:CreateSectionOption({
-	Text = "Lock",
-	IsSelected = false,
-})
-
-local GateLabel = Gates:CreateLabel({
-	Header = "Lock and keybind",
-	Description = "The first toggle starts locked. The second defaults to K.",
-})
-
-local LockedToggle = GateLabel:CreateToggle({
-	Text = "Locked row",
-	State = false,
-	Default = false,
-	Locked = true,
-	LockReason = "Unlock to use",
-	Callback = function(state)
-		print("locked toggle", state)
-	end,
-})
-
-GateLabel:CreateButton({
-	Text = "Unlock",
+Actions:CreateButton({
+	Text = "Rewrite paragraph",
 	Callback = function()
-		LockedToggle:SetLocked(false)
+		Hint:SetText("Paragraph text replaced with SetText. The row grows with the copy.")
 	end,
 })
 
-GateLabel:CreateButton({
-	Text = "Lock again",
-	Callback = function()
-		LockedToggle:SetLocked(true, "Unlock to use")
-	end,
-})
-
-local HotkeyToggle = GateLabel:CreateToggle({
-	Text = "Hotkey row",
-	State = false,
-	Default = false,
-	Callback = function(state)
-		print("hotkey toggle", state)
-	end,
-})
-
-Library.AttachKeybind("InterfaceTestHotkey", "CreateToggle", HotkeyToggle, Enum.KeyCode.K)
-
-local WindowTab = Window:CreateTab({
-	Text = "Window",
+local Lists = Window:CreateTab({
+	Text = "Lists",
 	IsSelected = false,
 	Asset = BrandIcon,
 	LayoutOrder = 2,
 })
 
+local ListsSection = Lists:CreateSection()
+
+local CatalogPage = ListsSection:CreateSectionOption({
+	Text = "Catalog",
+	IsSelected = true,
+})
+
+local Catalog = CatalogPage:CreateLabel({
+	Header = "Suffix and saved choice",
+	Description = "Keys stay Alpha, Beta, Gamma. Prices are suffixes. Saved SelectedOption is Beta and applies on UpdateOptions.",
+})
+
+local CatalogDropdown = Catalog:CreateDropdown({
+	Text = "Shop",
+	StateKey = "InterfaceTestRoute",
+	MultiSelect = false,
+	FitDropdownHeight = true,
+	Options = {
+		Alpha = true,
+		Beta = false,
+		Gamma = false,
+	},
+	Suffixes = {
+		Alpha = "C$ 1,250",
+		Beta = "C$ 40,000",
+		Gamma = "C$ 500,000",
+	},
+	Callback = function(option, enabled)
+		Log("shop", option, enabled)
+
+		if enabled and option ~= "__all" then
+			Memory:SetState("InterfaceTestRoute", "SelectedOption", option)
+		end
+	end,
+})
+
+Catalog:CreateButton({
+	Text = "Apply saved route",
+	Callback = function()
+		CatalogDropdown:UpdateOptions({
+			Alpha = false,
+			Beta = false,
+			Gamma = false,
+		}, true, {
+			Alpha = "C$ 1,250",
+			Beta = "C$ 40,000",
+			Gamma = "C$ 500,000",
+		})
+	end,
+})
+
+Catalog:CreateButton({
+	Text = "Add Delta",
+	Callback = function()
+		CatalogDropdown:UpdateOptions({
+			Delta = false,
+		}, false, {
+			Delta = "C$ 9",
+		})
+	end,
+})
+
+Catalog:CreateButton({
+	Text = "Replace with Alpha and Delta",
+	Callback = function()
+		CatalogDropdown:UpdateOptions({
+			Alpha = true,
+			Delta = false,
+		}, true, {
+			Alpha = "kept",
+			Delta = "new",
+		})
+	end,
+})
+
+Catalog:CreateButton({
+	Text = "Suffix Beta to C$ 1",
+	Callback = function()
+		local Beta = CatalogDropdown.OptionsLookUp.Beta
+
+		if not Beta then
+			Log("shop", "Beta row is not built yet")
+			return
+		end
+
+		Beta:SetSuffix("C$ 1")
+	end,
+})
+
+Catalog:CreateButton({
+	Text = "Clear Beta suffix",
+	Callback = function()
+		local Beta = CatalogDropdown.OptionsLookUp.Beta
+
+		if not Beta then
+			Log("shop", "Beta row is not built yet")
+			return
+		end
+
+		Beta:SetSuffix("")
+	end,
+})
+
+local MultiPage = ListsSection:CreateSectionOption({
+	Text = "Multi",
+	IsSelected = false,
+})
+
+local Multi = MultiPage:CreateLabel({
+	Header = "Multi-select",
+	Description = "Several options can stay on. Select All lives in the panel.",
+})
+
+local MultiDropdown = Multi:CreateDropdown({
+	Text = "Flags",
+	MultiSelect = true,
+	FitDropdownHeight = true,
+	Options = {
+		Cast = true,
+		Shake = true,
+		Reel = false,
+		Sell = false,
+	},
+	Callback = function(option, enabled, options)
+		Log("flags", option, enabled, Joined(options))
+	end,
+})
+
+Multi:CreateButton({
+	Text = "Turn on Sell",
+	Callback = function()
+		MultiDropdown:SetSelected("Sell", true)
+	end,
+})
+
+local ScrollPage = ListsSection:CreateSectionOption({
+	Text = "Scroll",
+	IsSelected = false,
+})
+
+local Scroll = ScrollPage:CreateLabel({
+	Header = "Capped panel",
+	Description = "Fit is off. Max height is 96. Search the box for needle.",
+})
+
+Scroll:CreateDropdown({
+	Text = "Fish",
+	MultiSelect = false,
+	FitDropdownHeight = false,
+	MaxDropdownHeight = 96,
+	Options = {
+		Trout = true,
+		Bass = false,
+		Carp = false,
+		Pike = false,
+		Eel = false,
+		Cod = false,
+		Tuna = false,
+		Marlin = false,
+		Halibut = false,
+		Salmon = false,
+	},
+	Suffixes = {
+		Marlin = "needle",
+	},
+	Callback = function(option, enabled)
+		Log("fish", option, enabled)
+	end,
+})
+
+local Gates = Window:CreateTab({
+	Text = "Gates",
+	IsSelected = false,
+	Asset = BrandIcon,
+	LayoutOrder = 3,
+})
+
+local GatesSection = Gates:CreateSection()
+
+local LockPage = GatesSection:CreateSectionOption({
+	Text = "Lock",
+	IsSelected = true,
+})
+
+local LockLabel = LockPage:CreateLabel({
+	Header = "Locked rows",
+	Description = "Search: InterfaceTestLock. A lock reason blocks the row. The first toggle was created on, then forced off.",
+})
+
+local Locked = {}
+
+local Remember = function(row, reason)
+	Locked[#Locked + 1] = {
+		Row = row,
+		Reason = reason,
+	}
+
+	return row
+end
+
+Remember(LockLabel:CreateToggle({
+	Text = "InterfaceTestLock",
+	State = true,
+	Default = true,
+	Locked = true,
+	LockReason = "Created on, forced off",
+	Callback = function(state)
+		Log("forced", state)
+	end,
+}), "Created on, forced off")
+
+Remember(LockLabel:CreateButton({
+	Text = "Locked button",
+	Locked = true,
+	LockReason = "Button locked",
+	Callback = function()
+		Log("locked button")
+	end,
+}), "Button locked")
+
+Remember(LockLabel:CreateToggle({
+	Text = "Locked toggle",
+	State = false,
+	Default = false,
+	Locked = true,
+	LockReason = "Toggle locked",
+	Callback = function(state)
+		Log("locked toggle", state)
+	end,
+}), "Toggle locked")
+
+Remember(LockLabel:CreateSlider({
+	Text = "Locked slider",
+	Min = 0,
+	Max = 10,
+	Value = 4,
+	Default = 4,
+	Increment = 1,
+	Locked = true,
+	LockReason = "Slider locked",
+	Callback = function() end,
+}), "Slider locked")
+
+Remember(LockLabel:CreateInput({
+	Text = "Locked input",
+	Default = "nope",
+	Locked = true,
+	LockReason = "Input locked",
+	Callback = function() end,
+}), "Input locked")
+
+Remember(LockLabel:CreateColorPicker({
+	Text = "Locked color",
+	Default = Color3.fromRGB(235, 94, 94),
+	Locked = true,
+	LockReason = "Color locked",
+	Callback = function() end,
+}), "Color locked")
+
+Remember(LockLabel:CreateDropdown({
+	Text = "Locked list",
+	Options = {
+		One = true,
+		Two = false,
+	},
+	Locked = true,
+	LockReason = "List locked",
+	Callback = function() end,
+}), "List locked")
+
+local LockedMode = Remember(LockLabel:CreateMode({
+	Text = "Locked pace",
+	Options = {
+		Fast = true,
+		Safe = false,
+	},
+	Modes = { "Fast", "Safe" },
+	Locked = true,
+	LockReason = "Mode locked",
+	Callback = function(modeName)
+		Log("locked mode", modeName)
+	end,
+}), "Mode locked")
+
+LockLabel:CreateButton({
+	Text = "Select Safe while locked",
+	Callback = function()
+		LockedMode:SelectMode("Safe")
+		Log("select while locked returned")
+	end,
+})
+
+LockLabel:CreateButton({
+	Text = "Unlock all",
+	Callback = function()
+		for index = 1, #Locked do
+			Locked[index].Row:SetLocked(false)
+		end
+	end,
+})
+
+LockLabel:CreateButton({
+	Text = "Lock all again",
+	Callback = function()
+		for index = 1, #Locked do
+			local Entry = Locked[index]
+
+			Entry.Row:SetLocked(true, Entry.Reason)
+		end
+	end,
+})
+
+local KeyPage = GatesSection:CreateSectionOption({
+	Text = "Keys",
+	IsSelected = false,
+})
+
+local KeyLabel = KeyPage:CreateLabel({
+	Header = "Keybinds",
+	Description = "Chips need a keyboard or gamepad. Touch skips AttachKeybind. Click a chip, then press a key. Escape cancels. Backspace clears.",
+})
+
+local HotkeyToggle = KeyLabel:CreateToggle({
+	Text = "Default K",
+	State = false,
+	Default = false,
+	Callback = function(state)
+		Log("hotkey", state)
+	end,
+})
+
+Library.AttachKeybind("InterfaceTestHotkey", "CreateToggle", HotkeyToggle, Enum.KeyCode.K)
+
+local SavedToggle = KeyLabel:CreateToggle({
+	Text = "Saved bind",
+	State = false,
+	Default = false,
+	Callback = function(state)
+		Log("saved bind", state)
+	end,
+})
+
+Library.AttachKeybind("InterfaceTestSaved", "CreateToggle", SavedToggle, Enum.KeyCode.H)
+
+local EmptyToggle = KeyLabel:CreateToggle({
+	Text = "Empty chip",
+	State = false,
+	Default = false,
+	Callback = function(state)
+		Log("empty chip", state)
+	end,
+})
+
+Library.AttachKeybind("InterfaceTestEmpty", "CreateToggle", EmptyToggle, true)
+
+local StringButton = KeyLabel:CreateButton({
+	Text = "String key G",
+	Callback = function()
+		Log("string key")
+	end,
+})
+
+Library.AttachKeybind("InterfaceTestString", "CreateButton", StringButton, "G")
+
+local ButtonHotkey = KeyLabel:CreateButton({
+	Text = "Button key T",
+	Callback = function()
+		Log("button key")
+	end,
+})
+
+Library.AttachKeybind("InterfaceTestButton", "CreateButton", ButtonHotkey, Enum.KeyCode.T)
+
+local FirstDuplicate = KeyLabel:CreateToggle({
+	Text = "Duplicate first",
+	State = false,
+	Default = false,
+	Callback = function(state)
+		Log("duplicate first", state)
+	end,
+})
+
+local SecondDuplicate = KeyLabel:CreateToggle({
+	Text = "Duplicate second",
+	State = false,
+	Default = false,
+	Callback = function(state)
+		Log("duplicate second", state)
+	end,
+})
+
+Library.AttachKeybind("InterfaceTestDuplicateFirst", "CreateToggle", FirstDuplicate, Enum.KeyCode.U)
+Library.AttachKeybind("InterfaceTestDuplicateSecond", "CreateToggle", SecondDuplicate, Enum.KeyCode.U)
+
+KeyLabel:CreateButton({
+	Text = "Rebind K row to L",
+	Callback = function()
+		Library.ApplySavedKeybind("InterfaceTestHotkey", "L")
+	end,
+})
+
+KeyLabel:CreateButton({
+	Text = "Print saved state",
+	Callback = function()
+		Log("route", Memory:GetState("InterfaceTestRoute", "SelectedOption"))
+		Log("hotkey", Memory:GetState("Keybinds", "InterfaceTestHotkey"))
+		Log("saved", Memory:GetState("Keybinds", "InterfaceTestSaved"))
+		Log("empty", Memory:GetState("Keybinds", "InterfaceTestEmpty"))
+		Log("duplicate first", Memory:GetState("Keybinds", "InterfaceTestDuplicateFirst"))
+		Log("duplicate second", Memory:GetState("Keybinds", "InterfaceTestDuplicateSecond"))
+	end,
+})
+
+local Layout = Window:CreateTab({
+	Text = "Layout",
+	IsSelected = false,
+	Asset = BrandIcon,
+	LayoutOrder = 4,
+})
+
+local LeftSection = Layout:CreateSection()
+
+local LeftPage = LeftSection:CreateSectionOption({
+	Text = "Copy",
+	IsSelected = true,
+})
+
+local CopyLabel = LeftPage:CreateLabel({
+	Header = "With subtitle",
+	Description = "Search: InterfaceTestLayout. Description sits under the header.",
+})
+
+local CopyParagraph = CopyLabel:CreateParagraph({
+	Text = "Read-only paragraph. SetText replaces this line and the row height follows the text.",
+})
+
+CopyLabel:CreateSeparator({})
+
+CopyLabel:CreateButton({
+	Text = "Clear description",
+	Callback = function()
+		CopyLabel:SetDescription("")
+	end,
+})
+
+CopyLabel:CreateButton({
+	Text = "Restore header and description",
+	Callback = function()
+		CopyLabel:SetHeader("With subtitle (updated)")
+		CopyLabel:SetDescription("Description restored via SetHeader and SetDescription.")
+	end,
+})
+
+CopyLabel:CreateButton({
+	Text = "Longer paragraph",
+	Callback = function()
+		CopyParagraph:SetText("Longer paragraph. Wrapped lines should grow the row instead of clipping the last line off the card.")
+	end,
+})
+
+local RightSection = Layout:CreateSection()
+
+local RightPage = RightSection:CreateSectionOption({
+	Text = "Plain",
+	IsSelected = true,
+})
+
+RightPage:CreateLabel({
+	Header = "No subtitle",
+	Description = "",
+})
+
+local WindowTab = Window:CreateTab({
+	Text = "Window",
+	IsSelected = false,
+	Asset = BrandIcon,
+	LayoutOrder = 5,
+})
+
 local WindowSection = WindowTab:CreateSection()
 
-local WindowPage = WindowSection:CreateSectionOption({
+local VisibilityPage = WindowSection:CreateSectionOption({
 	Text = "Visibility",
 	IsSelected = true,
 })
 
-local WindowLabel = WindowPage:CreateLabel({
+local Visibility = VisibilityPage:CreateLabel({
 	Header = "Window",
-	Description = "Hide and show this menu.",
+	Description = "Hide leaves the restore chip. Show, maximize, and minimize all print visible.",
 })
 
-WindowLabel:CreateButton({
+Visibility:CreateButton({
 	Text = "Hide",
 	Callback = function()
 		Window:SetVisible(false)
 	end,
 })
 
-WindowLabel:CreateButton({
+Visibility:CreateButton({
 	Text = "Show",
 	Callback = function()
 		Window:SetVisible(true)
 	end,
 })
 
-print("Interface test ready")
+Visibility:CreateButton({
+	Text = "Minimize",
+	Callback = function()
+		Window:Minimize()
+	end,
+})
+
+Visibility:CreateButton({
+	Text = "Maximize",
+	Callback = function()
+		Window:Maximize()
+	end,
+})
+
+Visibility:CreateButton({
+	Text = "Toggle chip path",
+	Callback = function()
+		Window:Updated()
+	end,
+})
+
+local ThemePage = WindowSection:CreateSectionOption({
+	Text = "Theme",
+	IsSelected = false,
+})
+
+local ThemeLabel = ThemePage:CreateLabel({
+	Header = "Appearance",
+	Description = "Writes Native/Interface/settings.json. The gear button also prints settings click.",
+})
+
+ThemeLabel:CreateButton({
+	Text = "Theme Dark",
+	Callback = function()
+		Library.Theme.SetTheme("Dark", ThemeRoot())
+	end,
+})
+
+ThemeLabel:CreateButton({
+	Text = "Theme Midnight",
+	Callback = function()
+		Library.Theme.SetTheme("Midnight", ThemeRoot())
+	end,
+})
+
+ThemeLabel:CreateButton({
+	Text = "Theme Graphite",
+	Callback = function()
+		Library.Theme.SetTheme("Graphite", ThemeRoot())
+	end,
+})
+
+ThemeLabel:CreateButton({
+	Text = "Accent Rose",
+	Callback = function()
+		Library.Theme.SetAccent("Rose", ThemeRoot())
+	end,
+})
+
+ThemeLabel:CreateButton({
+	Text = "Accent Blue",
+	Callback = function()
+		Library.Theme.SetAccent("Blue", ThemeRoot())
+	end,
+})
+
+ThemeLabel:CreateButton({
+	Text = "Custom accent",
+	Callback = function()
+		Library.Theme.SetCustomAccent(Color3.fromRGB(255, 120, 40), ThemeRoot())
+	end,
+})
+
+ThemeLabel:CreateButton({
+	Text = "Primary Slate",
+	Callback = function()
+		Library.Theme.SetPrimary("Slate", ThemeRoot())
+	end,
+})
+
+ThemeLabel:CreateButton({
+	Text = "Primary Blue",
+	Callback = function()
+		Library.Theme.SetPrimary("Blue", ThemeRoot())
+	end,
+})
+
+ThemeLabel:CreateButton({
+	Text = "Opacity Solid",
+	Callback = function()
+		Library.Theme.SetOpacity("Solid", ThemeRoot())
+	end,
+})
+
+ThemeLabel:CreateButton({
+	Text = "Opacity Glass",
+	Callback = function()
+		Library.Theme.SetOpacity("Glass", ThemeRoot())
+	end,
+})
+
+ThemeLabel:CreateButton({
+	Text = "Scale 85%",
+	Callback = function()
+		Library.Theme.SetScale(0.85)
+	end,
+})
+
+ThemeLabel:CreateButton({
+	Text = "Scale 100%",
+	Callback = function()
+		Library.Theme.SetScale(1)
+	end,
+})
+
+ThemeLabel:CreateButton({
+	Text = "Read accent",
+	Callback = function()
+		local Accent = Library.Theme.GetAccent()
+
+		Toast("Accent", string.format("%d, %d, %d", math.round(Accent.R * 255), math.round(Accent.G * 255), math.round(Accent.B * 255)))
+	end,
+})
+
+local ToastPage = WindowSection:CreateSectionOption({
+	Text = "Toasts",
+	IsSelected = false,
+})
+
+local ToastLabel = ToastPage:CreateLabel({
+	Header = "Toasts",
+	Description = "Search: InterfaceTestToast. Three stay on screen. A fourth drops the oldest.",
+})
+
+ToastLabel:CreateButton({
+	Text = "Info toast",
+	Callback = function()
+		Toast("InterfaceTestToast", "Info kind, blue accent.", "Info")
+	end,
+})
+
+ToastLabel:CreateButton({
+	Text = "Error toast",
+	Callback = function()
+		Toast("InterfaceTestToast", "Error kind, red accent.", "Error")
+	end,
+})
+
+ToastLabel:CreateButton({
+	Text = "Toast with OK",
+	Callback = function()
+		Toast("Needs a rod", "Press OK to dismiss.", "Info", {
+			CallbackText = "OK",
+			Duration = 6,
+			Callback = function()
+				Log("toast action")
+			end,
+		})
+	end,
+})
+
+ToastLabel:CreateButton({
+	Text = "Custom accent toast",
+	Callback = function()
+		Toast("Custom accent", "Green gradient passed in.", "Info", {
+			Accent = ColorSequence.new(Color3.fromRGB(72, 196, 140), Color3.fromRGB(40, 120, 90)),
+		})
+	end,
+})
+
+ToastLabel:CreateButton({
+	Text = "Stack 4",
+	Callback = function()
+		for index = 1, 4 do
+			Toast("Stack " .. index, "Max 3 visible.", "Info", {
+				Duration = 8,
+			})
+		end
+	end,
+})
+
+local SearchPage = WindowSection:CreateSectionOption({
+	Text = "Search",
+	IsSelected = false,
+})
+
+local SearchLabel = SearchPage:CreateLabel({
+	Header = "Search target",
+	Description = "Nav search: InterfaceTestSearchUnique. Up and Down move, Enter opens, Escape closes.",
+})
+
+SearchLabel:CreateToggle({
+	Text = "InterfaceTestSearchUnique",
+	State = false,
+	Default = false,
+	Callback = function(state)
+		Log("search row", state)
+	end,
+})
+
+local TeardownPage = WindowSection:CreateSectionOption({
+	Text = "Teardown",
+	IsSelected = false,
+})
+
+local Teardown = TeardownPage:CreateLabel({
+	Header = "Destroy",
+	Description = "Destroy one row, or tear the whole menu down. Run the script again after the window goes.",
+})
+
+local Disposable = Teardown:CreateButton({
+	Text = "Disposable row",
+	Callback = function()
+		Log("disposable")
+	end,
+})
+
+Teardown:CreateButton({
+	Text = "Destroy disposable row",
+	Callback = function()
+		if not Disposable then
+			Log("disposable already gone")
+			return
+		end
+
+		Disposable:Destroy()
+		Disposable = nil
+	end,
+})
+
+Teardown:CreateButton({
+	Text = "Destroy window",
+	Callback = function()
+		Window:Destroy()
+	end,
+})
+
+Log("ready", "keybinds", Library.KeybindInputAvailable())
 
 return Window
