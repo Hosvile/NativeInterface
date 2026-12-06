@@ -354,14 +354,15 @@ return LPH_JIT_MAX(function()
 
 		METHOD option:UpdateLayoutOrder()
 		METHOD option:UpdateState() - reads and writes ConfigOptions[config.Text]
-		METHOD option:SetSuffix(suffix?) - paint or clear the right-side label
+		METHOD option:SetSuffix(suffix?) - paint or clear the label beside the name
 		METHOD option:CleanUp()
 
 		CONFIG: Text, State, LayoutOrder?, Callback?, Suffix?
 		        Text is the option key (same rules as Options keys above).
-		        Suffix is the right-side label only. nil or "" hides it and
-		        restores the name label width. A non-empty string right-aligns
-		        that text, narrows the name, and truncates the name if needed.
+		        Suffix is the label beside the option name. nil or "" hides it
+		        and restores the name label width. A non-empty string sits just
+		        after the name. A long name or suffix truncates so both stay
+		        on the row, clear of the scrollbar and Unselect All.
 		        SetSuffix is what UpdateOptions calls for rows that already exist.
 		        Rows built later read the same suffix from the dropdown map.
 
@@ -639,7 +640,7 @@ return LPH_JIT_MAX(function()
 		}
 
 		Expected:
-		  • One create. The row is built once, name on the left and price on the right.
+		  • One create. The row is built once, with the price just after the name.
 		  • Click, Callback, and SelectedOption receive "Wicked Fang Rod", not the price.
 		  • Search for the name or for "400,000" can show the row. The saved key is still the name.
 		  • Suffixes is not written to States.
@@ -723,7 +724,9 @@ return LPH_JIT_MAX(function()
 
 		CHANGELOG (one line per UI change)
 		----------------------------------
+		2026-12-06 - Lock badge draws its padlock. The core MenuButtonLocked texture was not showing next to the reason.
 		2026-12-06 - CreateDropdown Suffixes is painted with the first row build. Market catalogs pass Options and Suffixes together.
+		2026-12-07 - Dropdown suffix sits beside the option name. It no longer pins to the far edge, so it stays off the scrollbar and Unselect All.
 		2026-12-06 - Dropdown option Suffix is display-only. The option key stays the data name. UpdateOptions suffixes is only for a later list change.
 		2026-11-06 - UpdateOptions reapplies the saved single-select choice so load does not leave SelectedOption unset.
 		2026-10-13 - CreateNotification: compact top-right toast layout, optional callback action, no rotating accent.
@@ -3306,8 +3309,6 @@ return LPH_JIT_MAX(function()
 		}
 	end
 
-	local LockOverlayIconUri = "rbxasset://textures/ui/Settings/MenuBarAssets/MenuButtonLocked.png"
-
 	local LayoutScale = function(gui)
 		local Current = gui
 
@@ -3700,15 +3701,48 @@ return LPH_JIT_MAX(function()
 		Layout.SortOrder = Enum.SortOrder.LayoutOrder
 		Layout.Parent = ContentRow
 
-		local Icon = Instance.new("ImageLabel")
+		local Icon = Instance.new("Frame")
+		Icon.Name = "Lock"
 		Icon.LayoutOrder = 1
 		Icon.BackgroundTransparency = 1
+		Icon.BorderSizePixel = 0
 		Icon.Size = UDim2.fromOffset(12, 12)
-		Icon.ScaleType = Enum.ScaleType.Fit
-		Icon.ImageContent = Content.fromUri(LockOverlayIconUri)
-		Icon.ImageColor3 = Theme.GetPalette().Muted
 		Icon.ZIndex = 4
 		Icon.Parent = ContentRow
+
+		local Shackle = Instance.new("Frame")
+		Shackle.Name = "Shackle"
+		Shackle.AnchorPoint = Vector2.new(0.5, 0)
+		Shackle.BackgroundTransparency = 1
+		Shackle.BorderSizePixel = 0
+		Shackle.Position = UDim2.new(0.5, 0, 0, 0)
+		Shackle.Size = UDim2.fromOffset(7, 7)
+		Shackle.ZIndex = 4
+		Shackle.Parent = Icon
+
+		local ShackleCorner = Instance.new("UICorner")
+		ShackleCorner.CornerRadius = UDim.new(1, 0)
+		ShackleCorner.Parent = Shackle
+
+		local ShackleStroke = Instance.new("UIStroke")
+		ShackleStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+		ShackleStroke.Color = Theme.GetPalette().Text
+		ShackleStroke.Thickness = 1.5
+		ShackleStroke.Parent = Shackle
+
+		local Body = Instance.new("Frame")
+		Body.Name = "Body"
+		Body.AnchorPoint = Vector2.new(0.5, 1)
+		Body.BackgroundColor3 = Theme.GetPalette().Text
+		Body.BorderSizePixel = 0
+		Body.Position = UDim2.new(0.5, 0, 1, 0)
+		Body.Size = UDim2.fromOffset(10, 7)
+		Body.ZIndex = 5
+		Body.Parent = Icon
+
+		local BodyCorner = Instance.new("UICorner")
+		BodyCorner.CornerRadius = UDim.new(0, 2)
+		BodyCorner.Parent = Body
 
 		local ReasonLabel = Instance.new("TextLabel")
 		ReasonLabel.Name = "Reason"
@@ -3728,7 +3762,8 @@ return LPH_JIT_MAX(function()
 			Veil.BackgroundColor3 = Palette.Control
 			Badge.BackgroundColor3 = Palette.Section
 			BadgeStroke.Color = Palette.SectionStroke
-			Icon.ImageColor3 = Palette.Muted
+			ShackleStroke.Color = Palette.Text
+			Body.BackgroundColor3 = Palette.Text
 			ReasonLabel.TextColor3 = Palette.Text
 		end
 
@@ -9600,9 +9635,15 @@ return LPH_JIT_MAX(function()
 
 		local NameLabel = References["TextLabel_11"]
 		local NameSize = NameLabel.Size
+		local NameLeft = 28
+		local SuffixGap = 12
+		local SuffixRightInset = 16
+		local LayoutToken = 0
+		local LastRowWidth = 0
 		local SuffixLabel = Instance.new("TextLabel")
 
 		SuffixLabel.Name = "Suffix"
+		SuffixLabel.Text = ""
 		SuffixLabel.BackgroundTransparency = 1
 		SuffixLabel.BorderSizePixel = 0
 		SuffixLabel.FontFace = NameLabel.FontFace
@@ -9610,15 +9651,119 @@ return LPH_JIT_MAX(function()
 		SuffixLabel.TextScaled = false
 		SuffixLabel.TextWrapped = false
 		SuffixLabel.TextTruncate = Enum.TextTruncate.AtEnd
-		SuffixLabel.TextXAlignment = Enum.TextXAlignment.Right
+		SuffixLabel.TextXAlignment = Enum.TextXAlignment.Left
 		SuffixLabel.TextYAlignment = Enum.TextYAlignment.Center
 		SuffixLabel.TextColor3 = Theme.GetPalette().Muted
-		SuffixLabel.AnchorPoint = Vector2.new(1, 0.5)
-		SuffixLabel.Position = UDim2.new(1, -8, 0.5, 0)
-		SuffixLabel.Size = UDim2.new(0, 120, 0, 16)
+		SuffixLabel.AnchorPoint = Vector2.new(0, 0.5)
+		SuffixLabel.Position = UDim2.new(0, NameLeft, 0.5, 0)
+		SuffixLabel.Size = UDim2.new(0, 0, 0, 16)
 		SuffixLabel.Visible = false
 		SuffixLabel.ZIndex = NameLabel.ZIndex
 		SuffixLabel.Parent = References["ActionToggle_2"]
+
+		local MeasureText = function(text, rich)
+			if text == "" then
+				return 0
+			end
+
+			local Ok, Bounds = pcall(function()
+				local Params = Instance.new("GetTextBoundsParams")
+
+				Params.Font = NameLabel.FontFace
+				Params.Size = 14
+				Params.Width = 10000
+				Params.Text = text
+				Params.RichText = rich
+
+				return TextService:GetTextBoundsAsync(Params)
+			end)
+
+			if Ok and Bounds then
+				return math.ceil(Bounds.X) + 1
+			end
+
+			return #text * 7
+		end
+
+		local RestoreNameLabel = function()
+			NameLabel.Size = NameSize
+			NameLabel.TextScaled = true
+			NameLabel.TextWrapped = true
+			NameLabel.TextTruncate = Enum.TextTruncate.None
+		end
+
+		local LayoutSuffix = function(force)
+			local Suffix = SuffixLabel.Text
+
+			if Suffix == "" then
+				LayoutToken += 1
+				LastRowWidth = 0
+				SuffixLabel.Visible = false
+				RestoreNameLabel()
+				return
+			end
+
+			local RowWidth = References["ActionToggle_2"].AbsoluteSize.X
+
+			if RowWidth < 1 then
+				SuffixLabel.Visible = false
+				return
+			end
+
+			if not force and RowWidth == LastRowWidth then
+				return
+			end
+
+			LayoutToken += 1
+
+			local Token = LayoutToken
+			local NameNatural = MeasureText(NameLabel.Text, true)
+
+			if Token ~= LayoutToken then
+				return
+			end
+
+			local SuffixNatural = MeasureText(Suffix, false)
+
+			if Token ~= LayoutToken then
+				return
+			end
+
+			local RightInset = SuffixRightInset
+
+			if Object.ParentObject.config.MultiSelect then
+				RightInset = 112
+			end
+
+			local Available = RowWidth - NameLeft - RightInset
+
+			if Available < 32 then
+				Available = 32
+			end
+
+			local SuffixBudget = math.min(SuffixNatural, math.floor(Available * 0.55))
+			local NameBudget = Available - SuffixGap - SuffixBudget
+
+			if NameBudget < 24 then
+				NameBudget = 24
+			end
+
+			if NameNatural > 0 and NameNatural < NameBudget then
+				NameBudget = NameNatural
+			end
+
+			SuffixBudget = math.min(SuffixNatural, math.max(0, Available - NameBudget - SuffixGap))
+			LastRowWidth = RowWidth
+
+			NameLabel.Size = UDim2.new(0, math.max(NameBudget, 1), 0, 16)
+			NameLabel.TextScaled = false
+			NameLabel.TextWrapped = false
+			NameLabel.TextTruncate = Enum.TextTruncate.AtEnd
+
+			SuffixLabel.Position = UDim2.new(0, NameLeft + NameBudget + SuffixGap, 0.5, 0)
+			SuffixLabel.Size = UDim2.new(0, math.max(SuffixBudget, 1), 0, 16)
+			SuffixLabel.Visible = SuffixBudget > 0
+		end
 		
 		local FrameTweenObject = CreateTween(References["Frame_8"])
 		Theme.Note(References["Frame_8"], FrameTweenObject)
@@ -9637,21 +9782,17 @@ return LPH_JIT_MAX(function()
 
 			config.Suffix = HasSuffix and suffix or nil
 			SuffixLabel.Text = HasSuffix and suffix or ""
-			SuffixLabel.Visible = HasSuffix
+			LastRowWidth = 0
+			LayoutSuffix(true)
+		end
 
-			if HasSuffix then
-				NameLabel.Size = UDim2.new(1, -164, 0, 16)
-				NameLabel.TextScaled = false
-				NameLabel.TextWrapped = false
-				NameLabel.TextTruncate = Enum.TextTruncate.AtEnd
+		Object.Signals[#Object.Signals + 1] = References["ActionToggle_2"]:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
+			if type(config.Suffix) ~= "string" or config.Suffix == "" then
 				return
 			end
 
-			NameLabel.Size = NameSize
-			NameLabel.TextScaled = true
-			NameLabel.TextWrapped = true
-			NameLabel.TextTruncate = Enum.TextTruncate.None
-		end
+			LayoutSuffix(false)
+		end)
 
 		if type(config.Suffix) == "string" and config.Suffix ~= "" then
 			Object:SetSuffix(config.Suffix)
