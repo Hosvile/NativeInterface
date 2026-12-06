@@ -2,7 +2,7 @@
 -- Bundle: darklua process interface/test.luau build/interface-test.luau -c ./builder/debug.json
 --
 -- Controls  one of each row, then Set* without rebuilding
--- Lists     suffixes, saved SelectedOption, UpdateOptions, multi-select, capped panel
+-- Lists     State, suffixes, saved SelectedOption, UpdateOptions, multi-select, capped panel
 -- Gates     lock on every row, keybind chips
 -- Layout    two sections, header and description, paragraph
 -- Window    hide, theme, toasts, search, destroy
@@ -20,6 +20,7 @@ local Memory = {
 			InterfaceTestSaved = "J",
 		},
 		InterfaceTestRoute = {
+			State = true,
 			SelectedOption = "Beta",
 		},
 	},
@@ -147,7 +148,7 @@ local Rows = ControlsSection:CreateSectionOption({
 
 local Group = Rows:CreateLabel({
 	Header = "Controls",
-	Description = "Search: InterfaceTestToggle. Callbacks print when they run.",
+	Description = "Search: InterfaceTestToggle. Callbacks print when they run. Dropdown State is the row switch. Suffixes are the prices beside the option names.",
 })
 
 local Hint = Group:CreateParagraph({
@@ -244,8 +245,14 @@ local DemoColor = Group:CreateColorPicker({
 	end,
 })
 
+Group:CreateParagraph({
+	Text = "State true turns the row switch on and shows the list. The switch callback is __toggle plus the new boolean. Save that boolean as State. Options values are only true or false. The key is the name you save as SelectedOption. Suffixes use those same keys for the text beside the name. Pass them on this same create. Do not put the price in the key. A blank or non-string suffix is skipped. Suffixes are not saved. Search can match the price, and the saved key stays the name.",
+})
+
 local DemoDropdown = Group:CreateDropdown({
 	Text = "Route",
+	State = true,
+	StateKey = "InterfaceTestRoute",
 	MultiSelect = false,
 	FitDropdownHeight = true,
 	Options = {
@@ -253,13 +260,42 @@ local DemoDropdown = Group:CreateDropdown({
 		Beta = false,
 		Gamma = false,
 	},
+	Suffixes = {
+		Alpha = "C$ 1,250",
+		Beta = "C$ 40,000",
+		Gamma = "C$ 500,000",
+	},
 	Default = {
 		Alpha = true,
 		Beta = false,
 		Gamma = false,
 	},
-	Callback = function(option, enabled)
+	Callback = function(option, enabled, options)
 		Log("dropdown", option, enabled)
+
+		if option == "__toggle" then
+			Memory:SetState("InterfaceTestRoute", "State", enabled == true)
+			return
+		end
+
+		if option == "__all" or not enabled then
+			return
+		end
+
+		Memory:SetState("InterfaceTestRoute", "SelectedOption", option)
+
+		local HasEnabled = false
+
+		if type(options) == "table" then
+			for _, on in next, options do
+				if on then
+					HasEnabled = true
+					break
+				end
+			end
+		end
+
+		Memory:SetState("InterfaceTestRoute", "HasEnabledOption", HasEnabled)
 	end,
 })
 
@@ -352,6 +388,23 @@ Actions:CreateButton({
 })
 
 Actions:CreateButton({
+	Text = "Dropdown State off, skip callback",
+	Callback = function()
+		DemoDropdown.config.State = false
+		DemoDropdown:UpdateToggleState()
+	end,
+})
+
+Actions:CreateButton({
+	Text = "Dropdown State on, fire __toggle",
+	Callback = function()
+		DemoDropdown.config.State = true
+		DemoDropdown:UpdateToggleState()
+		DemoDropdown.config.Callback("__toggle", true, DemoDropdown.ConfigOptions)
+	end,
+})
+
+Actions:CreateButton({
 	Text = "Select Beta, skip callback",
 	Callback = function()
 		DemoDropdown:SetText("Route (Beta)")
@@ -397,11 +450,12 @@ local CatalogPage = ListsSection:CreateSectionOption({
 
 local Catalog = CatalogPage:CreateLabel({
 	Header = "Suffix and saved choice",
-	Description = "Keys stay Alpha, Beta, Gamma. Prices are suffixes. Saved SelectedOption is Beta and applies on UpdateOptions.",
+	Description = "Same State and Suffixes as Route. State starts on. SelectedOption Beta is applied by UpdateOptions, not by the first paint. A later suffix table with replace true replaces the prices. nil leaves the current prices. SetSuffix changes one row that is already built.",
 })
 
 local CatalogDropdown = Catalog:CreateDropdown({
 	Text = "Shop",
+	State = true,
 	StateKey = "InterfaceTestRoute",
 	MultiSelect = false,
 	FitDropdownHeight = true,
@@ -417,6 +471,11 @@ local CatalogDropdown = Catalog:CreateDropdown({
 	},
 	Callback = function(option, enabled)
 		Log("shop", option, enabled)
+
+		if option == "__toggle" then
+			Memory:SetState("InterfaceTestRoute", "State", enabled == true)
+			return
+		end
 
 		if enabled and option ~= "__all" then
 			Memory:SetState("InterfaceTestRoute", "SelectedOption", option)
@@ -503,6 +562,7 @@ local Multi = MultiPage:CreateLabel({
 
 local MultiDropdown = Multi:CreateDropdown({
 	Text = "Flags",
+	State = true,
 	MultiSelect = true,
 	FitDropdownHeight = true,
 	Options = {
@@ -535,6 +595,7 @@ local Scroll = ScrollPage:CreateLabel({
 
 Scroll:CreateDropdown({
 	Text = "Fish",
+	State = true,
 	MultiSelect = false,
 	FitDropdownHeight = false,
 	MaxDropdownHeight = 96,
@@ -574,7 +635,7 @@ local LockPage = GatesSection:CreateSectionOption({
 
 local LockLabel = LockPage:CreateLabel({
 	Header = "Locked rows",
-	Description = "Search: InterfaceTestLock. A lock reason blocks the row. The first toggle was created on, then forced off.",
+	Description = "Search: InterfaceTestLock. A lock reason blocks the row. The first toggle was created on, then forced off. A dropdown created with State true does the same, and that callback is just false, not __toggle.",
 })
 
 local Locked = {}
@@ -649,13 +710,19 @@ Remember(LockLabel:CreateColorPicker({
 
 Remember(LockLabel:CreateDropdown({
 	Text = "Locked list",
+	State = true,
 	Options = {
 		One = true,
 		Two = false,
 	},
+	Suffixes = {
+		One = "shown beside the name",
+	},
 	Locked = true,
 	LockReason = "List locked",
-	Callback = function() end,
+	Callback = function(option, enabled)
+		Log("locked list", option, enabled)
+	end,
 }), "List locked")
 
 local LockedMode = Remember(LockLabel:CreateMode({
@@ -792,7 +859,9 @@ KeyLabel:CreateButton({
 KeyLabel:CreateButton({
 	Text = "Print saved state",
 	Callback = function()
+		Log("route state", Memory:GetState("InterfaceTestRoute", "State"))
 		Log("route", Memory:GetState("InterfaceTestRoute", "SelectedOption"))
+		Log("route enabled", Memory:GetState("InterfaceTestRoute", "HasEnabledOption"))
 		Log("hotkey", Memory:GetState("Keybinds", "InterfaceTestHotkey"))
 		Log("saved", Memory:GetState("Keybinds", "InterfaceTestSaved"))
 		Log("empty", Memory:GetState("Keybinds", "InterfaceTestEmpty"))
