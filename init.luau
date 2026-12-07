@@ -5659,6 +5659,17 @@ return LPH_JIT_MAX(function()
 			Size = true;
 		})
 	
+		local MouseModal = Instance.new("TextButton")
+		MouseModal.Name = "MouseModal"
+		MouseModal.Modal = true
+		MouseModal.AutoButtonColor = false
+		MouseModal.Active = false
+		MouseModal.BackgroundTransparency = 1
+		MouseModal.Text = ""
+		MouseModal.Size = UDim2.fromOffset(0, 0)
+		MouseModal.Visible = References["CanvasGroup"].Visible
+		MouseModal.Parent = References["ScreenGui"]
+
 		Object.Maximize = function(self)
 			References["CanvasGroup"].Visible = true
 			Library.OnWindowVisibilityChanged:Fire(Object, true)
@@ -6582,6 +6593,8 @@ return LPH_JIT_MAX(function()
 		end)
 
 		Object.Signals[#Object.Signals + 1] = References["CanvasGroup"]:GetPropertyChangedSignal("Visible"):Connect(function()
+			MouseModal.Visible = References["CanvasGroup"].Visible
+
 			if not References["CanvasGroup"].Visible then
 				Object:SearchHideSuggestions()
 			end
@@ -7595,7 +7608,6 @@ return LPH_JIT_MAX(function()
 			end
 			do
 				References["InputBox_12"].Active = true
-				References["InputBox_12"].Modal = true
 				References["InputBox_12"].AnchorPoint = Vector2.new(0.5, 0.5)
 				References["InputBox_12"].BackgroundColor3 = Color3.fromRGB(255, 255, 255)
 				References["InputBox_12"].BackgroundTransparency = 1
