@@ -60,10 +60,16 @@ local ResolveParent = function()
 	return Players.LocalPlayer:WaitForChild("PlayerGui")
 end
 
+local VersionText = "test"
+
+if type(LRM_ScriptVersion) == "string" and LRM_ScriptVersion ~= "" then
+	VersionText = LRM_ScriptVersion
+end
+
 local Root = Library.new()
 local Window = Root:CreateWindow({
 	BrandText = "Interface",
-	VersionText = "test",
+	VersionText = VersionText,
 	Parent = ResolveParent(),
 	OnSettingsClick = function()
 		Log("settings click")
@@ -1164,7 +1170,7 @@ local ToastPage = WindowSection:CreateSectionOption({
 
 local ToastLabel = ToastPage:CreateLabel({
 	Header = "Toasts",
-	Description = "Search: InterfaceTestToast. Three stay on screen. A fourth drops the oldest.",
+	Description = "Search: InterfaceTestToast. Three stay on screen. A fourth drops the oldest. A bar under each toast shows how long it stays.",
 })
 
 ToastLabel:CreateButton({
