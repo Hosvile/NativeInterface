@@ -176,6 +176,8 @@ return LPH_JIT_MAX(function()
 		  index: "CreateToggle" | "CreateButton"
 		  keybindOption: nil/false skip; Enum.KeyCode|string default key; true = empty chip
 		  States bucket "Keybinds"[id]; wraps UpdateLockState + CleanUp on object
+		  CreateToggle also gets a bell left of the chip. States["Notifies"][id].
+		  Bell on: turning that toggle on or off sends a toast ("Enabled" or "Disabled").
 
 		METHOD Library.Destroy - same as METHOD Destroy (on library root or subtree)
 
@@ -409,6 +411,8 @@ return LPH_JIT_MAX(function()
 		================================================================
 		Domain: Keybind on Interfaces table → AttachKeybind after Create*.
 		Storage: States["Keybinds"]. Chip listen/bind/clear/cancel; duplicate keys evicted.
+		Notify bell (CreateToggle only): left of the chip. States["Notifies"][id].
+		  Bell on, then the toggle turns on -> toast titled with the row text, description "Enabled".
 		Hotkeys: InputBegan when KeyCode valid; skipped if other TextBox focused.
 
 		================================================================
@@ -771,6 +775,9 @@ return LPH_JIT_MAX(function()
 		2026-12-03 - Library owns its service connections and disconnects them on root Destroy and on the next interface load. Color and keybind-guard helpers are inlined.
 		2026-12-03 - Identity icons (tabs, search, settings, section headers, notifications) come from @modules/menu-icons. Brand and the minimized chip stay the Native leaf. Control glyphs unchanged.
 		2026-12-05 - Single file, no requires. Chrome icons are inlined. Appearance saves to Native/Interface/settings.json. Host calls Library.BindState(store) for keybinds and dropdown choices.
+		2026-12-07 - Keybound toggles: bell left of the key chip. On sends a toast when that feature is enabled. Saved in States["Notifies"].
+		2026-12-07 - Keybind set no longer blocks the new key for 0.35s. Losing textbox focus no longer cancels the listen, and the pressed key is applied immediately.
+		2026-12-07 - Keybind input no longer reads InputObject.Target.
 	]=]
 
 	local RunService = game:GetService("RunService")
@@ -7640,9 +7647,13 @@ return LPH_JIT_MAX(function()
 			end
 	
 			config.State = not config.State
-	
+
 			Object:UpdateState()
-	
+
+			if Object.ReportEnabled then
+				Object.ReportEnabled()
+			end
+
 			task.spawn(config.Callback, config.State)
 		end)} do
 			Object.Signals[#Object.Signals + 1] = signal
@@ -7658,10 +7669,20 @@ return LPH_JIT_MAX(function()
 		end
 
 		Object.SetState = function(_, state, fireCallback)
+			local WasEnabled = config.State == true
+
 			config.State = state
 			Object:UpdateState()
 
-			if fireCallback ~= false and config.Callback then
+			if fireCallback == false then
+				return
+			end
+
+			if (state == true) ~= WasEnabled and Object.ReportEnabled then
+				Object.ReportEnabled()
+			end
+
+			if config.Callback then
 				task.spawn(config.Callback, config.State)
 			end
 		end
@@ -10396,6 +10417,8 @@ return LPH_JIT_MAX(function()
 
 	do
 		local KeybindStorageState = "Keybinds"
+		local NotifyStorageState = "Notifies"
+		local NotifyFlags = {}
 
 		local KeybindIdleColor = ControlColor
 		local KeybindActiveColor = AccentColor
@@ -10405,7 +10428,6 @@ return LPH_JIT_MAX(function()
 		local KeybindBindingsByKey = {}
 		local KeybindInputConnection = nil
 		local KeybindDisplayUpdaters = {}
-		local KeybindListenCapture = nil
 		local KeybindPendingRegistry = {}
 		local KeybindHotplugConnection = nil
 
@@ -10418,8 +10440,6 @@ return LPH_JIT_MAX(function()
 			MouseButton2 = true,
 			MouseButton3 = true,
 		}
-
-		local KeybindSuppressFireUntil = 0
 
 		Library.MenuToggleKeybindId = MenuToggleKeybindId
 
@@ -10663,8 +10683,6 @@ return LPH_JIT_MAX(function()
 		local KeybindSetKeyName = function(id, keyName)
 			keyName = KeybindRejectCastAutomationKey(id, KeybindNormalizeKeyName(keyName))
 
-			KeybindSuppressFireUntil = os.clock() + 0.35
-
 			if keyName then
 				for bindId, Binding in KeybindBindingsById do
 					if bindId == id then
@@ -10698,58 +10716,9 @@ return LPH_JIT_MAX(function()
 			KeybindSetKeyName(id, KeybindKeyCodeToName(keyCode))
 		end
 
-		local KeybindEnsureListenCapture = function()
-			if KeybindListenCapture then
-				return KeybindListenCapture
-			end
-
-			local CoreGui = cloneref(game:GetService("CoreGui"))
-
-			KeybindListenCapture = Instance.new("TextBox")
-			KeybindListenCapture.Name = "\0KeybindListenCapture"
-			KeybindListenCapture.Size = UDim2.fromOffset(1, 1)
-			KeybindListenCapture.Position = UDim2.fromOffset(-100, -100)
-			KeybindListenCapture.BackgroundTransparency = 1
-			KeybindListenCapture.TextTransparency = 1
-			KeybindListenCapture.Text = ""
-			KeybindListenCapture.ClearTextOnFocus = false
-			KeybindListenCapture.Parent = CoreGui
-
-			KeybindListenCapture.FocusLost:Connect(function(enterPressed)
-				if not KeybindListeningId then
-					return
-				end
-
-				local ListenId = KeybindListeningId
-
-				KeybindListeningId = nil
-				KeybindRefreshDisplays()
-
-				if enterPressed then
-					KeybindSetKey(ListenId, nil)
-				end
-			end)
-
-			return KeybindListenCapture
-		end
-
 		local KeybindSetListening = function(id)
 			KeybindListeningId = id
 			KeybindRefreshDisplays()
-
-			local Capture = KeybindEnsureListenCapture()
-
-			if not id then
-				if Capture:IsFocused() then
-					Capture:ReleaseFocus()
-				end
-
-				return
-			end
-
-			Capture.Text = ""
-
-			task.defer(Capture.CaptureFocus, Capture)
 		end
 
 		local KeybindEnsureInput = function()
@@ -10757,27 +10726,24 @@ return LPH_JIT_MAX(function()
 				return
 			end
 
-			KeybindInputConnection = TrackInterfaceConnection(UserInputService.InputBegan:Connect(function(input, processed)
+			KeybindInputConnection = TrackInterfaceConnection(UserInputService.InputBegan:Connect(function(input)
+				if KeybindInputGuard.IsChatInputFocused() then
+					return
+				end
+
+				if UserInputService:GetFocusedTextBox() then
+					return
+				end
+
 				local Token = KeybindInputToken(input)
 
 				if not Token then
 					return
 				end
 
-				local FocusedTextBox = UserInputService:GetFocusedTextBox()
-
-				if FocusedTextBox and FocusedTextBox ~= KeybindListenCapture then
-					return
-				end
-
-				if KeybindInputGuard.IsChatInputFocused() then
-					return
-				end
-
-				local KeyCode = input.KeyCode
-
 				if KeybindListeningId then
 					local ListenId = KeybindListeningId
+					local KeyCode = input.KeyCode
 
 					KeybindSetListening(nil)
 
@@ -10794,15 +10760,7 @@ return LPH_JIT_MAX(function()
 					return
 				end
 
-				if processed then
-					return
-				end
-
-				if KeybindInputGuard.IsSuppressed() then
-					return
-				end
-
-				if os.clock() < KeybindSuppressFireUntil then
+				if KeybindInputGuard.IsSuppressed() and (Token == "ButtonR2" or Token == "ButtonL2") then
 					return
 				end
 
@@ -10812,16 +10770,8 @@ return LPH_JIT_MAX(function()
 					return
 				end
 
-				if KeybindIsMouseToken(Token) and input.UserInputType == Enum.UserInputType.MouseButton1 then
-					local Target = input.Target
-
-					if Target and (Target:IsDescendantOf(KeybindListenCapture) or Target.Name == "KnobIcon") then
-						return
-					end
-				end
-
 				for index = 1, #List do
-					task.spawn(List[index].Fire)
+					List[index].Fire()
 				end
 			end))
 		end
@@ -10961,11 +10911,6 @@ return LPH_JIT_MAX(function()
 
 			KeybindDisconnectHotplug()
 			KeybindListeningId = nil
-
-			if KeybindListenCapture then
-				KeybindListenCapture:Destroy()
-				KeybindListenCapture = nil
-			end
 		end
 
 		local KeybindForceShutdown = function()
@@ -10979,11 +10924,6 @@ return LPH_JIT_MAX(function()
 
 			KeybindDisconnectHotplug()
 			KeybindListeningId = nil
-
-			if KeybindListenCapture then
-				KeybindListenCapture:Destroy()
-				KeybindListenCapture = nil
-			end
 		end
 
 		local KeybindUnregisterBinding = function(id)
@@ -10997,7 +10937,102 @@ return LPH_JIT_MAX(function()
 			KeybindShutdownInputWhenIdle()
 		end
 
-		local KeybindAttachAction = function(id, object, keybindOption, actionFrame, inputBox, controlWidth, titleLabel, fire)
+		local FindNotifyWindow = function(object)
+			local Current = object
+
+			while type(Current) == "table" do
+				local References = rawget(Current, "References")
+
+				if rawget(Current, "Notifications") and type(References) == "table" and References["Notifications"] then
+					return Current
+				end
+
+				Current = rawget(Current, "ParentObject")
+			end
+		end
+
+		local NotifyFeatureState = function(object)
+			local Config = object.config
+
+			if not Config or Config.Locked then
+				return
+			end
+
+			local Window = FindNotifyWindow(object)
+
+			if not Window then
+				return
+			end
+
+			local Name = Config.Text
+
+			if type(Name) ~= "string" or Name == "" then
+				Name = "Feature"
+			end
+
+			Window:CreateNotification({
+				Title = Name,
+				Description = Config.State == true and "Enabled" or "Disabled",
+				Duration = 3,
+			})
+		end
+
+		local NotifyApplyStyle = function(button, icon, stroke, enabled)
+			local Palette = Theme.GetPalette()
+
+			button.BackgroundColor3 = KeybindIdleColor()
+
+			if enabled then
+				button.BackgroundTransparency = 0.55
+				stroke.Color = KeybindActiveColor()
+				stroke.Transparency = 0.05
+				icon.ImageColor3 = Color3.fromRGB(255, 255, 255)
+				return
+			end
+
+			button.BackgroundTransparency = 0.88
+			stroke.Color = Palette.SectionStroke
+			stroke.Transparency = 0.45
+			icon.ImageColor3 = Palette.Muted
+		end
+
+		local NotifyCreateButton = function(parent)
+			local Button = Instance.new("ImageButton")
+			Button.Name = "NotifyToggle"
+			Button.AutoButtonColor = false
+			Button.ImageTransparency = 1
+			Button.BackgroundColor3 = KeybindIdleColor()
+			Button.BackgroundTransparency = 0.88
+			Button.BorderSizePixel = 0
+			Button.LayoutOrder = 0
+			Button.Size = UDim2.new(0, 32, 0.8, 0)
+			Button.Parent = parent
+
+			local Corner = Instance.new("UICorner")
+			Corner.CornerRadius = UDim.new(0, 6)
+			Corner.Parent = Button
+
+			local Stroke = Instance.new("UIStroke")
+			Stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+			Stroke.Thickness = 1
+			Stroke.Parent = Button
+
+			local Icon = Instance.new("ImageLabel")
+			Icon.Name = "Icon"
+			Icon.Active = false
+			Icon.BackgroundTransparency = 1
+			Icon.BorderSizePixel = 0
+			Icon.AnchorPoint = Vector2.new(0.5, 0.5)
+			Icon.Position = UDim2.fromScale(0.5, 0.5)
+			Icon.Size = UDim2.fromOffset(16, 16)
+			Icon.ImageContent = Content.fromUri(MenuIcons.Notification)
+			Icon.ZIndex = 2
+			Icon.Parent = Button
+
+			return Button, Icon, Stroke
+		end
+
+		local KeybindAttachAction = function(id, object, keybindOption, actionFrame, inputBox, controlWidth, titleLabel, fire, withNotify)
 			local Config = object.config
 
 			if not actionFrame then
@@ -11007,6 +11042,26 @@ return LPH_JIT_MAX(function()
 			local KeyName = KeybindResolveEffectiveKeyName(id, keybindOption)
 			local Strip = KeybindEnsureControlStrip(actionFrame, inputBox, controlWidth)
 			local ChipButton, ChipLabel, ChipStroke = KeybindCreateChip(Strip, 1, KeybindFormatDisplayName(KeyName))
+			local NotifyButton = nil
+			local NotifyIcon = nil
+			local NotifyStroke = nil
+
+			if withNotify then
+				if NotifyFlags[id] == nil then
+					NotifyFlags[id] = StateGet(NotifyStorageState, id) == true
+				end
+
+				NotifyButton, NotifyIcon, NotifyStroke = NotifyCreateButton(Strip)
+				NotifyApplyStyle(NotifyButton, NotifyIcon, NotifyStroke, NotifyFlags[id] == true)
+
+				object.ReportEnabled = function()
+					if NotifyFlags[id] ~= true then
+						return
+					end
+
+					NotifyFeatureState(object)
+				end
+			end
 
 			local SyncKeybindTitleLayout = function()
 				if not titleLabel then
@@ -11016,7 +11071,7 @@ return LPH_JIT_MAX(function()
 				local StripWidth = LayoutOffset(Strip, Strip.AbsoluteSize.X)
 
 				if StripWidth < 1 then
-					StripWidth = controlWidth + 44
+					StripWidth = controlWidth + (withNotify and 82 or 44)
 				end
 
 				titleLabel.Size = ActionRowTitleSize(ActionRowTitleRightInset + StripWidth)
@@ -11027,6 +11082,10 @@ return LPH_JIT_MAX(function()
 				local Listening = KeybindListeningId == id
 
 				KeybindApplyChipStyle(ChipButton, ChipLabel, ChipStroke, BoundName, Listening)
+
+				if NotifyButton then
+					NotifyApplyStyle(NotifyButton, NotifyIcon, NotifyStroke, NotifyFlags[id] == true)
+				end
 
 				local DisplayName = Listening and "..." or KeybindFormatDisplayName(BoundName)
 				local TextWidth = math.clamp(#DisplayName * 7 + 16, 30, 44)
@@ -11058,6 +11117,24 @@ return LPH_JIT_MAX(function()
 				UpdateDisplay()
 			end)
 
+			if NotifyButton then
+				NotifyButton.MouseButton1Click:Connect(function()
+					if Config.Locked then
+						return
+					end
+
+					local Enabled = NotifyFlags[id] ~= true
+
+					NotifyFlags[id] = Enabled
+					StateSet(NotifyStorageState, id, Enabled)
+					UpdateDisplay()
+
+					if Enabled and Config.State == true and object.ReportEnabled then
+						object.ReportEnabled()
+					end
+				end)
+			end
+
 			local OriginalUpdateLock = object.UpdateLockState
 
 			object.UpdateLockState = function(self)
@@ -11066,6 +11143,10 @@ return LPH_JIT_MAX(function()
 				end
 
 				ChipButton.Interactable = not Config.Locked
+
+				if NotifyButton then
+					NotifyButton.Interactable = not Config.Locked
+				end
 			end
 
 			object:UpdateLockState()
@@ -11110,10 +11191,14 @@ return LPH_JIT_MAX(function()
 						Config.State = not Config.State
 						Object:UpdateState()
 
+						if Object.ReportEnabled then
+							Object.ReportEnabled()
+						end
+
 						if Config.Callback then
 							task.spawn(Config.Callback, Config.State)
 						end
-					end)
+					end, true)
 				elseif Entry.Index == "CreateButton" then
 					local Config = Object.config
 
@@ -11155,6 +11240,16 @@ return LPH_JIT_MAX(function()
 			end
 
 			KeybindSetKeyName(id, keyName)
+		end
+
+		Library.ApplySavedNotify = function(id, enabled)
+			if type(id) ~= "string" then
+				return
+			end
+
+			NotifyFlags[id] = enabled == true
+			StateSet(NotifyStorageState, id, NotifyFlags[id])
+			KeybindRefreshDisplays()
 		end
 
 		Library.EnsureMenuToggleKeybind = function(_self, window)
