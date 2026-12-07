@@ -3,49 +3,24 @@
 --
 -- Controls  one of each row, then Set* without rebuilding
 -- Lists     State, suffixes, saved SelectedOption, UpdateOptions, multi-select, capped panel
+-- Mini      CreateMiniDropdown. Name on the left, choice on the chip. Order, Suffixes, StateKey.
 -- Gates     lock on every row, keybind chips
 -- Layout    two sections, header and description, paragraph
--- Window    hide, theme, toasts, search, destroy
+-- Window    hide, theme, save, toasts, search, destroy
 --
 -- Console lines are prefixed with [interface-test].
 -- Theme buttons write Native/Interface/settings.json.
+-- Auto Save is inside the library. It writes Native/Interface/state.json.
+-- Read a row with :Get(), or Library.GetState(id).
 
-local Library = loadstring(game:HttpGet("https://raw.githubusercontent.com/Hosvile/NativeInterface/refs/heads/main/init.luau"))()
+local Library = loadstring(game:HttpGet("https://raw.githubusercontent.com/Hosvile/NativeInterface/main/init.luau"))()
+
+if type(Library) ~= "table" then
+	warn("[interface-test] Could not load the interface from GitHub")
+	return
+end
 
 local BrandIcon = "rbxassetid://105446948869784"
-
-local Memory = {
-	States = {
-		Keybinds = {
-			InterfaceTestSaved = "J",
-		},
-		InterfaceTestRoute = {
-			State = true,
-			SelectedOption = "Beta",
-		},
-	},
-}
-
-Memory.GetState = function(self, name, key)
-	local Bucket = self.States[name]
-
-	if type(Bucket) ~= "table" then
-		return nil
-	end
-
-	return Bucket[key]
-end
-
-Memory.SetState = function(self, name, key, value)
-	local Bucket = self.States[name]
-
-	if type(Bucket) ~= "table" then
-		Bucket = {}
-		self.States[name] = Bucket
-	end
-
-	Bucket[key] = value
-end
 
 local Log = function(...)
 	print("[interface-test]", ...)
@@ -84,8 +59,6 @@ local ResolveParent = function()
 
 	return Players.LocalPlayer:WaitForChild("PlayerGui")
 end
-
-Library.BindState(Memory)
 
 local Root = Library.new()
 local Window = Root:CreateWindow({
@@ -159,7 +132,6 @@ Group:CreateSeparator({})
 
 local DemoToggle = Group:CreateToggle({
 	Text = "InterfaceTestToggle",
-	State = false,
 	Default = false,
 	Callback = function(state)
 		Log("toggle", state)
@@ -170,7 +142,6 @@ local DemoSlider = Group:CreateSlider({
 	Text = "Speed",
 	Min = 0,
 	Max = 100,
-	Value = 25,
 	Default = 25,
 	Increment = 1,
 	Callback = function(isDragging, value)
@@ -186,7 +157,6 @@ local FineSlider = Group:CreateSlider({
 	Text = "Fine",
 	Min = 0,
 	Max = 1,
-	Value = 0.5,
 	Default = 0.5,
 	Increment = 0.1,
 	Callback = function(isDragging, value)
@@ -270,32 +240,8 @@ local DemoDropdown = Group:CreateDropdown({
 		Beta = false,
 		Gamma = false,
 	},
-	Callback = function(option, enabled, options)
+	Callback = function(option, enabled)
 		Log("dropdown", option, enabled)
-
-		if option == "__toggle" then
-			Memory:SetState("InterfaceTestRoute", "State", enabled == true)
-			return
-		end
-
-		if option == "__all" or not enabled then
-			return
-		end
-
-		Memory:SetState("InterfaceTestRoute", "SelectedOption", option)
-
-		local HasEnabled = false
-
-		if type(options) == "table" then
-			for _, on in next, options do
-				if on then
-					HasEnabled = true
-					break
-				end
-			end
-		end
-
-		Memory:SetState("InterfaceTestRoute", "HasEnabledOption", HasEnabled)
 	end,
 })
 
@@ -471,15 +417,6 @@ local CatalogDropdown = Catalog:CreateDropdown({
 	},
 	Callback = function(option, enabled)
 		Log("shop", option, enabled)
-
-		if option == "__toggle" then
-			Memory:SetState("InterfaceTestRoute", "State", enabled == true)
-			return
-		end
-
-		if enabled and option ~= "__all" then
-			Memory:SetState("InterfaceTestRoute", "SelectedOption", option)
-		end
 	end,
 })
 
@@ -616,6 +553,90 @@ Scroll:CreateDropdown({
 	},
 	Callback = function(option, enabled)
 		Log("fish", option, enabled)
+	end,
+})
+
+local MiniPage = ListsSection:CreateSectionOption({
+	Text = "Mini",
+	IsSelected = false,
+})
+
+local Mini = MiniPage:CreateLabel({
+	Header = "Mini dropdown",
+	Description = "CreateMiniDropdown. The paragraph under this label is the config.",
+})
+
+-- CreateMiniDropdown
+-- Text is the name on the left. The chip on the right is only the current choice.
+-- Options values are true or false. The key is the saved name.
+-- Order lists those keys first. Other keys follow, sorted. Omit Order and the rows sort by name.
+-- Suffixes use those keys and sit beside the name in the list. The chip stays the option name.
+-- A blank or non-string suffix is skipped. Suffixes are not saved.
+-- StateKey, one choice: SelectedOption is that name.
+-- StateKey, MultiSelect: SelectedOptions is the names that are on, in Order. An empty list means none.
+-- Callback(optionName, enabled, allOptions). One choice passes enabled true and closes. MultiSelect stays open.
+-- MaxDropdownHeight caps the list. One list is open at a time.
+-- :Get() is the selected name, or a name-to-true map when MultiSelect is on.
+-- The save id is StateKey, then Flag, then Text.
+
+Mini:CreateParagraph({
+	Text = "Text is the name on the left. The chip on the right is only the current choice: one name, the names joined when they fit, a count and selected, or None. There is no row switch. Options values are only true or false. The key is the name you save. Order lists those keys first. Any other keys follow, sorted. Omit Order and the rows sort by name. Suffixes use those same keys and sit beside the name in the list. The chip stays the option name. Pass them on this same create. A blank or non-string suffix is skipped. Suffixes are not saved. StateKey on one choice writes SelectedOption. MultiSelect writes SelectedOptions, the names that are on, in Order. An empty list means none. The callback is the option name, whether it is on, and the options table. One choice passes true and then closes. MultiSelect stays open. MaxDropdownHeight caps the list. One list is open at a time. Get returns the selected name, or a name-to-true map when MultiSelect is on. The save id is StateKey, then Flag, then Text.",
+})
+
+local CastMini = Mini:CreateMiniDropdown({
+	Text = "Cast",
+	StateKey = "InterfaceTestMiniCast",
+	Options = {
+		Remote = true,
+		Keypress = false,
+	},
+	Order = { "Remote", "Keypress" },
+	Callback = function(option, enabled)
+		Log("mini", option, enabled)
+	end,
+})
+
+Mini:CreateMiniDropdown({
+	Text = "Camera",
+	MaxDropdownHeight = 180,
+	Options = {
+		Dot = true,
+		["Insta Dot"] = false,
+		Backward = false,
+		Random = false,
+		["Random Target"] = false,
+		["Nearest Target"] = false,
+		["Farthest Target"] = false,
+	},
+	Order = { "Dot", "Insta Dot", "Backward", "Random", "Random Target", "Nearest Target", "Farthest Target" },
+	Suffixes = {
+		Dot = "default",
+	},
+	Callback = function(option, enabled)
+		Log("camera", option, enabled)
+	end,
+})
+
+Mini:CreateMiniDropdown({
+	Text = "Targets",
+	MultiSelect = true,
+	StateKey = "InterfaceTestMiniTargets",
+	Options = {
+		Dot = true,
+		["Insta Dot"] = true,
+		Backward = false,
+		Random = false,
+	},
+	Order = { "Dot", "Insta Dot", "Backward", "Random" },
+	Callback = function(option, enabled, all)
+		Log("targets", option, enabled, Joined(all))
+	end,
+})
+
+Mini:CreateButton({
+	Text = "Mini select Keypress",
+	Callback = function()
+		CastMini:SetSelected("Keypress", false)
 	end,
 })
 
@@ -774,12 +795,11 @@ local KeyPage = GatesSection:CreateSectionOption({
 
 local KeyLabel = KeyPage:CreateLabel({
 	Header = "Keybinds",
-	Description = "Chips need a keyboard or gamepad. Touch skips AttachKeybind. Click a chip, then press a key. Escape cancels. Backspace clears.",
+	Description = "Chips need a keyboard or gamepad. Touch skips AttachKeybind. The bell beside a toggle key sends a notice when that row is turned on. Click a chip, then press a key. Escape cancels. Backspace clears.",
 })
 
 local HotkeyToggle = KeyLabel:CreateToggle({
 	Text = "Default K",
-	State = false,
 	Default = false,
 	Callback = function(state)
 		Log("hotkey", state)
@@ -859,14 +879,19 @@ KeyLabel:CreateButton({
 KeyLabel:CreateButton({
 	Text = "Print saved state",
 	Callback = function()
-		Log("route state", Memory:GetState("InterfaceTestRoute", "State"))
-		Log("route", Memory:GetState("InterfaceTestRoute", "SelectedOption"))
-		Log("route enabled", Memory:GetState("InterfaceTestRoute", "HasEnabledOption"))
-		Log("hotkey", Memory:GetState("Keybinds", "InterfaceTestHotkey"))
-		Log("saved", Memory:GetState("Keybinds", "InterfaceTestSaved"))
-		Log("empty", Memory:GetState("Keybinds", "InterfaceTestEmpty"))
-		Log("duplicate first", Memory:GetState("Keybinds", "InterfaceTestDuplicateFirst"))
-		Log("duplicate second", Memory:GetState("Keybinds", "InterfaceTestDuplicateSecond"))
+		if type(Library.GetState) ~= "function" then
+			Log("library has no GetState yet")
+			return
+		end
+
+		Log("toggle", DemoToggle:Get(), Library.GetState("InterfaceTestToggle"))
+		Log("speed", DemoSlider:Get(), Library.GetState("Speed"))
+		Log("route", DemoDropdown:Get(), Library.GetState("InterfaceTestRoute"))
+		Log("hotkey", Library.GetState("Keybind:InterfaceTestHotkey"))
+		Log("saved", Library.GetState("Keybind:InterfaceTestSaved"))
+		Log("empty", Library.GetState("Keybind:InterfaceTestEmpty"))
+		Log("duplicate first", Library.GetState("Keybind:InterfaceTestDuplicateFirst"))
+		Log("duplicate second", Library.GetState("Keybind:InterfaceTestDuplicateSecond"))
 	end,
 })
 
@@ -1083,6 +1108,52 @@ ThemeLabel:CreateButton({
 		local Accent = Library.Theme.GetAccent()
 
 		Toast("Accent", string.format("%d, %d, %d", math.round(Accent.R * 255), math.round(Accent.G * 255), math.round(Accent.B * 255)))
+	end,
+})
+
+local SavePage = WindowSection:CreateSectionOption({
+	Text = "Save",
+	IsSelected = false,
+})
+
+local SaveLabel = SavePage:CreateLabel({
+	Header = "Auto Save",
+	Description = "Same switch as Settings. Controls write Native/Interface/state.json. Menu colors stay in settings.json. Read a row with :Get().",
+})
+
+SaveLabel:CreateButton({
+	Text = "Auto Save on",
+	Callback = function()
+		if type(Library.SetAutoSave) ~= "function" then
+			Toast("Auto Save", "Update the library on GitHub, then run this again.")
+			return
+		end
+
+		Library.SetAutoSave(true)
+	end,
+})
+
+SaveLabel:CreateButton({
+	Text = "Auto Save off",
+	Callback = function()
+		if type(Library.SetAutoSave) ~= "function" then
+			Toast("Auto Save", "Update the library on GitHub, then run this again.")
+			return
+		end
+
+		Library.SetAutoSave(false)
+	end,
+})
+
+SaveLabel:CreateButton({
+	Text = "Save now",
+	Callback = function()
+		if type(Library.SaveConfig) ~= "function" then
+			Toast("Auto Save", "Update the library on GitHub, then run this again.")
+			return
+		end
+
+		Library.SaveConfig()
 	end,
 })
 
