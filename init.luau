@@ -800,6 +800,7 @@ return LPH_JIT_MAX(function()
 		CHANGELOG (one line per UI change)
 		----------------------------------
 		2026-12-07 - Auto Save writes each control to Native/Interface/state.json. Read it with control:Get or Library.GetState. Off keeps later edits until Save. Menu theme still uses settings.json.
+		2026-12-07 - CreateMiniDropdown list takes the click, so the control under the open list is not clicked too.
 		2026-12-07 - CreateMiniDropdown list header uses the muted text color so it does not look like a choice.
 		2026-12-07 - CreateMiniDropdown list scrollbar overlays the rows instead of shifting them.
 		2026-12-07 - CreateMiniDropdown chosen rows and the open chip use the accent. The list header shows the dropdown name, and the list is parented to the window like search suggestions.
@@ -11063,6 +11064,7 @@ return LPH_JIT_MAX(function()
 		Menu.Position = UDim2.fromOffset(0, 0)
 		Menu.Size = UDim2.fromOffset(160, OptionHeight + MenuPad)
 		Menu.ZIndex = 50
+		Menu.Active = true
 
 		local MenuHost = LabelObject
 		local MenuOverlay = nil
@@ -11115,6 +11117,7 @@ return LPH_JIT_MAX(function()
 		Scroll.VerticalScrollBarInset = Enum.ScrollBarInset.None
 		Scroll.ScrollBarImageColor3 = Theme.GetPalette().Muted
 		Scroll.ScrollingDirection = Enum.ScrollingDirection.Y
+		Scroll.Active = true
 		Scroll.ZIndex = 6
 		Scroll.Parent = Menu
 
@@ -11444,6 +11447,7 @@ return LPH_JIT_MAX(function()
 				local Button = Instance.new("TextButton")
 				Button.Name = "Option"
 				Button.AutoButtonColor = false
+				Button.Active = true
 				Button.Text = ""
 				Button.BackgroundColor3 = ControlColor()
 				Button.BackgroundTransparency = 1
