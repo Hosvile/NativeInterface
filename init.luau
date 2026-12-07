@@ -1319,6 +1319,26 @@ return LPH_JIT_MAX(function()
 			return false
 		end
 
+		local Path = Save.Dir .. "/state.json"
+
+		if type(isfile) == "function" and type(readfile) == "function" and isfile(Path) then
+			local ReadOk, Body = pcall(readfile, Path)
+
+			if ReadOk and type(Body) == "string" then
+				local DecodedOk, Decoded = pcall(function()
+					return HttpService:JSONDecode(Body)
+				end)
+
+				if DecodedOk and type(Decoded) == "table" then
+					for key, value in Decoded do
+						if type(key) == "string" and Records[key] == nil then
+							Records[key] = value
+						end
+					end
+				end
+			end
+		end
+
 		local Ok, Encoded = pcall(function()
 			return HttpService:JSONEncode(Records)
 		end)
@@ -1333,7 +1353,7 @@ return LPH_JIT_MAX(function()
 			return false
 		end
 
-		local Wrote = pcall(writefile, Save.Dir .. "/state.json", Encoded)
+		local Wrote = pcall(writefile, Path, Encoded)
 
 		if not Wrote then
 			Notice("Auto Save", "Could not save")
