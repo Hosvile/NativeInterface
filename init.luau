@@ -27,15 +27,15 @@ return LPH_JIT_MAX(function()
 		Library.Theme is that same table for other modules.
 		Appearance (theme, accent, opacity, primary, scale, Auto Save) saves to
 		Native/Interface/settings.json.
-		Library.BindState(store) attaches a host store for keybinds and saved
-		dropdown choices. Call it before CreateWindow. The store needs
-		GetState(name, key), SetState(name, key, value), SetAutoSave(enabled),
-		and Flush(force?). Feature flags stay on that store. They are not
-		written into the appearance file.
-		Auto Save (default on) writes that store when a feature setting changes.
-		Library.SetAutoSave(false) keeps later edits in memory until
-		Library.SaveConfig() or the Settings Save button. The menu look still
-		saves either way. Library.IsAutoSaveEnabled() reads the switch.
+		Library.BindState(store) is optional. Call it before CreateWindow only when
+		a host store should also receive keybind and dropdown writes. The store
+		needs GetState(name, key) and SetState(name, key, value).
+		Auto Save is built into this file. It writes control values to
+		Native/Interface/state.json. The menu look still uses settings.json.
+		A control is stored under StateKey, then Flag, then Text.
+		Read it back with control:Get() or Library.GetState(id).
+		Library.SetAutoSave(false) keeps later edits until Library.SaveConfig()
+		or the Settings Save button. Library.IsAutoSaveEnabled() reads the switch.
 
 		INDEX (Ctrl+F keyword)
 		----------------------
@@ -179,16 +179,23 @@ return LPH_JIT_MAX(function()
 		  If false, AttachKeybind returns immediately (no chip, no hotkeys).
 
 		METHOD Library.SetAutoSave(enabled)
-		  enabled: true writes feature settings as they change. false keeps
-		  later edits for this session until Save. Persists in settings.json.
-		  Applies to the store from BindState. Settings button calls this.
+		  enabled: true writes control values as they change. false keeps later
+		  edits until Save. The switch is stored in settings.json.
+
+		METHOD control:Get()
+		  Live value of that row. Toggle boolean, slider number, input string,
+		  color Color3, dropdown and mode the selected name (or a name-to-boolean
+		  map when MultiSelect is on).
+
+		METHOD Library.GetState(id)
+		  Last stored value for that id. Same id as control:Get uses.
 
 		METHOD Library.IsAutoSaveEnabled() → boolean
-		  True when feature settings write on change. Missing save key means true.
+		  True when controls write on change. Missing save key means true.
 
 		METHOD Library.SaveConfig()
-		  Writes the bound store now, even when Auto Save is off.
-		  No store, or a store without Flush, does nothing.
+		  Writes state.json now, even when Auto Save is off.
+		  Also flushes a store from BindState when that store has Flush.
 
 		METHOD Library.AttachKeybind(id, index, object, keybindOption)
 		  index: "CreateToggle" | "CreateButton"
@@ -782,8 +789,9 @@ return LPH_JIT_MAX(function()
 		Q: Locked on load? → LockReason or Locked in config.
 		Q: State saves but feature idle? → Add ListenToStateChange or run controller in Callback.
 		Q: How to tear down menu? → Window:Destroy() or Library:Destroy(); ensure CleanUp runs.
-		Q: Feature settings reset next join? → Auto Save is off, and Save was not pressed.
-		  Library.SetAutoSave(false) is the same switch as Settings. Library.SaveConfig() writes now.
+		Q: Controls reset next join? → Auto Save is off, and Save was not pressed.
+		  Library.SetAutoSave(false) is the same switch as Settings. Library.SaveConfig() writes state.json now.
+		  A row keeps an explicit State or Value you passed in. Leave those nil, and set Default, when that row should come back from state.json.
 		Q: Dropdown label shows a price but buy/save uses the wrong name?
 		  → The price was put in the option key. Keep the key as the catalog name
 		    and pass Suffixes on the same CreateDropdown config. SelectedOption
@@ -791,7 +799,7 @@ return LPH_JIT_MAX(function()
 
 		CHANGELOG (one line per UI change)
 		----------------------------------
-		2026-12-07 - Settings Auto Save. On writes feature settings as they change. Off keeps them until you leave, unless you press Save. Library.SetAutoSave is that switch. Menu theme still saves either way.
+		2026-12-07 - Auto Save writes each control to Native/Interface/state.json. Read it with control:Get or Library.GetState. Off keeps later edits until Save. Menu theme still uses settings.json.
 		2026-12-07 - CreateMiniDropdown list header uses the muted text color so it does not look like a choice.
 		2026-12-07 - CreateMiniDropdown list scrollbar overlays the rows instead of shifting them.
 		2026-12-07 - CreateMiniDropdown chosen rows and the open chip use the accent. The list header shows the dropdown name, and the list is parented to the window like search suggestions.
@@ -995,6 +1003,16 @@ return LPH_JIT_MAX(function()
 		end
 	end
 
+	local LoadRecords
+	local Remember
+	local Recall
+	local WriteRecords
+	local ControlId
+	local Notice
+	local AutoSaveOn = true
+	local NoticeWindow = nil
+	local RecordsRestored = false
+
 	Save.Init = function(self)
 		if self.Ready then
 			return
@@ -1016,6 +1034,8 @@ return LPH_JIT_MAX(function()
 		if not (isfile(Dir) or isfolder(Dir)) then
 			makefolder(Dir)
 		end
+
+		LoadRecords()
 
 		local Path = Dir .. "/settings.json"
 		local HadFile = isfile(Path)
@@ -1112,7 +1132,6 @@ return LPH_JIT_MAX(function()
 		end
 	end
 
-	local AutoSaveOn = true
 	local AutoSaveLoaded = false
 	local AutoSaveListeners = {}
 
@@ -1158,6 +1177,14 @@ return LPH_JIT_MAX(function()
 		Save:Set("AutoSave", On)
 		ApplyAutoSave(On)
 		NotifyAutoSave(On)
+
+		if On then
+			WriteRecords()
+		end
+
+		if NoticeWindow then
+			Notice("Auto Save", On and "On" or "Off")
+		end
 	end
 
 	local IsAutoSaveEnabled = function()
@@ -1167,11 +1194,277 @@ return LPH_JIT_MAX(function()
 	end
 
 	local SaveFeatureConfig = function()
-		if not StateStore or type(StateStore.Flush) ~= "function" then
+		LoadAutoSave()
+
+		if RecordsDirty then
+			WriteRecords(true)
+		else
+			Notice("Auto Save", "Already saved")
+		end
+
+		if StateStore and type(StateStore.Flush) == "function" then
+			StateStore:Flush(true)
+		end
+	end
+
+	local Records = {}
+	local RecordsDirty = false
+	local RecordsQueued = false
+	local RecordsLast = ""
+	local PendingNotices = {}
+
+	local CopyRecord = function(value)
+		if type(value) ~= "table" then
+			return value
+		end
+
+		local Copy = {}
+
+		for key, item in value do
+			if type(key) == "string" and (type(item) == "boolean" or type(item) == "number" or type(item) == "string") then
+				Copy[key] = item
+			end
+		end
+
+		return Copy
+	end
+
+	local SameRecord = function(left, right)
+		if left == right then
+			return true
+		end
+
+		if type(left) ~= "table" or type(right) ~= "table" then
+			return false
+		end
+
+		local LeftOk, LeftEncoded = pcall(function()
+			return HttpService:JSONEncode(left)
+		end)
+
+		local RightOk, RightEncoded = pcall(function()
+			return HttpService:JSONEncode(right)
+		end)
+
+		return LeftOk and RightOk and LeftEncoded == RightEncoded
+	end
+
+	ControlId = function(config)
+		if type(config) ~= "table" then
+			return nil
+		end
+
+		if type(config.StateKey) == "string" and config.StateKey ~= "" then
+			return config.StateKey
+		end
+
+		if type(config.Flag) == "string" and config.Flag ~= "" then
+			return config.Flag
+		end
+
+		if type(config.Text) == "string" and config.Text ~= "" then
+			return config.Text
+		end
+
+		return nil
+	end
+
+	Recall = function(id)
+		if type(id) ~= "string" then
+			return nil
+		end
+
+		return Records[id]
+	end
+
+	Notice = function(title, description)
+		local Payload = {
+			Title = title,
+			Description = description,
+			Duration = 3,
+		}
+
+		if not NoticeWindow or type(NoticeWindow.CreateNotification) ~= "function" then
+			PendingNotices[#PendingNotices + 1] = Payload
 			return
 		end
 
-		StateStore:Flush(true)
+		NoticeWindow:CreateNotification(Payload)
+	end
+
+	local FlushNotices = function()
+		local Waiting = PendingNotices
+		PendingNotices = {}
+
+		for index = 1, #Waiting do
+			local Payload = Waiting[index]
+
+			if NoticeWindow and type(NoticeWindow.CreateNotification) == "function" then
+				NoticeWindow:CreateNotification(Payload)
+			end
+		end
+	end
+
+	WriteRecords = function(force)
+		if not RecordsDirty then
+			return false
+		end
+
+		if force ~= true and AutoSaveOn ~= true then
+			return false
+		end
+
+		if Save.Dir == "" then
+			Notice("Auto Save", "Could not save")
+			return false
+		end
+
+		local Ok, Encoded = pcall(function()
+			return HttpService:JSONEncode(Records)
+		end)
+
+		if not Ok then
+			Notice("Auto Save", "Could not save")
+			return false
+		end
+
+		if Encoded == RecordsLast then
+			RecordsDirty = false
+			return false
+		end
+
+		local Wrote = pcall(writefile, Save.Dir .. "/state.json", Encoded)
+
+		if not Wrote then
+			Notice("Auto Save", "Could not save")
+			return false
+		end
+
+		RecordsDirty = false
+		RecordsLast = Encoded
+		Notice("Auto Save", "Saved")
+		return true
+	end
+
+	local QueueRecords = function()
+		RecordsDirty = true
+
+		if AutoSaveOn ~= true or RecordsQueued then
+			return
+		end
+
+		RecordsQueued = true
+
+		task.defer(function()
+			if AutoSaveOn ~= true or not RecordsDirty then
+				RecordsQueued = false
+				return
+			end
+
+			RecordsQueued = false
+			WriteRecords()
+		end)
+	end
+
+	Remember = function(id, value)
+		if type(id) ~= "string" or id == "" then
+			return
+		end
+
+		local Stored = CopyRecord(value)
+
+		if SameRecord(Records[id], Stored) then
+			return
+		end
+
+		Records[id] = Stored
+		QueueRecords()
+	end
+
+	LoadRecords = function()
+		if Save.Dir == "" or type(isfile) ~= "function" or type(readfile) ~= "function" then
+			return
+		end
+
+		local Path = Save.Dir .. "/state.json"
+
+		if not isfile(Path) then
+			return
+		end
+
+		local Ok, Decoded = pcall(function()
+			return HttpService:JSONDecode(readfile(Path))
+		end)
+
+		if not Ok or type(Decoded) ~= "table" then
+			return
+		end
+
+		for key, value in Decoded do
+			if type(key) == "string" then
+				Records[key] = value
+			end
+		end
+
+		local EncodedOk, Encoded = pcall(function()
+			return HttpService:JSONEncode(Records)
+		end)
+
+		if EncodedOk then
+			RecordsLast = Encoded
+		end
+
+		RecordsRestored = next(Records) ~= nil
+	end
+
+	local ApplySavedChoice = function(config)
+		local Saved = Recall(ControlId(config))
+
+		if type(config.Options) ~= "table" or Saved == nil then
+			return
+		end
+
+		if type(Saved) == "string" and config.Options[Saved] ~= nil then
+			for name in config.Options do
+				config.Options[name] = name == Saved
+			end
+
+			return
+		end
+
+		if config.MultiSelect ~= true or type(Saved) ~= "table" then
+			return
+		end
+
+		for name in config.Options do
+			config.Options[name] = Saved[name] == true
+		end
+	end
+
+	local ChoiceValue = function(config, options)
+		if type(options) ~= "table" then
+			return nil
+		end
+
+		if config.MultiSelect == true then
+			local Chosen = {}
+
+			for name, enabled in options do
+				if enabled == true and type(name) == "string" then
+					Chosen[name] = true
+				end
+			end
+
+			return Chosen
+		end
+
+		for name, enabled in options do
+			if enabled == true and type(name) == "string" then
+				return name
+			end
+		end
+
+		return false
 	end
 
 	local ColorRgb = {}
@@ -3036,7 +3329,7 @@ return LPH_JIT_MAX(function()
 
 		local SaveNoted = false
 
-		local SaveCard = Card("Save", "Feature settings. Menu colors always save.", 7)
+		local SaveCard = Card("Save", "Controls save as you change them. Menu colors always save.", 7)
 
 		local AutoRow = Row(SaveCard, 3, 40)
 
@@ -6092,6 +6385,14 @@ return LPH_JIT_MAX(function()
 		local SettingsCallback = config.OnSettingsClick or config.SettingsCallback
 		local SettingsPanel = Theme.Mount(References["Page"], References["ScreenGui"])
 		Object.SettingsPanel = SettingsPanel
+		NoticeWindow = Object
+		FlushNotices()
+
+		if RecordsRestored then
+			Notice("Auto Save", "Restored data")
+		end
+
+		Notice("Auto Save", AutoSaveOn and "On" or "Off")
 
 		if Library.EnsureMenuToggleKeybind then
 			Library:EnsureMenuToggleKeybind(Object)
@@ -7752,9 +8053,15 @@ return LPH_JIT_MAX(function()
 	
 	Library.CreateToggle = function(self, config)
 		config = config or {}
-		
+
 		if config.State == nil then
-			config.State = config.Default
+			local Saved = Recall(ControlId(config))
+
+			if type(Saved) == "boolean" then
+				config.State = Saved
+			else
+				config.State = config.Default
+			end
 		end
 	
 		local Object = setmetatable({config = config}, self)
@@ -7925,6 +8232,7 @@ return LPH_JIT_MAX(function()
 			config.State = not config.State
 
 			Object:UpdateState()
+			Remember(ControlId(config), config.State == true)
 
 			if Object.ReportEnabled then
 				Object.ReportEnabled()
@@ -7944,11 +8252,16 @@ return LPH_JIT_MAX(function()
 			References["TextLabel_5"].Text = text
 		end
 
+		Object.Get = function()
+			return config.State == true
+		end
+
 		Object.SetState = function(_, state, fireCallback)
 			local WasEnabled = config.State == true
 
 			config.State = state
 			Object:UpdateState()
+			Remember(ControlId(config), config.State == true)
 
 			if fireCallback == false then
 				return
@@ -7984,7 +8297,13 @@ return LPH_JIT_MAX(function()
 		end
 		
 		if config.Value == nil then
-			config.Value = config.Default
+			local Saved = Recall(ControlId(config))
+
+			if type(Saved) == "number" then
+				config.Value = Saved
+			else
+				config.Value = config.Default
+			end
 		end
 
 		if type(config.Value) ~= "number" then
@@ -8351,6 +8670,7 @@ return LPH_JIT_MAX(function()
 
 			if not isDragging then
 				config.X = nil
+				Remember(ControlId(config), config.Value)
 			end
 
 			if config.Callback then
@@ -8406,6 +8726,7 @@ return LPH_JIT_MAX(function()
 			config.Value = Number
 
 			Object:UpdateState()
+			Remember(ControlId(config), config.Value)
 
 			if config.Callback then
 				task.spawn(config.Callback, false, config.Value)
@@ -8428,10 +8749,15 @@ return LPH_JIT_MAX(function()
 			References["TextLabel_8"].Text = text
 		end
 
+		Object.Get = function()
+			return config.Value
+		end
+
 		Object.SetValue = function(_, value, fireCallback)
 			config.X = nil
 			config.Value = value
 			Object:UpdateState()
+			Remember(ControlId(config), config.Value)
 
 			if fireCallback ~= false and config.Callback then
 				task.spawn(config.Callback, false, config.Value)
@@ -8445,9 +8771,15 @@ return LPH_JIT_MAX(function()
 	
 	Library.CreateInput = function(self, config)
 		config = config or {}
-		
+
 		if config.Value == nil then
-			config.Value = config.Default
+			local Saved = Recall(ControlId(config))
+
+			if type(Saved) == "string" then
+				config.Value = Saved
+			else
+				config.Value = config.Default
+			end
 		end
 		
 		local Object = setmetatable({config = config}, self)
@@ -8609,7 +8941,12 @@ return LPH_JIT_MAX(function()
 	
 		Object.Signals[#Object.Signals + 1] = References["TextBox_3"].FocusLost:Connect(function(enterPressed, inputObject)
 			ProcessTextbox(enterPressed)
+			Remember(ControlId(config), config.Value)
 		end)
+
+		Object.Get = function()
+			return config.Value
+		end
 	
 		AttachActionLock(Object, config, References["TextLabel_7"], function()
 			return { References["TextBox_3"], References["InputBox_5"] }
@@ -8629,7 +8966,13 @@ return LPH_JIT_MAX(function()
 		config = config or {}
 
 		if config.Value == nil then
-			config.Value = config.Default
+			local Saved = Recall(ControlId(config))
+
+			if type(Saved) == "table" and type(Saved.R) == "number" and type(Saved.G) == "number" and type(Saved.B) == "number" then
+				config.Value = Color3.fromRGB(Saved.R, Saved.G, Saved.B)
+			else
+				config.Value = config.Default
+			end
 		end
 
 		config.Value = ColorRgb.UnpackRgb(config.Value, ColorRgb.UnpackRgb(config.Default))
@@ -8778,6 +9121,8 @@ return LPH_JIT_MAX(function()
 		end
 
 		Object._CommitColorPicker = function(self, fireCallback)
+			Remember(ControlId(config), ColorRgb.PackRgb(config.Value))
+
 			if fireCallback and config.Callback then
 				task.spawn(config.Callback, config.Value, true)
 			end
@@ -8847,9 +9192,14 @@ return LPH_JIT_MAX(function()
 			end
 		end
 
+		Object.Get = function()
+			return config.Value
+		end
+
 		Object.SetValue = function(self, color, fireCallback)
 			config.Value = ColorRgb.UnpackRgb(color, config.Value)
 			self:UpdateState()
+			Remember(ControlId(config), ColorRgb.PackRgb(config.Value))
 
 			if fireCallback ~= false and config.Callback then
 				task.spawn(config.Callback, config.Value, fireCallback == true)
@@ -8917,10 +9267,12 @@ return LPH_JIT_MAX(function()
 	
 	Library.CreateDropdown = function(self, config)
 		config = config or {}
-	
+
 		if config.Options == nil then
 			config.Options = config.Default
 		end
+
+		ApplySavedChoice(config)
 	
 		local Object = setmetatable({config = config}, self)
 		Object.__index = Object
@@ -8953,6 +9305,7 @@ return LPH_JIT_MAX(function()
 		Object.SearchVisibleInstances = {}
 		Object.OptionBuildToken = 0
 		Object.OptionBuildRunning = false
+		Object.SaveReady = false
 
 		local DropdownOptionsPerFrame = 5
 	
@@ -9818,9 +10171,18 @@ return LPH_JIT_MAX(function()
 			if fireCallback ~= false and config.Callback then
 				task.spawn(config.Callback, optionName, true, Object.ConfigOptions)
 			end
+
+			if Object.SaveReady then
+				Remember(ControlId(config), ChoiceValue(config, Object.ConfigOptions))
+			end
+		end
+
+		Object.Get = function()
+			return ChoiceValue(config, Object.ConfigOptions)
 		end
 
 		Object:PumpOptionInstances()
+		Object.SaveReady = true
 
 		return Object
 	end
@@ -10145,6 +10507,10 @@ return LPH_JIT_MAX(function()
 			else
 				Object.ParentObject.References["TextLabel_13"].Text = "Select All"
 			end
+
+			if Object.ParentObject.SaveReady then
+				Remember(ControlId(Object.ParentObject.config), ChoiceValue(Object.ParentObject.config, Object.ParentObject.ConfigOptions))
+			end
 		end
 
 		Theme.Listen(function()
@@ -10247,10 +10613,12 @@ return LPH_JIT_MAX(function()
 	
 	Library.CreateMode = function(self, config) -- Extension
 		config = config or {}
-	
+
 		if config.Options == nil then
 			config.Options = config.Default
 		end
+
+		ApplySavedChoice(config)
 	
 		local Object = setmetatable({ config = config }, self)
 		Object.__index = Object
@@ -10363,8 +10731,13 @@ return LPH_JIT_MAX(function()
 				end
 	
 				Object:UpdateAllSegments()
-	
+				Remember(ControlId(config), ChoiceValue(config, config.Options))
+
 				task.spawn(config.Callback, modeName, true, config.Options)
+			end
+
+			Object.Get = function()
+				return ChoiceValue(config, config.Options)
 			end
 	
 			Object.UpdateAllSegments = function(_)
@@ -10507,6 +10880,8 @@ return LPH_JIT_MAX(function()
 		if config.Options == nil then
 			config.Options = config.Default or {}
 		end
+
+		ApplySavedChoice(config)
 
 		local Object = setmetatable({ config = config }, self)
 		Object.__index = Object
@@ -11123,6 +11498,7 @@ return LPH_JIT_MAX(function()
 						config.Options[Name] = Enabled
 						ApplyTheme()
 						PaintChip()
+						Remember(ControlId(config), ChoiceValue(config, config.Options))
 						Fire(Name, Enabled)
 						return
 					end
@@ -11134,6 +11510,7 @@ return LPH_JIT_MAX(function()
 					ApplyTheme()
 					PaintChip()
 					Object:CloseMenu()
+					Remember(ControlId(config), ChoiceValue(config, config.Options))
 					Fire(Name, true)
 				end) } do
 					Object.Signals[#Object.Signals + 1] = signal
@@ -11159,6 +11536,7 @@ return LPH_JIT_MAX(function()
 
 			ApplyTheme()
 			PaintChip()
+			Remember(ControlId(config), ChoiceValue(config, config.Options))
 
 			if fireCallback == false then
 				WriteSelection(optionName, true)
@@ -11166,6 +11544,10 @@ return LPH_JIT_MAX(function()
 			end
 
 			Fire(optionName, true)
+		end
+
+		Object.Get = function()
+			return ChoiceValue(config, config.Options)
 		end
 
 		Object.UpdateOptions = function(_, newOptions, replace, suffixes)
@@ -11741,6 +12123,10 @@ return LPH_JIT_MAX(function()
 		local KeybindResolveEffectiveKeyName = function(id, keybindOption)
 			local Raw = StateGet(KeybindStorageState, id)
 
+			if Raw == nil then
+				Raw = Recall("Keybind:" .. id)
+			end
+
 			if KeybindIsCleared(Raw) then
 				return nil
 			end
@@ -11802,11 +12188,14 @@ return LPH_JIT_MAX(function()
 
 					Binding.KeyName = nil
 					StateSet(KeybindStorageState, bindId, false)
+					Remember("Keybind:" .. bindId, false)
 				end
 
 				StateSet(KeybindStorageState, id, keyName)
+				Remember("Keybind:" .. id, keyName)
 			else
 				StateSet(KeybindStorageState, id, false)
+				Remember("Keybind:" .. id, false)
 			end
 
 			local Binding = KeybindBindingsById[id]
@@ -12458,6 +12847,9 @@ return LPH_JIT_MAX(function()
 	Library.SetAutoSave = SetAutoSave
 	Library.IsAutoSaveEnabled = IsAutoSaveEnabled
 	Library.SaveConfig = SaveFeatureConfig
+	Library.GetState = function(id)
+		return Recall(id)
+	end
 	Library.BindState = function(store)
 		StateStore = store
 		LoadAutoSave()
