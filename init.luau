@@ -25,26 +25,31 @@ return LPH_JIT_MAX(function()
 		This file has no requires. Chrome icons and the appearance save are in this file.
 		Theme (palette, accents, settings panel) is defined in this file.
 		Library.Theme is that same table for other modules.
-		Appearance (theme, accent, opacity, primary, scale) saves to
+		Appearance (theme, accent, opacity, primary, scale, Auto Save) saves to
 		Native/Interface/settings.json.
 		Library.BindState(store) attaches a host store for keybinds and saved
 		dropdown choices. Call it before CreateWindow. The store needs
-		GetState(name, key) and SetState(name, key, value). Feature flags stay
-		on that store. They are not written into the appearance file.
+		GetState(name, key), SetState(name, key, value), SetAutoSave(enabled),
+		and Flush(force?). Feature flags stay on that store. They are not
+		written into the appearance file.
+		Auto Save (default on) writes that store when a feature setting changes.
+		Library.SetAutoSave(false) keeps later edits in memory until
+		Library.SaveConfig() or the Settings Save button. The menu look still
+		saves either way. Library.IsAutoSaveEnabled() reads the switch.
 
 		INDEX (Ctrl+F keyword)
 		----------------------
-		Destroy CleanUp SetLocked UpdateLockState Maximize Minimize Updated
+		Destroy CleanUp SetLocked UpdateLockState SetAutoSave SaveConfig Maximize Minimize Updated
 		AddAction RemoveAction UpdateState UpdateAllState UpdateInput
 		UpdateToggleState UpdateDropdownPanelHeight UpdateOptions UpdateLayoutOrder SetSuffix
 		ApplyActionRowTitleLabel ActionRowTitleSize
 		UpdateAllSegments SelectMode SearchHideSuggestions SearchNavigateTo
 		AttachKeybind KeybindInputAvailable
-		add button toggle slider input colorpicker dropdown mode tab section label keybind lock
+		add button toggle slider input colorpicker dropdown minidropdown mode tab section label keybind lock
 		SAMPLE CreateButton CreateToggle Lock Keybind expected result
 		CreateWindow CreateTab CreateSection CreateSectionOption CreateLabel
 		CreateButton CreateToggle CreateSlider CreateInput CreateColorPicker CreateDropdown
-		CreateDropdownOption CreateMode CreateNotification CreateSeparator CreateParagraph
+		CreateDropdownOption CreateMiniDropdown CreateMode CreateNotification CreateSeparator CreateParagraph
 		SetText SetState SetValue SetSelected SetVisible SetHeader SetDescription
 		OnWindowVisibilityChanged OnSettingsClick
 
@@ -78,6 +83,7 @@ return LPH_JIT_MAX(function()
 		            ColorPicker = Label:CreateColorPicker(...)
 		            Dropdown = Label:CreateDropdown(...)
 		              Option = Dropdown:CreateDropdownOption(...)
+		            MiniDropdown = Label:CreateMiniDropdown(...)
 		            Mode    = Label:CreateMode(...)
 
 		    Notification = Window:CreateNotification(...)  → Window.Notifications[] (toast)
@@ -172,6 +178,18 @@ return LPH_JIT_MAX(function()
 		  UserInputService.KeyboardEnabled or GamepadEnabled.
 		  If false, AttachKeybind returns immediately (no chip, no hotkeys).
 
+		METHOD Library.SetAutoSave(enabled)
+		  enabled: true writes feature settings as they change. false keeps
+		  later edits for this session until Save. Persists in settings.json.
+		  Applies to the store from BindState. Settings button calls this.
+
+		METHOD Library.IsAutoSaveEnabled() → boolean
+		  True when feature settings write on change. Missing save key means true.
+
+		METHOD Library.SaveConfig()
+		  Writes the bound store now, even when Auto Save is off.
+		  No store, or a store without Flush, does nothing.
+
 		METHOD Library.AttachKeybind(id, index, object, keybindOption)
 		  index: "CreateToggle" | "CreateButton"
 		  keybindOption: nil/false skip; Enum.KeyCode|string default key; true = empty chip
@@ -184,7 +202,7 @@ return LPH_JIT_MAX(function()
 		CREATE (return object; see CONFIG for tables):
 		  CreateWindow, CreateTab, CreateSection, CreateSectionOption, CreateLabel,
 		  CreateButton, CreateToggle, CreateSlider, CreateInput, CreateColorPicker, CreateDropdown,
-		  CreateDropdownOption, CreateMode, CreateNotification
+		  CreateDropdownOption, CreateMiniDropdown, CreateMode, CreateNotification
 
 		================================================================
 		WINDOW (CreateWindow return)
@@ -370,6 +388,49 @@ return LPH_JIT_MAX(function()
 
 		Click callback is Callback(config.Text, state, allOptions).
 		config.Text stays the data name when a suffix is visible.
+
+		================================================================
+		MINI DROPDOWN (CreateMiniDropdown return)
+		================================================================
+
+		Action row. Text is the name on the left. The chip on the right shows
+		only the current choice. One selected name, or the selected names joined
+		when that still fits, or "N selected", or "None". Click opens the list
+		under that chip. The list is drawn on the window overlay, aligned to the
+		chip, and kept on screen, so the section cannot crop it. The list is
+		parented to the window like search suggestions: solid Navigation and
+		SectionStroke. The menu header is the dropdown name. The open chip
+		uses an accent stroke. Chosen rows use the accent fill. Theme, accent,
+		and primary repaint them.
+		One menu is open at a time. A click outside closes it. Single-select
+		closes after a choice. MultiSelect toggles that key and stays open.
+
+		METHOD mini:OpenMenu() / CloseMenu()
+		METHOD mini:SetSelected(optionName, fireCallback?) - checks that key.
+		  Single-select clears the others. MultiSelect leaves the others on.
+		METHOD mini:UpdateOptions(newOptions, replace?, suffixes?) - same rules
+		  as CreateDropdown. Order is kept for keys that remain.
+		METHOD mini:SetText(text) - the left-side name
+		METHOD mini:SetLocked / UpdateLockState
+		METHOD mini:CleanUp()
+
+		CONFIG: Text?, Options?, Order?, Suffixes?, MultiSelect?,
+		        Callback(optionName, enabled, all)?, StateKey?, MaxDropdownHeight?,
+		        Locked?, LockReason?, LayoutOrder?
+
+		Options is { [optionName] = boolean }. The key is the saved name.
+		Order is { "Remote", "Keypress" }. Listed keys come first. Any other
+		Options keys follow, sorted. Omit Order and the rows sort by name.
+
+		Suffixes is { [optionName] = "C$ 1,250" }. It is painted beside the name
+		in the list only. The chip stays the option name. Blank and non-strings
+		are skipped. Suffixes are not saved.
+
+		StateKey, single-select: "SelectedOption" is the one name.
+		StateKey, MultiSelect: "SelectedOptions" is the list of names that are on,
+		in Order. An empty list means none. Missing means keep Options as passed.
+
+		Callback(optionName, enabled, allOptions). Single-select passes enabled true.
 
 		================================================================
 		MODE (CreateMode return)
@@ -721,6 +782,8 @@ return LPH_JIT_MAX(function()
 		Q: Locked on load? → LockReason or Locked in config.
 		Q: State saves but feature idle? → Add ListenToStateChange or run controller in Callback.
 		Q: How to tear down menu? → Window:Destroy() or Library:Destroy(); ensure CleanUp runs.
+		Q: Feature settings reset next join? → Auto Save is off, and Save was not pressed.
+		  Library.SetAutoSave(false) is the same switch as Settings. Library.SaveConfig() writes now.
 		Q: Dropdown label shows a price but buy/save uses the wrong name?
 		  → The price was put in the option key. Keep the key as the catalog name
 		    and pass Suffixes on the same CreateDropdown config. SelectedOption
@@ -728,6 +791,12 @@ return LPH_JIT_MAX(function()
 
 		CHANGELOG (one line per UI change)
 		----------------------------------
+		2026-12-07 - Settings Auto Save. On writes feature settings as they change. Off keeps them until you leave, unless you press Save. Library.SetAutoSave is that switch. Menu theme still saves either way.
+		2026-12-07 - CreateMiniDropdown list header uses the muted text color so it does not look like a choice.
+		2026-12-07 - CreateMiniDropdown list scrollbar overlays the rows instead of shifting them.
+		2026-12-07 - CreateMiniDropdown chosen rows and the open chip use the accent. The list header shows the dropdown name, and the list is parented to the window like search suggestions.
+		2026-12-07 - CreateMiniDropdown: name on the left, current choice on the right. Control and Section colors follow theme, accent, primary, and opacity. MultiSelect writes SelectedOptions.
+		2026-12-07 - CreateMiniDropdown: compact choice chip, list opens under it, accent on the selected row. Order, Suffixes, ShowValue, StateKey.
 		2026-12-06 - Lock badge draws its padlock. The core MenuButtonLocked texture was not showing next to the reason.
 		2026-12-06 - CreateDropdown Suffixes is painted with the first row build. Market catalogs pass Options and Suffixes together.
 		2026-12-07 - Dropdown suffix sits beside the option name. It no longer pins to the far edge, so it stays off the scrollbar and Unselect All.
@@ -836,6 +905,7 @@ return LPH_JIT_MAX(function()
 		AccentR = true,
 		AccentG = true,
 		AccentB = true,
+		AutoSave = true,
 	}
 
 	local WriteSave = function()
@@ -1040,6 +1110,68 @@ return LPH_JIT_MAX(function()
 				end
 			end
 		end
+	end
+
+	local AutoSaveOn = true
+	local AutoSaveLoaded = false
+	local AutoSaveListeners = {}
+
+	local LoadAutoSave = function()
+		if AutoSaveLoaded then
+			return
+		end
+
+		AutoSaveLoaded = true
+
+		local Saved = Save:Get("AutoSave")
+
+		if type(Saved) == "boolean" then
+			AutoSaveOn = Saved
+		end
+	end
+
+	local ApplyAutoSave = function(enabled)
+		if not StateStore or type(StateStore.SetAutoSave) ~= "function" then
+			return
+		end
+
+		StateStore:SetAutoSave(enabled)
+	end
+
+	local NotifyAutoSave = function(enabled)
+		for index = 1, #AutoSaveListeners do
+			AutoSaveListeners[index](enabled)
+		end
+	end
+
+	local SetAutoSave = function(enabled)
+		LoadAutoSave()
+
+		local On = enabled == true
+
+		if AutoSaveOn == On then
+			ApplyAutoSave(On)
+			return
+		end
+
+		AutoSaveOn = On
+		Save:Set("AutoSave", On)
+		ApplyAutoSave(On)
+		NotifyAutoSave(On)
+	end
+
+	local IsAutoSaveEnabled = function()
+		LoadAutoSave()
+
+		return AutoSaveOn
+	end
+
+	local SaveFeatureConfig = function()
+		if not StateStore or type(StateStore.Flush) ~= "function" then
+			return
+		end
+
+		StateStore:Flush(true)
 	end
 
 	local ColorRgb = {}
@@ -2363,7 +2495,7 @@ return LPH_JIT_MAX(function()
 		local HeaderHint = Instance.new("TextLabel")
 		HeaderHint.BackgroundTransparency = 1
 		HeaderHint.FontFace = BodyFace
-		HeaderHint.Text = "Theme, accent, window, shortcuts, and live sync."
+		HeaderHint.Text = "Theme, accent, window, shortcuts, saving, and live sync."
 		HeaderHint.TextSize = 16
 		HeaderHint.TextXAlignment = Enum.TextXAlignment.Left
 		HeaderHint.Position = UDim2.fromOffset(0, 24)
@@ -2900,12 +3032,124 @@ return LPH_JIT_MAX(function()
 			MenuToggleRowLabel,
 		}
 
+		LoadAutoSave()
+
+		local SaveNoted = false
+
+		local SaveCard = Card("Save", "Feature settings. Menu colors always save.", 7)
+
+		local AutoRow = Row(SaveCard, 3, 40)
+
+		local AutoLabel = Instance.new("TextLabel")
+		AutoLabel.BackgroundTransparency = 1
+		AutoLabel.FontFace = BodyFace
+		AutoLabel.Text = "Auto Save"
+		AutoLabel.TextSize = 16
+		AutoLabel.TextXAlignment = Enum.TextXAlignment.Left
+		AutoLabel.Size = UDim2.new(1, 0, 1, 0)
+		AutoLabel.LayoutOrder = 1
+		AutoLabel.ZIndex = 10
+		AutoLabel.Parent = AutoRow
+		FlexFill(AutoLabel)
+
+		local AutoButton = Instance.new("TextButton")
+		AutoButton.AutoButtonColor = false
+		AutoButton.FontFace = BodyFace
+		AutoButton.Text = "On"
+		AutoButton.TextSize = 16
+		AutoButton.Size = UDim2.fromOffset(88, 40)
+		AutoButton.LayoutOrder = 2
+		AutoButton.ZIndex = 10
+		AutoButton.Parent = AutoRow
+
+		local AutoCorner = Instance.new("UICorner")
+		AutoCorner.CornerRadius = UDim.new(0, 8)
+		AutoCorner.Parent = AutoButton
+
+		local AutoStroke = Instance.new("UIStroke")
+		AutoStroke.Thickness = 1
+		AutoStroke.Parent = AutoButton
+
+		local AutoFlex = Instance.new("UIFlexItem")
+		AutoFlex.FlexMode = Enum.UIFlexMode.None
+		AutoFlex.Parent = AutoButton
+		RegisterHit(AutoButton, "autosave")
+
+		local SaveNowRow = Row(SaveCard, 4, 40)
+
+		local SaveNowLabel = Instance.new("TextLabel")
+		SaveNowLabel.BackgroundTransparency = 1
+		SaveNowLabel.FontFace = BodyFace
+		SaveNowLabel.Text = "Save now"
+		SaveNowLabel.TextSize = 16
+		SaveNowLabel.TextXAlignment = Enum.TextXAlignment.Left
+		SaveNowLabel.Size = UDim2.new(1, 0, 1, 0)
+		SaveNowLabel.LayoutOrder = 1
+		SaveNowLabel.ZIndex = 10
+		SaveNowLabel.Parent = SaveNowRow
+		FlexFill(SaveNowLabel)
+
+		local SaveNowButton = Instance.new("TextButton")
+		SaveNowButton.AutoButtonColor = false
+		SaveNowButton.FontFace = BodyFace
+		SaveNowButton.Text = "Save"
+		SaveNowButton.TextSize = 16
+		SaveNowButton.Size = UDim2.fromOffset(88, 40)
+		SaveNowButton.LayoutOrder = 2
+		SaveNowButton.ZIndex = 10
+		SaveNowButton.Parent = SaveNowRow
+
+		local SaveNowCorner = Instance.new("UICorner")
+		SaveNowCorner.CornerRadius = UDim.new(0, 8)
+		SaveNowCorner.Parent = SaveNowButton
+
+		local SaveNowFlex = Instance.new("UIFlexItem")
+		SaveNowFlex.FlexMode = Enum.UIFlexMode.None
+		SaveNowFlex.Parent = SaveNowButton
+		RegisterHit(SaveNowButton, "savenow")
+
+		local SaveStatus = Instance.new("TextLabel")
+		SaveStatus.BackgroundTransparency = 1
+		SaveStatus.FontFace = BodyFace
+		SaveStatus.Text = "Changes write as you edit them."
+		SaveStatus.TextSize = 16
+		SaveStatus.TextWrapped = true
+		SaveStatus.TextXAlignment = Enum.TextXAlignment.Left
+		SaveStatus.TextYAlignment = Enum.TextYAlignment.Top
+		SaveStatus.Size = UDim2.new(1, 0, 0, 0)
+		SaveStatus.AutomaticSize = Enum.AutomaticSize.Y
+		SaveStatus.LayoutOrder = 5
+		SaveStatus.ZIndex = 10
+		SaveStatus.Parent = SaveCard
+
+		AutoButton.MouseButton1Click:Connect(function()
+			SetAutoSave(not AutoSaveOn)
+		end)
+
+		SaveNowButton.MouseButton1Click:Connect(function()
+			if not StateStore or type(StateStore.Flush) ~= "function" then
+				return
+			end
+
+			SaveFeatureConfig()
+			SaveNoted = true
+			Refresh()
+
+			task.delay(1.2, function()
+				SaveNoted = false
+
+				if Panel.Parent then
+					Refresh()
+				end
+			end)
+		end)
+
 		local LiveEnabled = false
 		local LiveUrlEditing = false
 		local LiveEnabledChanged = nil
 		local LiveUrlChanged = nil
 
-		local LiveCard = Card("Live", "Edit these settings from the panel while you are in game. The menu updates when the panel does.", 7)
+		local LiveCard = Card("Live", "Edit these settings from the panel while you are in game. The menu updates when the panel does.", 8)
 		local SyncRow = Row(LiveCard, 3, 40)
 
 		local SyncLabel = Instance.new("TextLabel")
@@ -3096,6 +3340,23 @@ return LPH_JIT_MAX(function()
 				ScaleBox.Text = tostring(math.floor(Current.Scale * 100 + 0.5)) .. "%"
 			end
 
+			AutoLabel.TextColor3 = Palette.Text
+			SaveNowLabel.TextColor3 = Palette.Text
+			AutoButton.Text = AutoSaveOn and "On" or "Off"
+			PaintChoice(AutoButton, AutoStroke, nil, AutoSaveOn, HoverKey == "autosave", Palette, Accent)
+			SaveNowButton.BackgroundColor3 = Accent
+			SaveNowButton.BackgroundTransparency = Theme.Transparency(HoverKey == "savenow" and 0.12 or 0)
+			SaveNowButton.TextColor3 = Color3.fromRGB(255, 255, 255)
+			SaveStatus.TextColor3 = Palette.Text:Lerp(Palette.Muted, 0.45)
+
+			if SaveNoted then
+				SaveStatus.Text = "Saved."
+			elseif AutoSaveOn then
+				SaveStatus.Text = "Changes write as you edit them."
+			else
+				SaveStatus.Text = "Changes last until you leave, unless you press Save."
+			end
+
 			SyncLabel.TextColor3 = Palette.Text
 			Status.TextColor3 = Palette.Text:Lerp(Palette.Muted, 0.45)
 			SyncButton.Text = LiveEnabled and "On" or "Off"
@@ -3264,6 +3525,21 @@ return LPH_JIT_MAX(function()
 			Open = false
 			RestoreOnClose = true
 			SetVisible(false)
+		end)
+
+		local OnAutoSave = function()
+			Refresh()
+		end
+
+		AutoSaveListeners[#AutoSaveListeners + 1] = OnAutoSave
+
+		Panel.Destroying:Connect(function()
+			for index = 1, #AutoSaveListeners do
+				if AutoSaveListeners[index] == OnAutoSave then
+					table.remove(AutoSaveListeners, index)
+					return
+				end
+			end
 		end)
 
 		Theme.Listen(Refresh)
@@ -10223,6 +10499,837 @@ return LPH_JIT_MAX(function()
 		return Object
 	end
 
+	local OpenMiniDropdown = nil
+
+	Library.CreateMiniDropdown = function(self, config)
+		config = config or {}
+
+		if config.Options == nil then
+			config.Options = config.Default or {}
+		end
+
+		local Object = setmetatable({ config = config }, self)
+		Object.__index = Object
+
+		table.insert(self.Actions, Object)
+
+		local Parent = self.References["Actions"]
+		local LabelObject = self
+		local OptionHeight = 26
+		local OptionGap = 2
+		local MenuPad = 8
+		local MaxHeight = config.MaxDropdownHeight or (OptionHeight * 7 + OptionGap * 6 + MenuPad)
+
+		Object.ParentObject = self
+		Object.Signals = {}
+		Object.Threads = {}
+		Object.Rows = {}
+		Object.OptionSuffixes = {}
+		Object.Offset = 40
+
+		if type(config.Suffixes) == "table" then
+			for option, suffix in next, config.Suffixes do
+				if type(option) == "string" and type(suffix) == "string" and suffix ~= "" then
+					Object.OptionSuffixes[option] = suffix
+				end
+			end
+		end
+
+		if type(config.StateKey) == "string" then
+			if config.MultiSelect then
+				local Saved = StateGet(config.StateKey, "SelectedOptions")
+
+				if type(Saved) == "table" then
+					local Count = #Saved
+
+					if Count > 0 or next(Saved) == nil then
+						local On = {}
+
+						for index = 1, Count do
+							local Name = Saved[index]
+
+							if type(Name) == "string" then
+								On[Name] = true
+							end
+						end
+
+						for option in next, config.Options do
+							config.Options[option] = On[option] == true
+						end
+					end
+				end
+			else
+				local Saved = StateGet(config.StateKey, "SelectedOption")
+
+				if type(Saved) == "string" and config.Options[Saved] ~= nil then
+					for option in next, config.Options do
+						config.Options[option] = option == Saved
+					end
+				end
+			end
+		end
+
+		local Row = Instance.new("Frame")
+		Row.Name = "ActionMiniDropdown"
+		Row.BackgroundTransparency = 1
+		Row.BorderSizePixel = 0
+		Row.ClipsDescendants = false
+		Row.LayoutOrder = ResolveActionsLayoutOrder(Object, config, Parent)
+		Row.Size = UDim2.new(1, 0, 0, 40)
+		Row.Visible = self.ParentObject.config.IsSelected
+		Row.ZIndex = 2
+		Row.Parent = Parent
+
+		local TitleLabel = Instance.new("TextLabel")
+		TitleLabel.Name = "Title"
+		TitleLabel.BackgroundTransparency = 1
+		TitleLabel.BorderSizePixel = 0
+		TitleLabel.TextXAlignment = Enum.TextXAlignment.Left
+		TitleLabel.TextTruncate = Enum.TextTruncate.AtEnd
+		TitleLabel.ZIndex = 3
+		TitleLabel.Parent = Row
+
+		local Chip = Instance.new("TextButton")
+		Chip.Name = "Chip"
+		Chip.AutoButtonColor = false
+		Chip.Text = ""
+		Chip.AnchorPoint = Vector2.new(1, 0.5)
+		Chip.BackgroundColor3 = ControlColor()
+		Chip.BackgroundTransparency = 0.6
+		Chip.BorderSizePixel = 0
+		Chip.Position = UDim2.new(1, -ActionRowTitleRightInset, 0.5, 0)
+		Chip.Size = UDim2.fromOffset(96, 28)
+		Chip.ZIndex = 3
+		Chip.Parent = Row
+
+		Theme.Bind(Chip, "Control")
+
+		local ChipCorner = Instance.new("UICorner")
+		ChipCorner.CornerRadius = UDim.new(0, 6)
+		ChipCorner.Parent = Chip
+
+		local ChipStroke = Instance.new("UIStroke")
+		ChipStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+		ChipStroke.Color = AccentColor()
+		ChipStroke.Thickness = 1.5
+		ChipStroke.Transparency = 1
+		ChipStroke.Parent = Chip
+
+		local ChipLabel = Instance.new("TextLabel")
+		ChipLabel.Name = "Caption"
+		ChipLabel.BackgroundTransparency = 1
+		ChipLabel.FontFace = Font.new("rbxasset://fonts/families/SourceSansPro.json", Enum.FontWeight.SemiBold, Enum.FontStyle.Normal)
+		ChipLabel.TextSize = 14
+		ChipLabel.TextColor3 = Theme.GetPalette().Text
+		ChipLabel.TextXAlignment = Enum.TextXAlignment.Left
+		ChipLabel.TextTruncate = Enum.TextTruncate.AtEnd
+		ChipLabel.AnchorPoint = Vector2.new(0, 0.5)
+		ChipLabel.Position = UDim2.new(0, 10, 0.5, 0)
+		ChipLabel.Size = UDim2.new(1, -30, 0, 16)
+		ChipLabel.ZIndex = 4
+		ChipLabel.Parent = Chip
+
+		local Glyph = Instance.new("Frame")
+		Glyph.Name = "Glyph"
+		Glyph.BackgroundTransparency = 1
+		Glyph.BorderSizePixel = 0
+		Glyph.AnchorPoint = Vector2.new(1, 0.5)
+		Glyph.Position = UDim2.new(1, -8, 0.5, 0)
+		Glyph.Size = UDim2.fromOffset(12, 10)
+		Glyph.ZIndex = 4
+		Glyph.Parent = Chip
+
+		local Bars = {}
+
+		for index = 1, 3 do
+			local Bar = Instance.new("Frame")
+			Bar.BackgroundColor3 = Theme.GetPalette().Text
+			Bar.BorderSizePixel = 0
+			Bar.Size = UDim2.new(1, 0, 0, 1)
+			Bar.Position = UDim2.new(0, 0, 0, (index - 1) * 4)
+			Bar.ZIndex = 4
+			Bar.Parent = Glyph
+
+			local BarCorner = Instance.new("UICorner")
+			BarCorner.CornerRadius = UDim.new(1, 0)
+			BarCorner.Parent = Bar
+
+			Bars[index] = Bar
+		end
+
+		local Menu = Instance.new("Frame")
+		Menu.Name = "Menu"
+		Menu.Visible = false
+		Menu.AnchorPoint = Vector2.new(1, 0)
+		Menu.BackgroundColor3 = Theme.GetPalette().Navigation
+		Menu.BackgroundTransparency = 0
+		Menu.BorderSizePixel = 0
+		Menu.ClipsDescendants = true
+		Menu.Position = UDim2.fromOffset(0, 0)
+		Menu.Size = UDim2.fromOffset(160, OptionHeight + MenuPad)
+		Menu.ZIndex = 50
+
+		local MenuHost = LabelObject
+		local MenuOverlay = nil
+
+		while MenuHost do
+			if MenuHost.ColorPickerOverlayGui then
+				MenuOverlay = MenuHost.ColorPickerOverlayGui
+				break
+			end
+
+			MenuHost = MenuHost.ParentObject
+		end
+
+		Menu.Parent = MenuOverlay or Row
+
+		local MenuCorner = Instance.new("UICorner")
+		MenuCorner.CornerRadius = UDim.new(0, 6)
+		MenuCorner.Parent = Menu
+
+		local MenuStroke = Instance.new("UIStroke")
+		MenuStroke.Color = Theme.GetPalette().SectionStroke
+		MenuStroke.Thickness = 1
+		MenuStroke.Parent = Menu
+
+		local HeaderHeight = 24
+
+		local MenuHeader = Instance.new("TextLabel")
+		MenuHeader.Name = "Header"
+		MenuHeader.BackgroundTransparency = 1
+		MenuHeader.FontFace = ChipLabel.FontFace
+		MenuHeader.Text = config.Text or "Dropdown"
+		MenuHeader.TextSize = 13
+		MenuHeader.TextColor3 = Theme.GetPalette().Muted
+		MenuHeader.TextXAlignment = Enum.TextXAlignment.Left
+		MenuHeader.TextTruncate = Enum.TextTruncate.AtEnd
+		MenuHeader.Position = UDim2.new(0, 10, 0, 6)
+		MenuHeader.Size = UDim2.new(1, -20, 0, 16)
+		MenuHeader.ZIndex = 7
+		MenuHeader.Parent = Menu
+
+		local Scroll = Instance.new("ScrollingFrame")
+		Scroll.Name = "Options"
+		Scroll.BackgroundTransparency = 1
+		Scroll.BorderSizePixel = 0
+		Scroll.Position = UDim2.new(0, 0, 0, HeaderHeight)
+		Scroll.Size = UDim2.new(1, 0, 1, -HeaderHeight)
+		Scroll.CanvasSize = UDim2.new()
+		Scroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
+		Scroll.ScrollBarThickness = 3
+		Scroll.VerticalScrollBarInset = Enum.ScrollBarInset.None
+		Scroll.ScrollBarImageColor3 = Theme.GetPalette().Muted
+		Scroll.ScrollingDirection = Enum.ScrollingDirection.Y
+		Scroll.ZIndex = 6
+		Scroll.Parent = Menu
+
+		local ScrollPad = Instance.new("UIPadding")
+		ScrollPad.PaddingTop = UDim.new(0, 4)
+		ScrollPad.PaddingBottom = UDim.new(0, 4)
+		ScrollPad.PaddingLeft = UDim.new(0, 4)
+		ScrollPad.PaddingRight = UDim.new(0, 4)
+		ScrollPad.Parent = Scroll
+
+		local List = Instance.new("UIListLayout")
+		List.Padding = UDim.new(0, OptionGap)
+		List.SortOrder = Enum.SortOrder.LayoutOrder
+		List.Parent = Scroll
+
+		Object.References = { Row, Chip, Menu }
+
+		local Inside = function(gui, x, y)
+			local Position = gui.AbsolutePosition
+			local Size = gui.AbsoluteSize
+
+			return x >= Position.X and x <= Position.X + Size.X and y >= Position.Y and y <= Position.Y + Size.Y
+		end
+
+		local SuffixFor = function(name)
+			local Suffix = Object.OptionSuffixes[name]
+
+			if type(Suffix) ~= "string" or Suffix == "" then
+				return nil
+			end
+
+			return Suffix
+		end
+
+		local BuildOrder = function()
+			local Seen = {}
+			local Names = {}
+
+			if type(config.Order) == "table" then
+				for index = 1, #config.Order do
+					local Name = config.Order[index]
+
+					if type(Name) == "string" and config.Options[Name] ~= nil and not Seen[Name] then
+						Seen[Name] = true
+						Names[#Names + 1] = Name
+					end
+				end
+			end
+
+			local Rest = {}
+
+			for name in next, config.Options do
+				if type(name) == "string" and not Seen[name] then
+					Rest[#Rest + 1] = name
+				end
+			end
+
+			table.sort(Rest, function(a, b)
+				return a:lower() < b:lower()
+			end)
+
+			for index = 1, #Rest do
+				Names[#Names + 1] = Rest[index]
+			end
+
+			return Names
+		end
+
+		local Measure = function(text)
+			local Ok, Width = pcall(function()
+				return TextService:GetTextSize(text, 14, Enum.Font.SourceSansSemibold, Vector2.new(2000, 20)).X
+			end)
+
+			if Ok and type(Width) == "number" then
+				return Width
+			end
+
+			return #text * 7
+		end
+
+		local ChipCaption = function()
+			local Names = BuildOrder()
+			local Selected = {}
+
+			for index = 1, #Names do
+				local Name = Names[index]
+
+				if config.Options[Name] == true then
+					Selected[#Selected + 1] = Name
+				end
+			end
+
+			local Count = #Selected
+
+			if Count == 0 then
+				return "None"
+			end
+
+			if Count == 1 then
+				return Selected[1]
+			end
+
+			local Joined = table.concat(Selected, ", ")
+
+			if #Joined <= 22 then
+				return Joined
+			end
+
+			return string.format("%d selected", Count)
+		end
+
+		local SyncTitle = function()
+			ApplyActionRowTitleLabel(TitleLabel, config.Text or "Dropdown", ActionRowTitleRightInset + Chip.Size.X.Offset + 8)
+			TitleLabel.TextColor3 = Theme.GetPalette().Text
+		end
+
+		local PaintChip = function()
+			local Caption = ChipCaption()
+
+			ChipLabel.Text = Caption
+			Chip.Size = UDim2.fromOffset(math.clamp(Measure(Caption) + 40, 96, 200), 28)
+			SyncTitle()
+		end
+
+		local ApplyTheme = function()
+			local Palette = Theme.GetPalette()
+
+			local Accent = AccentColor()
+
+			Chip.BackgroundColor3 = Palette.Control
+			Chip.BackgroundTransparency = 0.6
+			ChipStroke.Color = Accent
+			ChipStroke.Transparency = Menu.Visible and 0 or 1
+			Menu.BackgroundColor3 = Palette.Navigation
+			Menu.BackgroundTransparency = 0
+			MenuStroke.Color = Palette.SectionStroke
+			MenuHeader.TextColor3 = Palette.Muted
+			TitleLabel.TextColor3 = Palette.Text
+			ChipLabel.TextColor3 = Palette.Text
+			Scroll.ScrollBarImageColor3 = Palette.Muted
+
+			for index = 1, #Bars do
+				Bars[index].BackgroundColor3 = Menu.Visible and Accent or Palette.Text
+			end
+
+			for index = 1, #Object.Rows do
+				local Entry = Object.Rows[index]
+				local Selected = config.Options[Entry.Name] == true
+
+				Entry.Button.BackgroundColor3 = Accent
+				Entry.Button.BackgroundTransparency = Selected and 0 or 1
+				Entry.NameLabel.TextColor3 = Selected and Color3.fromRGB(255, 255, 255) or Palette.Text
+
+				if Entry.SuffixLabel then
+					Entry.SuffixLabel.TextColor3 = Selected and Color3.fromRGB(255, 255, 255) or Palette.Muted
+				end
+			end
+		end
+
+		local FitMenu = function(names)
+			local Width = Chip.Size.X.Offset
+
+			for index = 1, #names do
+				local Name = names[index]
+				local Suffix = SuffixFor(Name)
+				local TextWidth = Measure(Name) + 36
+
+				if Suffix then
+					TextWidth += Measure(Suffix) + 12
+				end
+
+				if TextWidth > Width then
+					Width = TextWidth
+				end
+			end
+
+			Width = math.clamp(Width + 16, 148, 320)
+
+			local Count = #names
+			local Content = MenuPad + Count * OptionHeight + math.max(Count - 1, 0) * OptionGap
+			local ListHeight = math.min(math.max(Content, OptionHeight + MenuPad), MaxHeight)
+			local Height = HeaderHeight + ListHeight
+
+			Menu.Size = UDim2.fromOffset(Width, Height)
+			Scroll.ScrollingEnabled = Content > ListHeight + 1
+		end
+
+		local ClearRows = function()
+			local Children = Scroll:GetChildren()
+
+			for index = 1, #Children do
+				local Child = Children[index]
+
+				if Child.Name == "Option" then
+					Child:Destroy()
+				end
+			end
+
+			table.clear(Object.Rows)
+		end
+
+		local WriteSelection = function(name, enabled)
+			if type(config.StateKey) ~= "string" then
+				return
+			end
+
+			if not config.MultiSelect then
+				if enabled then
+					StateSet(config.StateKey, "SelectedOption", name)
+				end
+
+				return
+			end
+
+			local Names = BuildOrder()
+			local Selected = {}
+
+			for index = 1, #Names do
+				local Option = Names[index]
+
+				if config.Options[Option] == true then
+					Selected[#Selected + 1] = Option
+				end
+			end
+
+			StateSet(config.StateKey, "SelectedOptions", Selected)
+		end
+
+		local Fire = function(name, enabled)
+			WriteSelection(name, enabled)
+
+			if config.Callback then
+				task.spawn(config.Callback, name, enabled, config.Options)
+			end
+		end
+
+		local FollowMenu = nil
+
+		local StopFollow = function()
+			if FollowMenu then
+				FollowMenu:Disconnect()
+				FollowMenu = nil
+			end
+		end
+
+		local PlaceMenu = function()
+			local Camera = workspace.CurrentCamera
+			local Viewport = Camera and Camera.ViewportSize or Vector2.new(1280, 720)
+			local Pad = 8
+			local Gap = 12
+			local MaxWidth = math.max(120, Viewport.X - Pad * 2)
+			local Width = math.min(Menu.Size.X.Offset, MaxWidth)
+			local Height = Menu.Size.Y.Offset
+
+			if Width ~= Menu.Size.X.Offset then
+				Menu.Size = UDim2.fromOffset(Width, Height)
+			end
+
+			local Origin = Menu.Parent and Menu.Parent.AbsolutePosition or Vector2.zero
+			local ChipPos = Chip.AbsolutePosition - Origin
+			local ChipSize = Chip.AbsoluteSize
+			local Right = ChipPos.X + ChipSize.X
+			local Below = ChipPos.Y + ChipSize.Y + Gap
+			local Above = ChipPos.Y - Height - Gap
+			local Top = Below
+
+			if Below + Height > Viewport.Y - Pad and Above >= Pad then
+				Top = Above
+			end
+
+			if Right > Viewport.X - Pad then
+				Right = Viewport.X - Pad
+			end
+
+			if Right - Width < Pad then
+				Right = Pad + Width
+			end
+			Menu.AnchorPoint = Vector2.new(1, 0)
+			Menu.Position = UDim2.fromOffset(Right, Top)
+		end
+
+		Object.CloseMenu = function(self)
+			Menu.Visible = false
+			StopFollow()
+			ApplyTheme()
+
+			if OpenMiniDropdown == self then
+				OpenMiniDropdown = nil
+			end
+		end
+
+		Object.OpenMenu = function(self)
+			if config.Locked then
+				return
+			end
+
+			if OpenMiniDropdown and OpenMiniDropdown ~= self and OpenMiniDropdown.CloseMenu then
+				OpenMiniDropdown:CloseMenu()
+			end
+
+			Menu.Visible = true
+			ApplyTheme()
+			PlaceMenu()
+			OpenMiniDropdown = self
+			StopFollow()
+			FollowMenu = RunService.PreRender:Connect(function()
+				if not Menu.Visible or not Chip.Parent then
+					StopFollow()
+					return
+				end
+
+				PlaceMenu()
+			end)
+		end
+
+		Object.Rebuild = function(_)
+			local Names = BuildOrder()
+
+			ClearRows()
+			PaintChip()
+			FitMenu(Names)
+
+			for index = 1, #Names do
+				local Name = Names[index]
+				local Suffix = SuffixFor(Name)
+
+				local Button = Instance.new("TextButton")
+				Button.Name = "Option"
+				Button.AutoButtonColor = false
+				Button.Text = ""
+				Button.BackgroundColor3 = ControlColor()
+				Button.BackgroundTransparency = 1
+				Button.BorderSizePixel = 0
+				Button.LayoutOrder = index
+				Button.Size = UDim2.new(1, 0, 0, OptionHeight)
+				Button.ZIndex = 7
+				Button.Parent = Scroll
+
+				local Corner = Instance.new("UICorner")
+				Corner.CornerRadius = UDim.new(0, 4)
+				Corner.Parent = Button
+
+				local NameLabel = Instance.new("TextLabel")
+				NameLabel.BackgroundTransparency = 1
+				NameLabel.FontFace = ChipLabel.FontFace
+				NameLabel.Text = Name
+				NameLabel.TextSize = 14
+				NameLabel.TextXAlignment = Enum.TextXAlignment.Left
+				NameLabel.TextTruncate = Enum.TextTruncate.AtEnd
+				NameLabel.AnchorPoint = Vector2.new(0, 0.5)
+				local NameWidth = Measure(Name)
+				local SuffixWidth = Suffix and Measure(Suffix) or 0
+				local Inner = math.max(Menu.Size.X.Offset - 28, 48)
+				local NameBudget = Inner
+
+				if Suffix then
+					NameBudget = math.max(Inner - SuffixWidth - 8, 24)
+				end
+
+				NameWidth = math.min(NameWidth, NameBudget)
+
+				NameLabel.Position = UDim2.new(0, 8, 0.5, 0)
+				NameLabel.Size = UDim2.fromOffset(NameWidth, 16)
+				NameLabel.ZIndex = 8
+				NameLabel.Parent = Button
+
+				local SuffixLabel = nil
+
+				if Suffix then
+					SuffixLabel = Instance.new("TextLabel")
+					SuffixLabel.Name = "Suffix"
+					SuffixLabel.BackgroundTransparency = 1
+					SuffixLabel.FontFace = ChipLabel.FontFace
+					SuffixLabel.Text = Suffix
+					SuffixLabel.TextSize = 14
+					SuffixLabel.TextXAlignment = Enum.TextXAlignment.Left
+					SuffixLabel.TextTruncate = Enum.TextTruncate.AtEnd
+					SuffixLabel.AnchorPoint = Vector2.new(0, 0.5)
+					SuffixLabel.Position = UDim2.new(0, 8 + NameWidth + 8, 0.5, 0)
+					SuffixLabel.Size = UDim2.fromOffset(math.min(SuffixWidth, math.max(Inner - NameWidth - 8, 24)), 16)
+					SuffixLabel.ZIndex = 8
+					SuffixLabel.Parent = Button
+				end
+
+				Object.Rows[#Object.Rows + 1] = {
+					Name = Name,
+					Button = Button,
+					NameLabel = NameLabel,
+					SuffixLabel = SuffixLabel,
+				}
+
+				for _, signal in { ClickEvent(Button, function()
+					if config.Locked then
+						return
+					end
+
+					local Enabled = true
+
+					if config.MultiSelect then
+						Enabled = config.Options[Name] ~= true
+						config.Options[Name] = Enabled
+						ApplyTheme()
+						PaintChip()
+						Fire(Name, Enabled)
+						return
+					end
+
+					for option in next, config.Options do
+						config.Options[option] = option == Name
+					end
+
+					ApplyTheme()
+					PaintChip()
+					Object:CloseMenu()
+					Fire(Name, true)
+				end) } do
+					Object.Signals[#Object.Signals + 1] = signal
+				end
+			end
+
+			PaintChip()
+			ApplyTheme()
+		end
+
+		Object.SetSelected = function(_, optionName, fireCallback)
+			if config.Options[optionName] == nil then
+				return
+			end
+
+			if not config.MultiSelect then
+				for option in next, config.Options do
+					config.Options[option] = option == optionName
+				end
+			else
+				config.Options[optionName] = true
+			end
+
+			ApplyTheme()
+			PaintChip()
+
+			if fireCallback == false then
+				WriteSelection(optionName, true)
+				return
+			end
+
+			Fire(optionName, true)
+		end
+
+		Object.UpdateOptions = function(_, newOptions, replace, suffixes)
+			if type(newOptions) ~= "table" then
+				return
+			end
+
+			local Clean = {}
+
+			for name, enabled in next, newOptions do
+				if type(name) == "string" and type(enabled) == "boolean" then
+					Clean[name] = enabled
+				end
+			end
+
+			if replace then
+				for name in next, config.Options do
+					if Clean[name] == nil then
+						config.Options[name] = nil
+					end
+				end
+			end
+
+			for name, enabled in next, Clean do
+				config.Options[name] = enabled
+			end
+
+			if type(suffixes) == "table" then
+				if replace then
+					table.clear(Object.OptionSuffixes)
+				end
+
+				for name, suffix in next, suffixes do
+					if type(name) == "string" and type(suffix) == "string" and suffix ~= "" then
+						Object.OptionSuffixes[name] = suffix
+					end
+				end
+			end
+
+			if type(config.StateKey) == "string" then
+				if config.MultiSelect then
+					local Saved = StateGet(config.StateKey, "SelectedOptions")
+
+					if type(Saved) == "table" then
+						local Count = #Saved
+
+						if Count > 0 or next(Saved) == nil then
+							local On = {}
+
+							for index = 1, Count do
+								local Name = Saved[index]
+
+								if type(Name) == "string" then
+									On[Name] = true
+								end
+							end
+
+							for option in next, config.Options do
+								config.Options[option] = On[option] == true
+							end
+						end
+					end
+				else
+					local Saved = StateGet(config.StateKey, "SelectedOption")
+
+					if type(Saved) == "string" and config.Options[Saved] ~= nil then
+						for option in next, config.Options do
+							config.Options[option] = option == Saved
+						end
+					end
+				end
+			end
+
+			Object:Rebuild()
+		end
+
+		Object.SetText = function(_, text)
+			config.Text = text
+			MenuHeader.Text = text or "Dropdown"
+			SyncTitle()
+		end
+
+		Object.CleanUp = function()
+			Object:CloseMenu()
+			LabelObject:RemoveAction(Row)
+		end
+
+		for _, signal in { ClickEvent(Chip, function()
+			if config.Locked then
+				return
+			end
+
+			if Menu.Visible then
+				Object:CloseMenu()
+				return
+			end
+
+			Object:OpenMenu()
+		end) } do
+			Object.Signals[#Object.Signals + 1] = signal
+		end
+
+		Object.Signals[#Object.Signals + 1] = UserInputService.InputBegan:Connect(function(input)
+			if not Menu.Visible then
+				return
+			end
+
+			if input.UserInputType ~= Enum.UserInputType.MouseButton1 and input.UserInputType ~= Enum.UserInputType.Touch then
+				return
+			end
+
+			local Position = input.Position
+
+			if Inside(Chip, Position.X, Position.Y) or Inside(Menu, Position.X, Position.Y) then
+				return
+			end
+
+			Object:CloseMenu()
+		end)
+
+		Object.Signals[#Object.Signals + 1] = Row:GetPropertyChangedSignal("Visible"):Connect(function()
+			if not Row.Visible then
+				Object:CloseMenu()
+			end
+		end)
+
+		local DisconnectTheme = Theme.Listen(ApplyTheme)
+
+		Object.Signals[#Object.Signals + 1] = Row.Destroying:Connect(function()
+			DisconnectTheme()
+
+			if OpenMiniDropdown == Object then
+				OpenMiniDropdown = nil
+			end
+
+			StopFollow()
+
+			if Menu.Parent then
+				Menu:Destroy()
+			end
+		end)
+
+		AttachActionLock(Object, config, nil, function()
+			return { Chip }
+		end, Row)
+
+		local BaseUpdateLockState = Object.UpdateLockState
+
+		Object.UpdateLockState = function(self)
+			if BaseUpdateLockState then
+				BaseUpdateLockState(self)
+			end
+
+			if config.Locked then
+				self:CloseMenu()
+			end
+		end
+
+		Object:Rebuild()
+		LabelObject:AddAction(Row)
+
+		return Object
+	end
+
 	Library.CreateSeparator = function(self, config)
 		config = config or {}
 
@@ -11348,8 +12455,13 @@ return LPH_JIT_MAX(function()
 	
 	Library.Theme = Theme
 	Library.Save = Save
+	Library.SetAutoSave = SetAutoSave
+	Library.IsAutoSaveEnabled = IsAutoSaveEnabled
+	Library.SaveConfig = SaveFeatureConfig
 	Library.BindState = function(store)
 		StateStore = store
+		LoadAutoSave()
+		ApplyAutoSave(AutoSaveOn)
 	end
 
 	return Library
