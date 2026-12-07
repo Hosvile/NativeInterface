@@ -35,7 +35,7 @@ return LPH_JIT_MAX(function()
 		A control is stored under StateKey, then Flag, then Text.
 		Read it back with control:Get() or Library.GetState(id).
 		Library.SetAutoSave(false) keeps later edits until Library.SaveConfig()
-		or the Settings Save button. Library.IsAutoSaveEnabled() reads the switch.
+		or the Settings Save button. Auto Save starts off. Library.IsAutoSaveEnabled() reads the switch.
 
 		INDEX (Ctrl+F keyword)
 		----------------------
@@ -191,7 +191,7 @@ return LPH_JIT_MAX(function()
 		  Last stored value for that id. Same id as control:Get uses.
 
 		METHOD Library.IsAutoSaveEnabled() → boolean
-		  True when controls write on change. Missing save key means true.
+		  True when controls write on change. Missing save key means false.
 
 		METHOD Library.SaveConfig()
 		  Writes state.json now, even when Auto Save is off.
@@ -800,6 +800,7 @@ return LPH_JIT_MAX(function()
 		CHANGELOG (one line per UI change)
 		----------------------------------
 		2026-12-07 - Auto Save writes each control to Native/Interface/state.json. Read it with control:Get or Library.GetState. Off keeps later edits until Save. Menu theme still uses settings.json.
+		2026-12-07 - Auto Save starts off. A saved AutoSave value in settings.json still wins. A new Auto Save notice replaces the previous one.
 		2026-12-07 - CreateMiniDropdown list takes the click, so the control under the open list is not clicked too.
 		2026-12-07 - CreateMiniDropdown list header uses the muted text color so it does not look like a choice.
 		2026-12-07 - CreateMiniDropdown list scrollbar overlays the rows instead of shifting them.
@@ -1010,8 +1011,9 @@ return LPH_JIT_MAX(function()
 	local WriteRecords
 	local ControlId
 	local Notice
-	local AutoSaveOn = true
+	local AutoSaveOn = false
 	local NoticeWindow = nil
+	local AutoSaveNotice = nil
 	local RecordsRestored = false
 
 	Save.Init = function(self)
@@ -1285,12 +1287,38 @@ return LPH_JIT_MAX(function()
 			Duration = 3,
 		}
 
+		if title == "Auto Save" then
+			local Kept = {}
+
+			for index = 1, #PendingNotices do
+				local Waiting = PendingNotices[index]
+
+				if Waiting.Title ~= "Auto Save" then
+					Kept[#Kept + 1] = Waiting
+				end
+			end
+
+			PendingNotices = Kept
+
+			if AutoSaveNotice and type(AutoSaveNotice.Destroy) == "function" then
+				local Previous = AutoSaveNotice
+				AutoSaveNotice = nil
+				pcall(function()
+					Previous:Destroy()
+				end)
+			end
+		end
+
 		if not NoticeWindow or type(NoticeWindow.CreateNotification) ~= "function" then
 			PendingNotices[#PendingNotices + 1] = Payload
 			return
 		end
 
-		NoticeWindow:CreateNotification(Payload)
+		local Toast = NoticeWindow:CreateNotification(Payload)
+
+		if title == "Auto Save" then
+			AutoSaveNotice = Toast
+		end
 	end
 
 	local FlushNotices = function()
@@ -1301,7 +1329,11 @@ return LPH_JIT_MAX(function()
 			local Payload = Waiting[index]
 
 			if NoticeWindow and type(NoticeWindow.CreateNotification) == "function" then
-				NoticeWindow:CreateNotification(Payload)
+				local Toast = NoticeWindow:CreateNotification(Payload)
+
+				if Payload.Title == "Auto Save" then
+					AutoSaveNotice = Toast
+				end
 			end
 		end
 	end
@@ -3369,7 +3401,7 @@ return LPH_JIT_MAX(function()
 		local AutoButton = Instance.new("TextButton")
 		AutoButton.AutoButtonColor = false
 		AutoButton.FontFace = BodyFace
-		AutoButton.Text = "On"
+		AutoButton.Text = "Off"
 		AutoButton.TextSize = 16
 		AutoButton.Size = UDim2.fromOffset(88, 40)
 		AutoButton.LayoutOrder = 2
