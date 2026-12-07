@@ -857,6 +857,8 @@ return LPH_JIT_MAX(function()
 		2026-12-07 - Keybound toggles: bell left of the key chip. On sends a toast when that feature is enabled. Saved in States["Notifies"].
 		2026-12-07 - Keybind set no longer blocks the new key for 0.35s. Losing textbox focus no longer cancels the listen, and the pressed key is applied immediately.
 		2026-12-07 - Keybind input no longer reads InputObject.Target.
+		2026-12-07 - Window footer: version pill, ping, live sync, hover tip, minimize key.
+		2026-12-07 - Toasts are compact cards: kind color bar, icon tile, title, one description line, close.
 	]=]
 
 	local RunService = game:GetService("RunService")
@@ -1286,6 +1288,10 @@ return LPH_JIT_MAX(function()
 			Description = description,
 			Duration = 3,
 		}
+
+		if title == "Auto Save" then
+			Payload.Kind = description == "Could not save" and "Error" or "Success"
+		end
 
 		if title == "Auto Save" then
 			local Kept = {}
@@ -1974,6 +1980,88 @@ return LPH_JIT_MAX(function()
 		end
 
 		return nil
+	end
+
+	local BindHoverDescription = function(window, root, getText)
+		if not window or not root or not root:IsA("GuiObject") then
+			return
+		end
+
+		if root:GetAttribute("NativeHoverBound") then
+			return
+		end
+
+		root:SetAttribute("NativeHoverBound", true)
+
+		local HoverCount = 0
+
+		local Show = function()
+			HoverCount += 1
+
+			local Text = getText()
+
+			if type(Text) ~= "string" or Text == "" then
+				return
+			end
+
+			window:SetHoverTip(root, Text)
+		end
+
+		local Hide = function()
+			HoverCount -= 1
+
+			task.defer(function()
+				if HoverCount <= 0 then
+					HoverCount = 0
+					window:ClearHoverTip(root)
+				end
+			end)
+		end
+
+		local BindTarget = function(gui)
+			if not gui:IsA("GuiObject") then
+				return
+			end
+
+			gui.MouseEnter:Connect(Show)
+			gui.MouseLeave:Connect(Hide)
+		end
+
+		BindTarget(root)
+
+		local Descendants = root:GetDescendants()
+
+		for Index = 1, #Descendants do
+			BindTarget(Descendants[Index])
+		end
+
+		root.DescendantAdded:Connect(function(child)
+			BindTarget(child)
+		end)
+	end
+
+	local BindOwnHoverDescription = function(parent, gui, itemConfig)
+		if type(itemConfig) ~= "table" then
+			return
+		end
+
+		if type(itemConfig.Description) ~= "string" or itemConfig.Description == "" then
+			return
+		end
+
+		if typeof(gui) ~= "Instance" or not gui:IsA("GuiObject") then
+			return
+		end
+
+		local Window = GetWindowFromNode(parent)
+
+		if not Window then
+			return
+		end
+
+		BindHoverDescription(Window, gui, function()
+			return itemConfig.Description
+		end)
 	end
 
 	local ColorPickerPopoverWidth = 268
@@ -4743,7 +4831,7 @@ return LPH_JIT_MAX(function()
 							References["BrandText"].BackgroundTransparency = 1
 							References["BrandText"].BorderColor3 = Color3.fromRGB(0, 0, 0)
 							References["BrandText"].BorderSizePixel = 0
-							References["BrandText"].Position = UDim2.new(0, 48, 0.5, -6)
+							References["BrandText"].Position = UDim2.new(0, 48, 0.5, 0)
 							References["BrandText"].Size = UDim2.new(1, -32, 0, 18)
 							References["BrandText"].Name = "BrandText" -- TextLabel
 							References["BrandText"].Parent = References["Brand"] -- StarterGui.ScreenGui.CanvasGroup.Navigation.Brand.BrandText
@@ -4784,6 +4872,7 @@ return LPH_JIT_MAX(function()
 							References["VersionText"].BorderSizePixel = 0
 							References["VersionText"].Position = UDim2.new(0, 48, 0.5, 8)
 							References["VersionText"].Size = UDim2.new(1, -32, 0, 12)
+							References["VersionText"].Visible = false
 							References["VersionText"].Name = "VersionText" -- TextLabel
 							References["VersionText"].Parent = References["Brand"] -- StarterGui.ScreenGui.CanvasGroup.Navigation.Brand.VersionText
 						end
@@ -4951,19 +5040,19 @@ return LPH_JIT_MAX(function()
 						References["Menu"].BorderSizePixel = 0
 						References["Menu"].LayoutOrder = 4
 						References["Menu"].Position = UDim2.new(0, 0, 0.925000011920929, 0)
-						References["Menu"].Size = UDim2.new(1, 0, 0, 58)
+						References["Menu"].Size = UDim2.new(1, 0, 0, 54)
 						References["Menu"].Name = "Menu" -- Frame
 						References["Menu"].Parent = References["Navigation"] -- StarterGui.ScreenGui.CanvasGroup.Navigation.Menu
 						do
 							References["UIStroke_6"].BorderStrokePosition = Enum.BorderStrokePosition.Center
 							References["UIStroke_6"].Color = Color3.fromRGB(41.00000135600567, 46.000001057982445, 60.00000022351742)
 							References["UIStroke_6"].LineJoinMode = Enum.LineJoinMode.Miter
-							References["UIStroke_6"].Transparency = 0.30000001192092896
+							References["UIStroke_6"].Transparency = 1
 							References["UIStroke_6"].Parent = References["Menu"] -- StarterGui.ScreenGui.CanvasGroup.Navigation.Menu.UIStroke
 						end
 						do
-							References["UISizeConstraint_5"].MaxSize = Vector2.new(1/0, 58)
-							References["UISizeConstraint_5"].MinSize = Vector2.new(0, 58)
+							References["UISizeConstraint_5"].MaxSize = Vector2.new(1/0, 54)
+							References["UISizeConstraint_5"].MinSize = Vector2.new(0, 54)
 							References["UISizeConstraint_5"].Parent = References["Menu"] -- StarterGui.ScreenGui.CanvasGroup.Navigation.Menu.UISizeConstraint
 						end
 						do
@@ -4972,12 +5061,12 @@ return LPH_JIT_MAX(function()
 							References["InputBox_13"].AutoButtonColor = false
 							References["InputBox_13"].Active = true
 							References["InputBox_13"].ClipsDescendants = true
-							References["InputBox_13"].AnchorPoint = Vector2.new(0.5, 0.5)
+							References["InputBox_13"].AnchorPoint = Vector2.new(0, 0.5)
 							References["InputBox_13"].BackgroundColor3 = Color3.fromRGB(255, 255, 255)
 							References["InputBox_13"].BackgroundTransparency = 1
 							References["InputBox_13"].BorderColor3 = Color3.fromRGB(0, 0, 0)
 							References["InputBox_13"].BorderSizePixel = 0
-							References["InputBox_13"].Position = UDim2.new(0.5, 0, 0.5, 0)
+							References["InputBox_13"].Position = UDim2.new(0, 16, 0.5, 0)
 							References["InputBox_13"].Size = UDim2.new(1, -32, 0, 42)
 							References["InputBox_13"].Name = "InputBox" -- ImageButton
 							References["InputBox_13"].Parent = References["Menu"]
@@ -5142,7 +5231,424 @@ return LPH_JIT_MAX(function()
 				end
 			end
 		end
-	
+
+		local StatusBarHeight = 34
+		local Canvas = References["CanvasGroup"]
+		local Body = Instance.new("Frame")
+		Body.Name = "Body"
+		Body.BackgroundTransparency = 1
+		Body.BorderSizePixel = 0
+		Body.Position = UDim2.fromScale(0, 0)
+		Body.Size = UDim2.fromScale(1, 1)
+		Body.Parent = Canvas
+
+		References["Navigation"].Parent = Body
+		References["Page"].Parent = Body
+		References["UIListLayout_9"].Parent = Body
+
+		local PageScroll = References["ScrollingFrame_2"]
+		PageScroll.Position = UDim2.new(0.5, 0, 0.5, -StatusBarHeight / 2)
+		PageScroll.Size = UDim2.new(1, -16, 1, -(16 + StatusBarHeight))
+
+		local MenuLine = Instance.new("Frame")
+		MenuLine.Name = "MenuLine"
+		MenuLine.BackgroundColor3 = Color3.fromRGB(45, 45, 45)
+		MenuLine.BackgroundTransparency = 0.35
+		MenuLine.BorderSizePixel = 0
+		MenuLine.Size = UDim2.new(1, 0, 0, 1)
+		MenuLine.ZIndex = 3
+		MenuLine.Parent = References["Menu"]
+
+		local StatusBar = Instance.new("Frame")
+		StatusBar.Name = "StatusBar"
+		StatusBar.AnchorPoint = Vector2.new(0, 1)
+		StatusBar.BackgroundColor3 = Color3.fromRGB(33, 38, 48)
+		StatusBar.BackgroundTransparency = 0.25
+		StatusBar.BorderSizePixel = 0
+		StatusBar.Position = UDim2.fromScale(0, 1)
+		StatusBar.Size = UDim2.new(1, 0, 0, StatusBarHeight)
+		StatusBar.ZIndex = 5
+		StatusBar.Parent = References["Page"]
+
+		local StatusLine = Instance.new("Frame")
+		StatusLine.Name = "Line"
+		StatusLine.BackgroundColor3 = Color3.fromRGB(45, 45, 45)
+		StatusLine.BackgroundTransparency = 0.35
+		StatusLine.BorderSizePixel = 0
+		StatusLine.Size = UDim2.new(1, 0, 0, 1)
+		StatusLine.Parent = StatusBar
+
+		local TipIcon = Instance.new("Frame")
+		TipIcon.Name = "TipIcon"
+		TipIcon.AnchorPoint = Vector2.new(0, 0.5)
+		TipIcon.BackgroundColor3 = Color3.fromRGB(154, 164, 178)
+		TipIcon.BackgroundTransparency = 0.82
+		TipIcon.BorderSizePixel = 0
+		TipIcon.Position = UDim2.new(0, 14, 0.5, 0)
+		TipIcon.Size = UDim2.fromOffset(16, 16)
+		TipIcon.Parent = StatusBar
+
+		local TipIconCorner = Instance.new("UICorner")
+		TipIconCorner.CornerRadius = UDim.new(1, 0)
+		TipIconCorner.Parent = TipIcon
+
+		local TipMark = Instance.new("TextLabel")
+		TipMark.BackgroundTransparency = 1
+		TipMark.FontFace = TitleFace
+		TipMark.Size = UDim2.fromScale(1, 1)
+		TipMark.Text = "!"
+		TipMark.TextColor3 = Color3.fromRGB(243, 245, 247)
+		TipMark.TextSize = 12
+		TipMark.Parent = TipIcon
+
+		local TipLabel = Instance.new("TextLabel")
+		TipLabel.Name = "Tip"
+		TipLabel.AnchorPoint = Vector2.new(0, 0.5)
+		TipLabel.BackgroundTransparency = 1
+		TipLabel.FontFace = BodyFace
+		TipLabel.Position = UDim2.new(0, 38, 0.5, 0)
+		TipLabel.Size = UDim2.new(1, -280, 1, -8)
+		TipLabel.Text = "Tip: Click any keybind box to rebind live."
+		TipLabel.TextColor3 = Color3.fromRGB(154, 164, 178)
+		TipLabel.TextSize = 14
+		TipLabel.TextTruncate = Enum.TextTruncate.AtEnd
+		TipLabel.TextXAlignment = Enum.TextXAlignment.Left
+		TipLabel.Parent = StatusBar
+
+		local RightCluster = Instance.new("Frame")
+		RightCluster.Name = "RightCluster"
+		RightCluster.AnchorPoint = Vector2.new(1, 0.5)
+		RightCluster.AutomaticSize = Enum.AutomaticSize.X
+		RightCluster.BackgroundTransparency = 1
+		RightCluster.ClipsDescendants = true
+		RightCluster.Position = UDim2.new(1, -14, 0.5, 0)
+		RightCluster.Size = UDim2.fromOffset(0, 22)
+		RightCluster.Parent = StatusBar
+
+		local RightLimit = Instance.new("UISizeConstraint")
+		RightLimit.MaxSize = Vector2.new(280, 22)
+		RightLimit.Parent = RightCluster
+
+		local RightLayout = Instance.new("UIListLayout")
+		RightLayout.FillDirection = Enum.FillDirection.Horizontal
+		RightLayout.VerticalAlignment = Enum.VerticalAlignment.Center
+		RightLayout.HorizontalAlignment = Enum.HorizontalAlignment.Right
+		RightLayout.Padding = UDim.new(0, 12)
+		RightLayout.SortOrder = Enum.SortOrder.LayoutOrder
+		RightLayout.Parent = RightCluster
+
+		local SyncPill = Instance.new("Frame")
+		SyncPill.Name = "Sync"
+		SyncPill.AutomaticSize = Enum.AutomaticSize.X
+		SyncPill.BackgroundColor3 = Color3.fromRGB(50, 24, 28)
+		SyncPill.BackgroundTransparency = 1
+		SyncPill.BorderSizePixel = 0
+		SyncPill.LayoutOrder = 1
+		SyncPill.Size = UDim2.fromOffset(0, 22)
+		SyncPill.Parent = RightCluster
+
+		local SyncStroke = Instance.new("UIStroke")
+		SyncStroke.Thickness = 1
+		SyncStroke.Transparency = 1
+		SyncStroke.Color = Color3.fromRGB(45, 45, 45)
+		SyncStroke.Parent = SyncPill
+
+		local SyncCorner = Instance.new("UICorner")
+		SyncCorner.CornerRadius = UDim.new(0, 8)
+		SyncCorner.Parent = SyncPill
+
+		local SyncPad = Instance.new("UIPadding")
+		SyncPad.PaddingLeft = UDim.new(0, 0)
+		SyncPad.PaddingRight = UDim.new(0, 0)
+		SyncPad.Parent = SyncPill
+
+		local SyncLayout = Instance.new("UIListLayout")
+		SyncLayout.FillDirection = Enum.FillDirection.Horizontal
+		SyncLayout.VerticalAlignment = Enum.VerticalAlignment.Center
+		SyncLayout.Padding = UDim.new(0, 6)
+		SyncLayout.SortOrder = Enum.SortOrder.LayoutOrder
+		SyncLayout.Parent = SyncPill
+
+		local SyncDot = Instance.new("Frame")
+		SyncDot.Name = "Dot"
+		SyncDot.BackgroundColor3 = Color3.fromRGB(176, 112, 112)
+		SyncDot.BorderSizePixel = 0
+		SyncDot.LayoutOrder = 1
+		SyncDot.Size = UDim2.fromOffset(6, 6)
+		SyncDot.Parent = SyncPill
+
+		local SyncDotCorner = Instance.new("UICorner")
+		SyncDotCorner.CornerRadius = UDim.new(1, 0)
+		SyncDotCorner.Parent = SyncDot
+
+		local SyncLabel = Instance.new("TextLabel")
+		SyncLabel.Name = "Label"
+		SyncLabel.AutomaticSize = Enum.AutomaticSize.X
+		SyncLabel.BackgroundTransparency = 1
+		SyncLabel.FontFace = BodyFace
+		SyncLabel.LayoutOrder = 2
+		SyncLabel.Size = UDim2.fromOffset(0, 22)
+		SyncLabel.Text = "Disconnected"
+		SyncLabel.TextColor3 = Color3.fromRGB(154, 164, 178)
+		SyncLabel.TextSize = 13
+		SyncLabel.Parent = SyncPill
+
+		local KeyHint = Instance.new("TextLabel")
+		KeyHint.Name = "KeyHint"
+		KeyHint.AutomaticSize = Enum.AutomaticSize.X
+		KeyHint.BackgroundTransparency = 1
+		KeyHint.FontFace = BodyFace
+		KeyHint.LayoutOrder = 2
+		KeyHint.Size = UDim2.fromOffset(0, 22)
+		KeyHint.Text = "RightCtrl to minimize"
+		KeyHint.TextColor3 = Color3.fromRGB(154, 164, 178)
+		KeyHint.TextSize = 13
+		KeyHint.Parent = RightCluster
+
+		local CenterCluster = Instance.new("Frame")
+		CenterCluster.Name = "Center"
+		CenterCluster.AnchorPoint = Vector2.new(0.5, 0.5)
+		CenterCluster.AutomaticSize = Enum.AutomaticSize.X
+		CenterCluster.BackgroundTransparency = 1
+		CenterCluster.BorderSizePixel = 0
+		CenterCluster.Position = UDim2.fromScale(0.5, 0.5)
+		CenterCluster.Size = UDim2.fromOffset(0, 22)
+		CenterCluster.ZIndex = 6
+		CenterCluster.Parent = StatusBar
+
+		local CenterLayout = Instance.new("UIListLayout")
+		CenterLayout.FillDirection = Enum.FillDirection.Horizontal
+		CenterLayout.VerticalAlignment = Enum.VerticalAlignment.Center
+		CenterLayout.Padding = UDim.new(0, 8)
+		CenterLayout.SortOrder = Enum.SortOrder.LayoutOrder
+		CenterLayout.Parent = CenterCluster
+
+		local VersionPill = Instance.new("Frame")
+		VersionPill.Name = "VersionPill"
+		VersionPill.AutomaticSize = Enum.AutomaticSize.X
+		VersionPill.BackgroundColor3 = Color3.fromRGB(41, 46, 60)
+		VersionPill.BorderSizePixel = 0
+		VersionPill.LayoutOrder = 1
+		VersionPill.Size = UDim2.fromOffset(0, 22)
+		VersionPill.Parent = CenterCluster
+
+		local VersionPillCorner = Instance.new("UICorner")
+		VersionPillCorner.CornerRadius = UDim.new(0, 8)
+		VersionPillCorner.Parent = VersionPill
+
+		local VersionPillStroke = Instance.new("UIStroke")
+		VersionPillStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+		VersionPillStroke.Thickness = 1
+		VersionPillStroke.Transparency = 0.45
+		VersionPillStroke.Color = Color3.fromRGB(45, 45, 45)
+		VersionPillStroke.Parent = VersionPill
+
+		local VersionPad = Instance.new("UIPadding")
+		VersionPad.PaddingLeft = UDim.new(0, 8)
+		VersionPad.PaddingRight = UDim.new(0, 8)
+		VersionPad.Parent = VersionPill
+
+		local VersionLayout = Instance.new("UIListLayout")
+		VersionLayout.FillDirection = Enum.FillDirection.Horizontal
+		VersionLayout.VerticalAlignment = Enum.VerticalAlignment.Center
+		VersionLayout.Padding = UDim.new(0, 6)
+		VersionLayout.SortOrder = Enum.SortOrder.LayoutOrder
+		VersionLayout.Parent = VersionPill
+
+		local VersionDot = Instance.new("Frame")
+		VersionDot.Name = "Dot"
+		VersionDot.BackgroundColor3 = Color3.fromRGB(74, 222, 128)
+		VersionDot.BorderSizePixel = 0
+		VersionDot.LayoutOrder = 1
+		VersionDot.Size = UDim2.fromOffset(6, 6)
+		VersionDot.Parent = VersionPill
+
+		local VersionDotCorner = Instance.new("UICorner")
+		VersionDotCorner.CornerRadius = UDim.new(1, 0)
+		VersionDotCorner.Parent = VersionDot
+
+		local VersionLabel = Instance.new("TextLabel")
+		VersionLabel.Name = "Version"
+		VersionLabel.AutomaticSize = Enum.AutomaticSize.X
+		VersionLabel.BackgroundTransparency = 1
+		VersionLabel.FontFace = BodyFace
+		VersionLabel.LayoutOrder = 2
+		VersionLabel.Size = UDim2.fromOffset(0, 18)
+		VersionLabel.Text = config.VersionText or "v1.0.0"
+		VersionLabel.TextSize = 13
+		VersionLabel.TextXAlignment = Enum.TextXAlignment.Left
+		VersionLabel.TextTruncate = Enum.TextTruncate.AtEnd
+		VersionLabel.TextColor3 = Color3.fromRGB(243, 245, 247)
+		VersionLabel.Parent = VersionPill
+
+		local VersionLimit = Instance.new("UISizeConstraint")
+		VersionLimit.MaxSize = Vector2.new(220, 18)
+		VersionLimit.Parent = VersionLabel
+
+		local PingLabel = Instance.new("TextLabel")
+		PingLabel.Name = "Ping"
+		PingLabel.AutomaticSize = Enum.AutomaticSize.X
+		PingLabel.BackgroundTransparency = 1
+		PingLabel.FontFace = BodyFace
+		PingLabel.LayoutOrder = 2
+		PingLabel.Size = UDim2.fromOffset(0, 18)
+		PingLabel.Text = "--"
+		PingLabel.TextSize = 13
+		PingLabel.TextXAlignment = Enum.TextXAlignment.Left
+		PingLabel.TextColor3 = Color3.fromRGB(154, 164, 178)
+		PingLabel.Parent = CenterCluster
+
+		local FitStatus = function()
+			local Width = StatusBar.AbsoluteSize.X
+			local CenterWidth = CenterCluster.AbsoluteSize.X
+
+			if CenterWidth < 1 then
+				CenterWidth = 150
+			end
+
+			local Side = Width / 2 - CenterWidth / 2 - 12
+
+			if Side < 0 then
+				Side = 0
+			end
+
+			local TipWidth = Side - 38
+
+			if TipWidth < 0 then
+				TipWidth = 0
+			end
+
+			TipLabel.Size = UDim2.fromOffset(TipWidth, 18)
+			RightLimit.MaxSize = Vector2.new(math.max(Side - 14, 0), 22)
+		end
+
+		StatusBar:GetPropertyChangedSignal("AbsoluteSize"):Connect(FitStatus)
+		CenterCluster:GetPropertyChangedSignal("AbsoluteSize"):Connect(FitStatus)
+		task.defer(FitStatus)
+
+		local DefaultTip = "Click any keybind box to rebind live."
+		local TipOwner = nil
+
+		local ApplyTip = function(text)
+			TipLabel.Text = "Tip: " .. text
+		end
+
+		ApplyTip(DefaultTip)
+
+		Object.SetHoverTip = function(_, owner, text)
+			if not TipLabel.Parent or type(text) ~= "string" or text == "" then
+				return
+			end
+
+			TipOwner = owner
+			ApplyTip((string.gsub(text, "\n", " ")))
+		end
+
+		Object.ClearHoverTip = function(_, owner)
+			if not TipLabel.Parent or TipOwner ~= owner then
+				return
+			end
+
+			TipOwner = nil
+			ApplyTip(DefaultTip)
+		end
+
+		Object.SetMenuKeyHint = function(_, name)
+			if not KeyHint.Parent then
+				return
+			end
+
+			if type(name) ~= "string" or name == "" or name == "-" then
+				name = "RightCtrl"
+			end
+
+			KeyHint.Text = name .. " to minimize"
+		end
+
+		local SyncOn = Color3.fromRGB(74, 222, 128)
+		local SyncOff = Color3.fromRGB(176, 112, 112)
+
+		Object.SetSyncLink = function(_, link)
+			if not SyncPill.Parent then
+				return
+			end
+
+			local Connected = link == "Connected" or link == "Polling"
+
+			SyncDot.BackgroundColor3 = Connected and SyncOn or SyncOff
+			SyncLabel.Text = Connected and "Connected" or "Disconnected"
+			SyncLabel.TextColor3 = Theme.GetPalette().Muted
+			SyncPill.BackgroundTransparency = 1
+		end
+
+		Object:SetSyncLink("Off")
+
+		local PaintStatus = function()
+			local Palette = Theme.GetPalette()
+			local Accent = Theme.GetAccent()
+
+			StatusBar.BackgroundColor3 = Palette.Navigation
+			StatusBar.BackgroundTransparency = Palette.NavigationTransparency
+			StatusLine.BackgroundColor3 = Palette.SectionStroke
+			MenuLine.BackgroundColor3 = Palette.SectionStroke
+			VersionPill.BackgroundColor3 = Palette.Page
+			VersionPill.BackgroundTransparency = 0.15
+			VersionPillStroke.Color = Palette.SectionStroke
+			TipIcon.BackgroundColor3 = Accent
+			TipIcon.BackgroundTransparency = 0.82
+			TipMark.TextColor3 = Palette.Text
+			TipLabel.TextColor3 = Palette.Muted
+			KeyHint.TextColor3 = Palette.Muted
+			PingLabel.TextColor3 = Palette.Muted
+			VersionLabel.TextColor3 = Palette.Text
+			SyncPill.BackgroundTransparency = 1
+			SyncStroke.Transparency = 1
+			SyncLabel.TextColor3 = Palette.Muted
+		end
+
+		PaintStatus()
+		Theme.Listen(PaintStatus)
+
+		local Stats = game:GetService("Stats")
+
+		local ReadPing = function()
+			local Ok, Value = pcall(function()
+				return Stats.Network.ServerStatsItem["Data Ping"]:GetValue()
+			end)
+
+			if Ok and type(Value) == "number" and Value >= 0 then
+				return math.floor(Value + 0.5)
+			end
+
+			local Player = Players.LocalPlayer
+
+			if not Player then
+				return nil
+			end
+
+			local PingOk, Seconds = pcall(function()
+				return Player:GetNetworkPing()
+			end)
+
+			if PingOk and type(Seconds) == "number" then
+				return math.floor(Seconds * 1000 + 0.5)
+			end
+
+			return nil
+		end
+
+		Object.Threads[#Object.Threads + 1] = task.spawn(function()
+			while Canvas.Parent do
+				local Ping = ReadPing()
+
+				if Ping then
+					PingLabel.Text = string.format("%dms", Ping)
+				end
+
+				task.wait(1)
+			end
+		end)
+
 		local HoverState = {}
 		local FrameTweenObject = CreateTween(References["FloatingMaximize"])
 		local DragStartedPosition = nil
@@ -6608,6 +7114,8 @@ return LPH_JIT_MAX(function()
 	
 		local Parent = self.References["Notifications"]
 		local References = GetReferenceFactory(self.References)
+		local IconTile
+		local Close
 	
 		Object.ParentObject = self
 		Object.References = References
@@ -6621,15 +7129,15 @@ return LPH_JIT_MAX(function()
 			References["Notification"].BorderColor3 = Color3.fromRGB(0, 0, 0)
 			References["Notification"].BorderSizePixel = 0
 			References["Notification"].LayoutOrder = Object.ParentObject.NotificationsId
-			References["Notification"].Size = UDim2.new(1, 0, 0, HasCallback and 128 or 88)
+			References["Notification"].Size = UDim2.new(1, 0, 0, HasCallback and 104 or 70)
 			References["Notification"].Name = "Notification" -- Frame
 			References["Notification"].Parent = Parent -- StarterGui.ScreenGui.Notifications.Notification
 			do
-				References["UICorner_27"].BottomLeftRadius = UDim.new(0, 10)
-				References["UICorner_27"].BottomRightRadius = UDim.new(0, 10)
-				References["UICorner_27"].CornerRadius = UDim.new(0, 10)
-				References["UICorner_27"].TopLeftRadius = UDim.new(0, 10)
-				References["UICorner_27"].TopRightRadius = UDim.new(0, 10)
+				References["UICorner_27"].BottomLeftRadius = UDim.new(0, 12)
+				References["UICorner_27"].BottomRightRadius = UDim.new(0, 12)
+				References["UICorner_27"].CornerRadius = UDim.new(0, 12)
+				References["UICorner_27"].TopLeftRadius = UDim.new(0, 12)
+				References["UICorner_27"].TopRightRadius = UDim.new(0, 12)
 				References["UICorner_27"].Parent = References["Notification"] -- StarterGui.ScreenGui.Notifications.Notification.UICorner
 			end
 			do
@@ -6637,8 +7145,8 @@ return LPH_JIT_MAX(function()
 				References["Button"].BackgroundColor3 = Color3.fromRGB(53.000004440546036, 63.00000384449959, 80.00000283122063)
 				References["Button"].BorderColor3 = Color3.fromRGB(0, 0, 0)
 				References["Button"].BorderSizePixel = 0
-				References["Button"].Position = UDim2.new(0, 54, 0, 88)
-				References["Button"].Size = UDim2.new(1, -70, 0, 28)
+				References["Button"].Position = UDim2.new(0, 58, 0, 60)
+				References["Button"].Size = UDim2.new(1, -74, 0, 26)
 				References["Button"].Visible = HasCallback
 				References["Button"].Name = "Button" -- Frame
 				References["Button"].Parent = References["Notification"] -- StarterGui.ScreenGui.Notifications.Notification.Button
@@ -6686,8 +7194,8 @@ return LPH_JIT_MAX(function()
 				References["AccentStrip"].BackgroundColor3 = Color3.fromRGB(255, 255, 255)
 				References["AccentStrip"].BorderColor3 = Color3.fromRGB(0, 0, 0)
 				References["AccentStrip"].BorderSizePixel = 0
-				References["AccentStrip"].Position = UDim2.new(0, 0, 0.5, 0)
-				References["AccentStrip"].Size = UDim2.new(0, 3, 1, -20)
+				References["AccentStrip"].Position = UDim2.new(0, 0, 0, 32)
+				References["AccentStrip"].Size = UDim2.fromOffset(3, 28)
 				References["AccentStrip"].Name = "AccentStrip" -- Frame
 				References["AccentStrip"].Parent = References["Notification"] -- StarterGui.ScreenGui.Notifications.Notification.AccentStrip
 				do
@@ -6716,16 +7224,50 @@ return LPH_JIT_MAX(function()
 					end
 				end
 			end
-			do
-				References["ImageLabel_16"].ImageContent = Content.fromUri(MenuIcons.Notification)
-				References["ImageLabel_16"].BackgroundColor3 = Color3.fromRGB(255, 255, 255)
-				References["ImageLabel_16"].BackgroundTransparency = 1
-				References["ImageLabel_16"].BorderColor3 = Color3.fromRGB(0, 0, 0)
-				References["ImageLabel_16"].BorderSizePixel = 0
-				References["ImageLabel_16"].Position = UDim2.new(0, 16, 0, 15)
-				References["ImageLabel_16"].Size = UDim2.new(0, 24, 0, 24)
-				References["ImageLabel_16"].Parent = References["Notification"] -- StarterGui.ScreenGui.Notifications.Notification.ImageLabel
-			end
+
+			IconTile = Instance.new("Frame")
+			IconTile.Name = "IconTile"
+			IconTile.AnchorPoint = Vector2.new(0, 0.5)
+			IconTile.BackgroundColor3 = Color3.fromRGB(96, 140, 255)
+			IconTile.BackgroundTransparency = 0.82
+			IconTile.BorderSizePixel = 0
+			IconTile.Position = UDim2.new(0, 14, 0, 32)
+			IconTile.Size = UDim2.fromOffset(32, 32)
+			IconTile.Parent = References["Notification"]
+
+			local IconCorner = Instance.new("UICorner")
+			IconCorner.CornerRadius = UDim.new(0, 8)
+			IconCorner.Parent = IconTile
+
+			References["ImageLabel_16"].ImageContent = Content.fromUri(MenuIcons.Notification)
+			References["ImageLabel_16"].BackgroundTransparency = 1
+			References["ImageLabel_16"].BorderSizePixel = 0
+			References["ImageLabel_16"].AnchorPoint = Vector2.new(0.5, 0.5)
+			References["ImageLabel_16"].Position = UDim2.fromScale(0.5, 0.5)
+			References["ImageLabel_16"].Size = UDim2.fromOffset(16, 16)
+			References["ImageLabel_16"].Parent = IconTile
+
+			Close = Instance.new("TextButton")
+			Close.Name = "Close"
+			Close.AutoButtonColor = false
+			Close.AnchorPoint = Vector2.new(1, 0.5)
+			Close.BackgroundTransparency = 1
+			Close.BorderSizePixel = 0
+			Close.FontFace = Font.new("rbxasset://fonts/families/SourceSansPro.json", Enum.FontWeight.Regular, Enum.FontStyle.Normal)
+			Close.Position = UDim2.new(1, -8, 0, 32)
+			Close.Size = UDim2.fromOffset(22, 22)
+			Close.Text = "x"
+			Close.TextColor3 = Color3.fromRGB(154, 164, 178)
+			Close.TextSize = 16
+			Close.Parent = References["Notification"]
+
+			IconTile.Destroying:Connect(function()
+				IconTile = nil
+			end)
+
+			Close.Destroying:Connect(function()
+				Close = nil
+			end)
 			do
 				References["Title"].FontFace = Font.new("rbxasset://fonts/families/SourceSansPro.json", Enum.FontWeight.SemiBold, Enum.FontStyle.Normal)
 				References["Title"].FontSize = Enum.FontSize.Size14
@@ -6743,8 +7285,9 @@ return LPH_JIT_MAX(function()
 				References["Title"].BackgroundTransparency = 1
 				References["Title"].BorderColor3 = Color3.fromRGB(0, 0, 0)
 				References["Title"].BorderSizePixel = 0
-				References["Title"].Position = UDim2.new(0, 54, 0, 14)
-				References["Title"].Size = UDim2.new(1, -70, 0, 18)
+				References["Title"].TextTruncate = Enum.TextTruncate.AtEnd
+				References["Title"].Position = UDim2.new(0, 56, 0, 12)
+				References["Title"].Size = UDim2.new(1, -88, 0, 18)
 				References["Title"].Name = "Title" -- TextLabel
 				References["Title"].Parent = References["Notification"] -- StarterGui.ScreenGui.Notifications.Notification.Title
 			end
@@ -6754,10 +7297,11 @@ return LPH_JIT_MAX(function()
 				References["Description"].RichText = true
 				References["Description"].Text = config.Description or "WE couldn't find that pet. Try checking another AREA!"
 				References["Description"].TextColor3 = Color3.fromRGB(173.00000488758087, 179.000004529953, 188.0000039935112)
-				References["Description"].TextScaled = true
-				References["Description"].TextSize = 16
-				References["Description"].TextWrap = true
-				References["Description"].TextWrapped = true
+				References["Description"].TextScaled = false
+				References["Description"].TextSize = 13
+				References["Description"].TextTruncate = Enum.TextTruncate.AtEnd
+				References["Description"].TextWrap = false
+				References["Description"].TextWrapped = false
 				References["Description"].TextXAlignment = Enum.TextXAlignment.Left
 				References["Description"].TextYAlignment = Enum.TextYAlignment.Top
 				References["Description"].AnchorPoint = Vector2.new(0, 0)
@@ -6765,12 +7309,12 @@ return LPH_JIT_MAX(function()
 				References["Description"].BackgroundTransparency = 1
 				References["Description"].BorderColor3 = Color3.fromRGB(0, 0, 0)
 				References["Description"].BorderSizePixel = 0
-				References["Description"].Position = UDim2.new(0, 54, 0, 38)
-				References["Description"].Size = UDim2.new(1, -70, 0, 40)
+				References["Description"].Position = UDim2.new(0, 56, 0, 32)
+				References["Description"].Size = UDim2.new(1, -88, 0, 16)
 				References["Description"].Name = "Description" -- TextLabel
 				References["Description"].Parent = References["Notification"] -- StarterGui.ScreenGui.Notifications.Notification.Description
 				do
-					References["UITextSizeConstraint"].MaxTextSize = 16
+					References["UITextSizeConstraint"].MaxTextSize = 13
 					References["UITextSizeConstraint"].Parent = References["Description"] -- StarterGui.ScreenGui.Notifications.Notification.Description.UITextSizeConstraint
 				end
 			end
@@ -6799,6 +7343,46 @@ return LPH_JIT_MAX(function()
 		References["UIGradient_5"].Color = AccentGradient
 		References["UIGradient_6"].Color = AccentGradient
 		References["UIGradient_7"].Color = AccentGradient
+
+		local DurationTrack = Instance.new("Frame")
+		DurationTrack.Name = "Duration"
+		DurationTrack.AnchorPoint = Vector2.new(0, 1)
+		DurationTrack.BackgroundColor3 = Color3.fromRGB(154, 164, 178)
+		DurationTrack.BackgroundTransparency = 0.72
+		DurationTrack.BorderSizePixel = 0
+		DurationTrack.ClipsDescendants = true
+		DurationTrack.Position = UDim2.new(0, 12, 1, -8)
+		DurationTrack.Size = UDim2.new(1, -24, 0, 3)
+		DurationTrack.ZIndex = 3
+		DurationTrack.Parent = References["Notification"]
+
+		local DurationTrackCorner = Instance.new("UICorner")
+		DurationTrackCorner.CornerRadius = UDim.new(1, 0)
+		DurationTrackCorner.Parent = DurationTrack
+
+		local DurationFill = Instance.new("Frame")
+		DurationFill.Name = "Fill"
+		DurationFill.BackgroundColor3 = Color3.fromRGB(96, 140, 255)
+		DurationFill.BorderSizePixel = 0
+		DurationFill.Size = UDim2.fromScale(1, 1)
+		DurationFill.ZIndex = 3
+		DurationFill.Parent = DurationTrack
+
+		local DurationFillCorner = Instance.new("UICorner")
+		DurationFillCorner.CornerRadius = UDim.new(1, 0)
+		DurationFillCorner.Parent = DurationFill
+
+		local NoticeDuration = config.Duration or 5
+
+		if type(NoticeDuration) ~= "number" or NoticeDuration <= 0 then
+			NoticeDuration = 5
+		end
+
+		local DurationTween = TweenService:Create(DurationFill, TweenInfo.new(NoticeDuration, Enum.EasingStyle.Linear), {
+			Size = UDim2.new(0, 0, 1, 0),
+		})
+
+		DurationTween:Play()
 	
 		Object.ParentObject.NotificationsId += 1
 	
@@ -6815,30 +7399,50 @@ return LPH_JIT_MAX(function()
 			local Strip = Accent
 
 			if NotificationKind == "Error" then
-				Strip = Color3.fromRGB(214, 96, 96)
+				Strip = Color3.fromRGB(239, 68, 68)
+			elseif NotificationKind == "Success" then
+				Strip = Color3.fromRGB(74, 222, 128)
 			end
 
-			local Sequence = ColorSequence.new({
-				ColorSequenceKeypoint.new(0, Strip:Lerp(Color3.new(1, 1, 1), 0.18)),
-				ColorSequenceKeypoint.new(1, Strip:Lerp(Color3.new(0, 0, 0), 0.28)),
-			})
+			local CustomAccent = config.Accent
 
-			References["Notification"].BackgroundColor3 = Palette.Section
-			References["Notification"].BackgroundTransparency = Theme.Transparency(0.08)
+			if typeof(CustomAccent) == "ColorSequence" then
+				local Keypoints = CustomAccent.Keypoints
+
+				if Keypoints[1] then
+					Strip = Keypoints[1].Value
+				end
+			elseif typeof(CustomAccent) == "Color3" then
+				Strip = CustomAccent
+			end
+
+			References["Notification"].BackgroundColor3 = Palette.Chip
+			References["Notification"].BackgroundTransparency = 0.04
 			References["Title"].TextColor3 = Palette.Text
 			References["Description"].TextColor3 = Palette.Muted
 			References["UIStroke_18"].Enabled = true
 			References["UIStroke_18"].Color = Palette.SectionStroke
 			References["UIStroke_18"].Thickness = 1
-			References["UIStroke_18"].Transparency = 0.4
+			References["UIStroke_18"].Transparency = 0.72
+			References["UIGradient_5"].Enabled = false
+			References["UIGradient_6"].Enabled = false
+			References["UIGradient_7"].Enabled = false
+			References["UIStroke_19"].Enabled = false
 			References["AccentStrip"].BackgroundColor3 = Strip
 			References["ImageLabel_16"].ImageColor3 = Strip
 
-			if not config.Accent then
-				References["UIGradient_5"].Color = Sequence
-				References["UIGradient_6"].Color = Sequence
-				References["UIGradient_7"].Color = Sequence
+			if IconTile then
+				IconTile.BackgroundColor3 = Strip
+				IconTile.BackgroundTransparency = 0.82
 			end
+
+			if Close then
+				Close.TextColor3 = Palette.Muted
+			end
+
+			DurationTrack.BackgroundColor3 = Palette.Muted
+			DurationTrack.BackgroundTransparency = 0.72
+			DurationFill.BackgroundColor3 = Strip
 
 			if HoverState.Hovering then
 				return
@@ -6889,12 +7493,26 @@ return LPH_JIT_MAX(function()
 				Object.Signals[#Object.Signals + 1] = signal
 			end
 		end
+
+		Object.Signals[#Object.Signals + 1] = Close.MouseButton1Click:Connect(function()
+			Object:Destroy()
+		end)
 	
-		Object.Threads[#Object.Threads + 1] = task.delay(config.Duration or 5, function()
+		Object.Threads[#Object.Threads + 1] = task.delay(NoticeDuration, function()
 			Object:Destroy()
 		end)
 
 		Object.CleanUp = function(self)
+			if DurationTween then
+				DurationTween:Cancel()
+				DurationTween = nil
+			end
+
+			if DisconnectNotificationTheme then
+				DisconnectNotificationTheme()
+				DisconnectNotificationTheme = nil
+			end
+
 			local WindowObject = self.ParentObject
 			local List = WindowObject and WindowObject.Notifications
 
@@ -7834,6 +8452,14 @@ return LPH_JIT_MAX(function()
 		Object.AddAction = function(self, instance)
 			ExistingActions[instance] = true
 
+			local Window = GetWindowFromNode(self)
+
+			if Window and typeof(instance) == "Instance" and instance:IsA("GuiObject") then
+				BindHoverDescription(Window, instance, function()
+					return config.Description
+				end)
+			end
+
 			task.defer(function()
 				RunService.Heartbeat:Wait()
 
@@ -7898,6 +8524,14 @@ return LPH_JIT_MAX(function()
 
 			SyncLabelHeaderLayout()
 		end)
+
+		local LabelWindow = GetWindowFromNode(Object)
+
+		if LabelWindow then
+			BindHoverDescription(LabelWindow, References["ActionLabel"], function()
+				return config.Description
+			end)
+		end
 
 		return Object
 	end
@@ -8099,6 +8733,7 @@ return LPH_JIT_MAX(function()
 			References["TextLabel_3"].Text = text
 		end
 	
+		BindOwnHoverDescription(self, References[1], config)
 		self:AddAction(References[1])
 	
 		return Object
@@ -8329,6 +8964,7 @@ return LPH_JIT_MAX(function()
 			end
 		end
 	
+		BindOwnHoverDescription(self, References[1], config)
 		self:AddAction(References[1])
 	
 		return Object
@@ -8817,6 +9453,7 @@ return LPH_JIT_MAX(function()
 			end
 		end
 	
+		BindOwnHoverDescription(self, References[1], config)
 		self:AddAction(References[1])
 	
 		return Object
@@ -9010,6 +9647,7 @@ return LPH_JIT_MAX(function()
 			References["TextLabel_7"].Text = text
 		end
 	
+		BindOwnHoverDescription(self, References[1], config)
 		self:AddAction(References[1])
 	
 		return Object
@@ -9313,6 +9951,7 @@ return LPH_JIT_MAX(function()
 		Object:_SyncHsvFromColor()
 		Object:UpdateState()
 
+		BindOwnHoverDescription(self, References[1], config)
 		self:AddAction(References[1])
 
 		return Object
@@ -10165,6 +10804,7 @@ return LPH_JIT_MAX(function()
 			References["InputBox_10"].Visible = false
 		end
 	
+		BindOwnHoverDescription(self, References[1], config)
 		self:AddAction(References[1])
 		self:AddAction(References[2])
 	
@@ -10920,6 +11560,7 @@ return LPH_JIT_MAX(function()
 			TitleLabel.Text = text
 		end
 	
+		BindOwnHoverDescription(self, References[1], config)
 		self:AddAction(References[1])
 	
 		return Object
@@ -11763,6 +12404,7 @@ return LPH_JIT_MAX(function()
 		end
 
 		Object:Rebuild()
+		BindOwnHoverDescription(LabelObject, Row, config)
 		LabelObject:AddAction(Row)
 
 		return Object
@@ -11812,6 +12454,7 @@ return LPH_JIT_MAX(function()
 			Object:RemoveAction(Row)
 		end
 
+		BindOwnHoverDescription(self, Row, config)
 		self:AddAction(Row)
 
 		if self.UpdateState then
@@ -11900,6 +12543,7 @@ return LPH_JIT_MAX(function()
 
 		Object.Signals[#Object.Signals + 1] = Body:GetPropertyChangedSignal("TextBounds"):Connect(SyncParagraphLayout)
 
+		BindOwnHoverDescription(self, Row, config)
 		self:AddAction(Row)
 		task.defer(SyncParagraphLayout)
 
@@ -12827,6 +13471,24 @@ return LPH_JIT_MAX(function()
 
 			KeybindRebuildKeyMap()
 			KeybindEnsureHotplugListener()
+
+			if window.SetMenuKeyHint and not window.MenuHintBound then
+				window.MenuHintBound = true
+
+				local UpdateHint = function()
+					local Bound = KeybindBindingsById[MenuToggleKeybindId]
+					local BoundName = Bound and Bound.KeyName
+
+					if not BoundName then
+						BoundName = KeybindKeyCodeToName(MenuToggleKeybindDefault)
+					end
+
+					window:SetMenuKeyHint(KeybindFormatDisplayName(BoundName))
+				end
+
+				KeybindDisplayUpdaters[#KeybindDisplayUpdaters + 1] = UpdateHint
+				UpdateHint()
+			end
 		end
 
 		Library.MountMenuToggleSettingsRow = function(_self, rowParent)
