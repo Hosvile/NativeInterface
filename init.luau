@@ -1996,6 +1996,10 @@ return LPH_JIT_MAX(function()
 		local HoverCount = 0
 
 		local Show = function()
+			if UserInputService:GetLastInputType() == Enum.UserInputType.Touch then
+				return
+			end
+
 			HoverCount += 1
 
 			local Text = getText()
@@ -2008,6 +2012,10 @@ return LPH_JIT_MAX(function()
 		end
 
 		local Hide = function()
+			if UserInputService:GetLastInputType() == Enum.UserInputType.Touch then
+				return
+			end
+
 			HoverCount -= 1
 
 			task.defer(function()
@@ -2018,6 +2026,8 @@ return LPH_JIT_MAX(function()
 			end)
 		end
 
+		local TouchToken = 0
+
 		local BindTarget = function(gui)
 			if not gui:IsA("GuiObject") then
 				return
@@ -2025,6 +2035,42 @@ return LPH_JIT_MAX(function()
 
 			gui.MouseEnter:Connect(Show)
 			gui.MouseLeave:Connect(Hide)
+
+			gui.InputBegan:Connect(function(input)
+				if input.UserInputType ~= Enum.UserInputType.Touch then
+					return
+				end
+
+				TouchToken += 1
+				local Token = TouchToken
+
+				task.delay(0.35, function()
+					if Token ~= TouchToken then
+						return
+					end
+
+					if input.UserInputState == Enum.UserInputState.End then
+						return
+					end
+
+					local Text = getText()
+
+					if type(Text) ~= "string" or Text == "" then
+						return
+					end
+
+					window:SetHoverTip(root, Text)
+				end)
+			end)
+
+			gui.InputEnded:Connect(function(input)
+				if input.UserInputType ~= Enum.UserInputType.Touch then
+					return
+				end
+
+				TouchToken += 1
+				window:ClearHoverTip(root)
+			end)
 		end
 
 		BindTarget(root)
@@ -5528,6 +5574,97 @@ return LPH_JIT_MAX(function()
 
 		local DefaultTip = "Click any keybind box to rebind live."
 		local TipOwner = nil
+		local TextService = game:GetService("TextService")
+
+		local DescriptionOverlay = Instance.new("Frame")
+		DescriptionOverlay.Name = "DescriptionOverlay"
+		DescriptionOverlay.AutomaticSize = Enum.AutomaticSize.XY
+		DescriptionOverlay.BackgroundColor3 = Color3.fromRGB(22, 24, 28)
+		DescriptionOverlay.BackgroundTransparency = 0.04
+		DescriptionOverlay.BorderSizePixel = 0
+		DescriptionOverlay.Visible = false
+		DescriptionOverlay.Active = false
+		DescriptionOverlay.ZIndex = 40
+		DescriptionOverlay.Parent = References["ScreenGui"]
+
+		local OverlayCorner = Instance.new("UICorner")
+		OverlayCorner.CornerRadius = UDim.new(0, 8)
+		OverlayCorner.Parent = DescriptionOverlay
+
+		local OverlayStroke = Instance.new("UIStroke")
+		OverlayStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+		OverlayStroke.Thickness = 1
+		OverlayStroke.Transparency = 0.45
+		OverlayStroke.Color = Color3.fromRGB(45, 45, 45)
+		OverlayStroke.Parent = DescriptionOverlay
+
+		local OverlayPad = Instance.new("UIPadding")
+		OverlayPad.PaddingTop = UDim.new(0, 6)
+		OverlayPad.PaddingBottom = UDim.new(0, 6)
+		OverlayPad.PaddingLeft = UDim.new(0, 8)
+		OverlayPad.PaddingRight = UDim.new(0, 8)
+		OverlayPad.Parent = DescriptionOverlay
+
+		local OverlayLabel = Instance.new("TextLabel")
+		OverlayLabel.BackgroundTransparency = 1
+		OverlayLabel.FontFace = BodyFace
+		OverlayLabel.TextSize = 13
+		OverlayLabel.TextWrapped = true
+		OverlayLabel.TextTruncate = Enum.TextTruncate.None
+		OverlayLabel.TextXAlignment = Enum.TextXAlignment.Left
+		OverlayLabel.TextYAlignment = Enum.TextYAlignment.Top
+		OverlayLabel.TextColor3 = Color3.fromRGB(243, 245, 247)
+		OverlayLabel.AutomaticSize = Enum.AutomaticSize.Y
+		OverlayLabel.Size = UDim2.fromOffset(16, 0)
+		OverlayLabel.ZIndex = 41
+		OverlayLabel.Parent = DescriptionOverlay
+
+		local PlaceOverlay = function(owner)
+			if typeof(owner) ~= "Instance" or not owner:IsA("GuiObject") or not owner.Parent then
+				DescriptionOverlay.Visible = false
+				return
+			end
+
+			local Gui = References["ScreenGui"]
+			local GuiPos = Gui.AbsolutePosition
+			local HostPos = owner.AbsolutePosition
+			local HostSize = owner.AbsoluteSize
+			local TipSize = DescriptionOverlay.AbsoluteSize
+			local Width = TipSize.X
+
+			if Width < 1 then
+				Width = OverlayLabel.AbsoluteSize.X + 16
+			end
+
+			local Height = TipSize.Y
+
+			if Height < 1 then
+				Height = OverlayLabel.AbsoluteSize.Y + 12
+			end
+
+			local X = HostPos.X + HostSize.X * 0.5 - Width * 0.5 - GuiPos.X
+			local Y = HostPos.Y - Height - 8 - GuiPos.Y
+
+			if Y < 8 then
+				Y = HostPos.Y + HostSize.Y + 8 - GuiPos.Y
+			end
+
+			local MaxX = Gui.AbsoluteSize.X - Width - 8
+
+			if X < 8 then
+				X = 8
+			elseif X > MaxX then
+				X = math.max(8, MaxX)
+			end
+
+			local MaxY = Gui.AbsoluteSize.Y - Height - 8
+
+			if Y > MaxY then
+				Y = math.max(8, MaxY)
+			end
+
+			DescriptionOverlay.Position = UDim2.fromOffset(X, Y)
+		end
 
 		local ApplyTip = function(text)
 			TipLabel.Text = "Tip: " .. text
@@ -5541,7 +5678,23 @@ return LPH_JIT_MAX(function()
 			end
 
 			TipOwner = owner
-			ApplyTip((string.gsub(text, "\n", " ")))
+			local Clean = string.gsub(text, "\n", " ")
+			ApplyTip(Clean)
+
+			local Line = TextService:GetTextSize(Clean, 13, Enum.Font.SourceSans, Vector2.new(10000, 40))
+			local Width = math.clamp(math.ceil(Line.X) + 4, 16, 280)
+			OverlayLabel.Size = UDim2.fromOffset(Width, 0)
+			OverlayLabel.Text = Clean
+			DescriptionOverlay.Visible = true
+			PlaceOverlay(owner)
+
+			task.defer(function()
+				if TipOwner ~= owner or not DescriptionOverlay.Visible then
+					return
+				end
+
+				PlaceOverlay(owner)
+			end)
 		end
 
 		Object.ClearHoverTip = function(_, owner)
@@ -5550,6 +5703,7 @@ return LPH_JIT_MAX(function()
 			end
 
 			TipOwner = nil
+			DescriptionOverlay.Visible = false
 			ApplyTip(DefaultTip)
 		end
 
@@ -5604,6 +5758,9 @@ return LPH_JIT_MAX(function()
 			SyncPill.BackgroundTransparency = 1
 			SyncStroke.Transparency = 1
 			SyncLabel.TextColor3 = Palette.Muted
+			DescriptionOverlay.BackgroundColor3 = Palette.Chip
+			OverlayStroke.Color = Palette.SectionStroke
+			OverlayLabel.TextColor3 = Palette.Text
 		end
 
 		PaintStatus()
@@ -6596,6 +6753,7 @@ return LPH_JIT_MAX(function()
 			MouseModal.Visible = References["CanvasGroup"].Visible
 
 			if not References["CanvasGroup"].Visible then
+				DescriptionOverlay.Visible = false
 				Object:SearchHideSuggestions()
 			end
 		end)
