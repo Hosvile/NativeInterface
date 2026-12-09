@@ -749,7 +749,7 @@ return LPH_JIT_MAX(function()
 		  • Card on Notifications layer (not in page scroll).
 		  • After 5s → Notification:Destroy() (Library.Destroy on that node).
 		  • Click OK → Callback → Destroy. Without Callback, no action button is shown.
-		  • Multiple compact toasts stack in the top-right Notifications host (max 3).
+		  • Multiple compact toasts stack in the top-right Notifications host (max 5). A new toast slides in from the top and the older ones move down.
 
 		--- SAMPLE: Runtime SetLocked / UpdateLockState ---
 
@@ -859,6 +859,8 @@ return LPH_JIT_MAX(function()
 		2026-12-07 - Keybind input no longer reads InputObject.Target.
 		2026-12-07 - Window footer: version pill, ping, live sync, hover tip, minimize key.
 		2026-12-07 - Toasts are compact cards: kind color bar, icon tile, title, one description line, close.
+		2026-12-09 - Toasts are compact cards in the menu colors, about 15% larger. A new toast slides in after the stack lifts, then the older ones move down. Five stay on screen. Errors stay red and saves stay green.
+		2026-12-09 - Settings has a notice corner. Notices stack out from the corner you pick.
 	]=]
 
 	local RunService = game:GetService("RunService")
@@ -918,6 +920,7 @@ return LPH_JIT_MAX(function()
 		AccentG = true,
 		AccentB = true,
 		AutoSave = true,
+		NoticeCorner = true,
 	}
 
 	local WriteSave = function()
@@ -2538,6 +2541,7 @@ return LPH_JIT_MAX(function()
 		Primary = "Slate",
 		Opacity = "Solid",
 		Scale = 1,
+		NoticeCorner = "TopRight",
 	}
 
 	local PaletteCache = nil
@@ -2549,6 +2553,29 @@ return LPH_JIT_MAX(function()
 	local ScaleTargets = {}
 	local ScaleListeners = {}
 	local PreviousAccent = Accents.Rose
+
+	Theme.NoticeCorners = {
+		TopLeft = {
+			Anchor = Vector2.new(0, 0),
+			Position = UDim2.new(0, 24, 0, 24),
+			Bottom = false,
+		},
+		TopRight = {
+			Anchor = Vector2.new(1, 0),
+			Position = UDim2.new(1, -24, 0, 24),
+			Bottom = false,
+		},
+		BottomLeft = {
+			Anchor = Vector2.new(0, 1),
+			Position = UDim2.new(0, 24, 1, -24),
+			Bottom = true,
+		},
+		BottomRight = {
+			Anchor = Vector2.new(1, 1),
+			Position = UDim2.new(1, -24, 1, -24),
+			Bottom = true,
+		},
+	}
 
 	local ColorsClose = function(a, b)
 		if typeof(a) ~= "Color3" or typeof(b) ~= "Color3" then
@@ -2595,6 +2622,12 @@ return LPH_JIT_MAX(function()
 			if Percent ~= ScalePercent then
 				Save:Set("Scale", Percent)
 			end
+		end
+
+		local NoticeName = Save:Get("NoticeCorner")
+
+		if type(NoticeName) == "string" and Theme.NoticeCorners[NoticeName] then
+			Current.NoticeCorner = NoticeName
 		end
 
 		if Current.Accent == "Custom" then
@@ -2882,6 +2915,42 @@ return LPH_JIT_MAX(function()
 		ScaleTargets[#ScaleTargets + 1] = Scale
 	end
 
+	Theme.GetNoticeCorner = function()
+		Load()
+
+		return Current.NoticeCorner or "TopRight"
+	end
+
+	Theme.PlaceNoticeHost = function(host)
+		local Spec = Theme.NoticeCorners[Current.NoticeCorner or "TopRight"] or Theme.NoticeCorners.TopRight
+
+		host.AnchorPoint = Spec.Anchor
+		host.Position = Spec.Position
+	end
+
+	Theme.SetNoticeCorner = function(name, root)
+		Load()
+
+		if not Theme.NoticeCorners[name] then
+			return
+		end
+
+		Current.NoticeCorner = name
+		Save:Set("NoticeCorner", name)
+
+		if root then
+			local Host = root:FindFirstChild("Notifications")
+
+			if Host then
+				Theme.PlaceNoticeHost(Host)
+			end
+		end
+
+		if Theme.ReflowNotices and Theme.NoticeWindow then
+			Theme.ReflowNotices(Theme.NoticeWindow)
+		end
+	end
+
 	Theme.SetOpacity = function(name, root)
 		Load()
 
@@ -2975,7 +3044,7 @@ return LPH_JIT_MAX(function()
 		local HeaderHint = Instance.new("TextLabel")
 		HeaderHint.BackgroundTransparency = 1
 		HeaderHint.FontFace = BodyFace
-		HeaderHint.Text = "Theme, accent, window, shortcuts, saving, and live sync."
+		HeaderHint.Text = "Theme, accent, window, notices, shortcuts, saving, and live sync."
 		HeaderHint.TextSize = 16
 		HeaderHint.TextXAlignment = Enum.TextXAlignment.Left
 		HeaderHint.Position = UDim2.fromOffset(0, 24)
@@ -3512,11 +3581,94 @@ return LPH_JIT_MAX(function()
 			MenuToggleRowLabel,
 		}
 
+		local NoticeCard = Card("Notices", "Where notices show up. They stack out from that corner.", 7)
+		local NoticeRow = Row(NoticeCard, 3, 68)
+		local NoticeButtons = {}
+
+		local NoticeLabel = Instance.new("TextLabel")
+		NoticeLabel.BackgroundTransparency = 1
+		NoticeLabel.FontFace = BodyFace
+		NoticeLabel.Text = "Corner"
+		NoticeLabel.TextSize = 16
+		NoticeLabel.TextXAlignment = Enum.TextXAlignment.Left
+		NoticeLabel.Size = UDim2.new(1, -72, 1, 0)
+		NoticeLabel.LayoutOrder = 1
+		NoticeLabel.ZIndex = 10
+		NoticeLabel.Parent = NoticeRow
+		FlexFill(NoticeLabel)
+
+		local NoticeGrid = Instance.new("Frame")
+		NoticeGrid.BackgroundTransparency = 1
+		NoticeGrid.BorderSizePixel = 0
+		NoticeGrid.Size = UDim2.fromOffset(62, 62)
+		NoticeGrid.LayoutOrder = 2
+		NoticeGrid.ZIndex = 10
+		NoticeGrid.Parent = NoticeRow
+
+		local NoticeGridLayout = Instance.new("UIGridLayout")
+		NoticeGridLayout.CellPadding = UDim2.fromOffset(6, 6)
+		NoticeGridLayout.CellSize = UDim2.fromOffset(28, 28)
+		NoticeGridLayout.FillDirectionMaxCells = 2
+		NoticeGridLayout.SortOrder = Enum.SortOrder.LayoutOrder
+		NoticeGridLayout.Parent = NoticeGrid
+
+		local NoticeOrder = {
+			{ Name = "TopLeft", Anchor = Vector2.new(0, 0), Position = UDim2.fromOffset(6, 6) },
+			{ Name = "TopRight", Anchor = Vector2.new(1, 0), Position = UDim2.new(1, -6, 0, 6) },
+			{ Name = "BottomLeft", Anchor = Vector2.new(0, 1), Position = UDim2.new(0, 6, 1, -6) },
+			{ Name = "BottomRight", Anchor = Vector2.new(1, 1), Position = UDim2.new(1, -6, 1, -6) },
+		}
+
+		for index = 1, #NoticeOrder do
+			local Entry = NoticeOrder[index]
+			local Button = Instance.new("TextButton")
+			Button.AutoButtonColor = false
+			Button.Text = ""
+			Button.Size = UDim2.fromOffset(28, 28)
+			Button.LayoutOrder = index
+			Button.ZIndex = 10
+			Button.Parent = NoticeGrid
+
+			local ButtonCorner = Instance.new("UICorner")
+			ButtonCorner.CornerRadius = UDim.new(0, 8)
+			ButtonCorner.Parent = Button
+
+			local Stroke = Instance.new("UIStroke")
+			Stroke.Thickness = 1
+			Stroke.Parent = Button
+
+			local Dot = Instance.new("Frame")
+			Dot.Active = false
+			Dot.BorderSizePixel = 0
+			Dot.AnchorPoint = Entry.Anchor
+			Dot.Position = Entry.Position
+			Dot.Size = UDim2.fromOffset(6, 6)
+			Dot.ZIndex = 11
+			Dot.Parent = Button
+
+			local DotCorner = Instance.new("UICorner")
+			DotCorner.CornerRadius = UDim.new(1, 0)
+			DotCorner.Parent = Dot
+
+			NoticeButtons[Entry.Name] = {
+				Button = Button,
+				Stroke = Stroke,
+				Dot = Dot,
+			}
+
+			RegisterHit(Button, "notice:" .. Entry.Name)
+
+			Button.MouseButton1Click:Connect(function()
+				Theme.SetNoticeCorner(Entry.Name, screenGui)
+				Refresh()
+			end)
+		end
+
 		LoadAutoSave()
 
 		local SaveNoted = false
 
-		local SaveCard = Card("Save", "Controls save as you change them. Menu colors always save.", 7)
+		local SaveCard = Card("Save", "Controls save as you change them. Menu colors always save.", 8)
 
 		local AutoRow = Row(SaveCard, 3, 40)
 
@@ -3629,7 +3781,7 @@ return LPH_JIT_MAX(function()
 		local LiveEnabledChanged = nil
 		local LiveUrlChanged = nil
 
-		local LiveCard = Card("Live", "Edit these settings from the panel while you are in game. The menu updates when the panel does.", 8)
+		local LiveCard = Card("Live", "Edit these settings from the panel while you are in game. The menu updates when the panel does.", 9)
 		local SyncRow = Row(LiveCard, 3, 40)
 
 		local SyncLabel = Instance.new("TextLabel")
@@ -3800,6 +3952,21 @@ return LPH_JIT_MAX(function()
 
 			for name, Entry in OpacityButtons do
 				PaintChoice(Entry.Button, Entry.Stroke, nil, name == Current.Opacity, HoverKey == "opacity:" .. name, Palette, Accent)
+			end
+
+			NoticeLabel.TextColor3 = Palette.Text
+
+			for name, Entry in NoticeButtons do
+				local Selected = name == Current.NoticeCorner
+
+				PaintChoice(Entry.Button, Entry.Stroke, nil, Selected, HoverKey == "notice:" .. name, Palette, Accent)
+				Entry.Dot.BackgroundColor3 = Selected and Accent or Palette.Muted
+				Entry.Dot.BackgroundTransparency = Selected and 0 or 0.45
+
+				if Selected then
+					local Well = Palette.Window:Lerp(Palette.Page, 0.42)
+					Entry.Button.BackgroundColor3 = Accent:Lerp(Well, 0.62)
+				end
 			end
 
 			local ScaleAlpha = (Current.Scale - ScaleMin) / (ScaleMax - ScaleMin)
@@ -4736,14 +4903,15 @@ return LPH_JIT_MAX(function()
 				References["Notifications"].BackgroundTransparency = 1
 				References["Notifications"].BorderColor3 = Color3.fromRGB(0, 0, 0)
 				References["Notifications"].BorderSizePixel = 0
-				References["Notifications"].Position = UDim2.new(1, -24, 0, 24)
-				References["Notifications"].Size = UDim2.new(0, 320, 1, -48)
+				References["Notifications"].Size = UDim2.new(0, 345, 1, -48)
 				References["Notifications"].Name = "Notifications" -- CanvasGroup
 				References["Notifications"].ZIndex = 2
 				References["Notifications"].Parent = References["ScreenGui"] -- StarterGui.ScreenGui.Notifications
+				Theme.GetNoticeCorner()
+				Theme.PlaceNoticeHost(References["Notifications"])
 				Theme.AttachScale(References["Notifications"])
 				do
-					References["UIListLayout_10"].Padding = UDim.new(0, 12)
+					References["UIListLayout_10"].Padding = UDim.new(0, 9)
 					References["UIListLayout_10"].HorizontalAlignment = Enum.HorizontalAlignment.Center
 					References["UIListLayout_10"].SortOrder = Enum.SortOrder.LayoutOrder
 					References["UIListLayout_10"].VerticalAlignment = Enum.VerticalAlignment.Top
@@ -7256,9 +7424,131 @@ return LPH_JIT_MAX(function()
 			Object.Signals[#Object.Signals + 1] = signal
 		end
 	
+		Theme.NoticeWindow = Object
+
 		return Object 
 	end
-	
+
+	do
+	local NoticeTweens = {}
+	local NoticeReflowToken = 0
+	local NoticeLimit = 5
+	local NoticeGap = 9
+	local NoticeAnticipate = TweenInfo.new(0.09, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+	local NoticePush = TweenInfo.new(0.28, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
+	local NoticeEnter = TweenInfo.new(0.32, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
+
+	local CancelNoticeMotion = function(frame)
+		local tween = NoticeTweens[frame]
+
+		if not tween then
+			return
+		end
+
+		tween:Cancel()
+		NoticeTweens[frame] = nil
+	end
+
+	local PlayNoticeMotion = function(frame, info, props)
+		CancelNoticeMotion(frame)
+
+		local tween = TweenService:Create(frame, info, props)
+		NoticeTweens[frame] = tween
+		tween.Completed:Connect(function()
+			if NoticeTweens[frame] == tween then
+				NoticeTweens[frame] = nil
+			end
+		end)
+		tween:Play()
+	end
+
+	local NoticePosition = function(distance, fromBottom)
+		if fromBottom then
+			return UDim2.new(0, 0, 1, -distance)
+		end
+
+		return UDim2.fromOffset(0, distance)
+	end
+
+	local NoticeDistance = function(frame, fromBottom)
+		if fromBottom then
+			return -frame.Position.Y.Offset
+		end
+
+		return frame.Position.Y.Offset
+	end
+
+	local ReflowNotices = function(window, arriving)
+		local layout = window.References and window.References["UIListLayout_10"]
+
+		if layout and layout.Parent then
+			layout.Parent = nil
+		end
+
+		NoticeReflowToken += 1
+		local token = NoticeReflowToken
+		local list = window.Notifications
+		local y = 0
+		local spec = Theme.NoticeCorners[Theme.GetNoticeCorner()]
+		local fromBottom = spec and spec.Bottom or false
+
+		for index = #list, 1, -1 do
+			local entry = list[index]
+			local frame = entry.References and entry.References["Notification"]
+
+			if frame and frame.Parent then
+				local height = frame.Size.Y.Offset
+				local targetY = y
+				y += height + NoticeGap
+				local anchored = (fromBottom and frame.AnchorPoint.Y == 1) or (not fromBottom and frame.AnchorPoint.Y == 0)
+
+				frame.AnchorPoint = fromBottom and Vector2.new(0, 1) or Vector2.new(0, 0)
+
+				if frame == arriving then
+					frame.Position = NoticePosition(targetY - height - 6, fromBottom)
+					task.delay(0.09, function()
+						if token ~= NoticeReflowToken or not frame.Parent then
+							return
+						end
+
+						PlayNoticeMotion(frame, NoticeEnter, {
+							Position = NoticePosition(targetY, fromBottom),
+						})
+					end)
+				elseif not anchored then
+					frame.Position = NoticePosition(targetY, fromBottom)
+				else
+					local currentY = NoticeDistance(frame, fromBottom)
+
+					if math.abs(targetY - currentY) < 1 then
+						frame.Position = NoticePosition(targetY, fromBottom)
+					else
+						local nudge = 8
+
+						if targetY < currentY then
+							nudge = -8
+						end
+
+						PlayNoticeMotion(frame, NoticeAnticipate, {
+							Position = NoticePosition(currentY - nudge, fromBottom),
+						})
+						task.delay(0.09, function()
+							if token ~= NoticeReflowToken or not frame.Parent then
+								return
+							end
+
+							PlayNoticeMotion(frame, NoticePush, {
+								Position = NoticePosition(targetY, fromBottom),
+							})
+						end)
+					end
+				end
+			end
+		end
+	end
+
+	Theme.ReflowNotices = ReflowNotices
+
 	Library.CreateNotification = function(self, config)
 		config = config or {}
 		local HasCallback = typeof(config.Callback) == "function"
@@ -7266,7 +7556,7 @@ return LPH_JIT_MAX(function()
 		local Object = setmetatable({config = config}, self)
 		Object.__index = Object
 
-		while #self.Notifications >= 3 do
+		while #self.Notifications >= NoticeLimit do
 			local Oldest = self.Notifications[1]
 
 			if not Oldest then
@@ -7274,7 +7564,11 @@ return LPH_JIT_MAX(function()
 				break
 			end
 
-			Oldest:Destroy()
+			if Oldest.Dismiss then
+				Oldest:Dismiss()
+			else
+				Oldest:Destroy()
+			end
 
 			if self.Notifications[1] == Oldest then
 				table.remove(self.Notifications, 1)
@@ -7286,6 +7580,7 @@ return LPH_JIT_MAX(function()
 		local Parent = self.References["Notifications"]
 		local References = GetReferenceFactory(self.References)
 		local IconTile
+		local Divider
 		local Close
 	
 		Object.ParentObject = self
@@ -7299,8 +7594,16 @@ return LPH_JIT_MAX(function()
 			References["Notification"].BackgroundTransparency = 0.05
 			References["Notification"].BorderColor3 = Color3.fromRGB(0, 0, 0)
 			References["Notification"].BorderSizePixel = 0
+			References["Notification"].ClipsDescendants = false
 			References["Notification"].LayoutOrder = Object.ParentObject.NotificationsId
-			References["Notification"].Size = UDim2.new(1, 0, 0, HasCallback and 104 or 70)
+			if Theme.NoticeCorners[Theme.GetNoticeCorner()].Bottom then
+				References["Notification"].AnchorPoint = Vector2.new(0, 1)
+				References["Notification"].Position = UDim2.new(0, 0, 1, 80)
+			else
+				References["Notification"].AnchorPoint = Vector2.new(0, 0)
+				References["Notification"].Position = UDim2.fromOffset(0, -80)
+			end
+			References["Notification"].Size = UDim2.new(1, 0, 0, HasCallback and 94 or 64)
 			References["Notification"].Name = "Notification" -- Frame
 			References["Notification"].Parent = Parent -- StarterGui.ScreenGui.Notifications.Notification
 			do
@@ -7316,8 +7619,8 @@ return LPH_JIT_MAX(function()
 				References["Button"].BackgroundColor3 = Color3.fromRGB(53.000004440546036, 63.00000384449959, 80.00000283122063)
 				References["Button"].BorderColor3 = Color3.fromRGB(0, 0, 0)
 				References["Button"].BorderSizePixel = 0
-				References["Button"].Position = UDim2.new(0, 58, 0, 60)
-				References["Button"].Size = UDim2.new(1, -74, 0, 26)
+				References["Button"].Position = UDim2.new(0, 62, 0, 46)
+				References["Button"].Size = UDim2.new(1, -74, 0, 23)
 				References["Button"].Visible = HasCallback
 				References["Button"].Name = "Button" -- Frame
 				References["Button"].Parent = References["Notification"] -- StarterGui.ScreenGui.Notifications.Notification.Button
@@ -7367,6 +7670,7 @@ return LPH_JIT_MAX(function()
 				References["AccentStrip"].BorderSizePixel = 0
 				References["AccentStrip"].Position = UDim2.new(0, 0, 0, 32)
 				References["AccentStrip"].Size = UDim2.fromOffset(3, 28)
+				References["AccentStrip"].Visible = false
 				References["AccentStrip"].Name = "AccentStrip" -- Frame
 				References["AccentStrip"].Parent = References["Notification"] -- StarterGui.ScreenGui.Notifications.Notification.AccentStrip
 				do
@@ -7398,16 +7702,16 @@ return LPH_JIT_MAX(function()
 
 			IconTile = Instance.new("Frame")
 			IconTile.Name = "IconTile"
-			IconTile.AnchorPoint = Vector2.new(0, 0.5)
-			IconTile.BackgroundColor3 = Color3.fromRGB(96, 140, 255)
-			IconTile.BackgroundTransparency = 0.82
+			IconTile.BackgroundColor3 = Color3.fromRGB(88, 148, 255)
+			IconTile.BackgroundTransparency = 0.88
 			IconTile.BorderSizePixel = 0
-			IconTile.Position = UDim2.new(0, 14, 0, 32)
+			IconTile.Position = UDim2.fromOffset(12, 9)
 			IconTile.Size = UDim2.fromOffset(32, 32)
+			IconTile.ZIndex = 2
 			IconTile.Parent = References["Notification"]
 
 			local IconCorner = Instance.new("UICorner")
-			IconCorner.CornerRadius = UDim.new(0, 8)
+			IconCorner.CornerRadius = UDim.new(0, 9)
 			IconCorner.Parent = IconTile
 
 			References["ImageLabel_16"].ImageContent = Content.fromUri(MenuIcons.Notification)
@@ -7415,8 +7719,20 @@ return LPH_JIT_MAX(function()
 			References["ImageLabel_16"].BorderSizePixel = 0
 			References["ImageLabel_16"].AnchorPoint = Vector2.new(0.5, 0.5)
 			References["ImageLabel_16"].Position = UDim2.fromScale(0.5, 0.5)
-			References["ImageLabel_16"].Size = UDim2.fromOffset(16, 16)
+			References["ImageLabel_16"].Size = UDim2.fromOffset(18, 18)
+			References["ImageLabel_16"].ZIndex = 3
 			References["ImageLabel_16"].Parent = IconTile
+
+			Divider = Instance.new("Frame")
+			Divider.Name = "Divider"
+			Divider.AnchorPoint = Vector2.new(0, 0.5)
+			Divider.BackgroundColor3 = Color3.fromRGB(154, 164, 178)
+			Divider.BackgroundTransparency = 0.45
+			Divider.BorderSizePixel = 0
+			Divider.Position = UDim2.fromOffset(53, 25)
+			Divider.Size = UDim2.fromOffset(1, 18)
+			Divider.ZIndex = 2
+			Divider.Parent = References["Notification"]
 
 			Close = Instance.new("TextButton")
 			Close.Name = "Close"
@@ -7425,11 +7741,12 @@ return LPH_JIT_MAX(function()
 			Close.BackgroundTransparency = 1
 			Close.BorderSizePixel = 0
 			Close.FontFace = Font.new("rbxasset://fonts/families/SourceSansPro.json", Enum.FontWeight.Regular, Enum.FontStyle.Normal)
-			Close.Position = UDim2.new(1, -8, 0, 32)
-			Close.Size = UDim2.fromOffset(22, 22)
-			Close.Text = "x"
+			Close.Position = UDim2.new(1, -9, 0, 25)
+			Close.Size = UDim2.fromOffset(18, 18)
+			Close.Text = "×"
 			Close.TextColor3 = Color3.fromRGB(154, 164, 178)
 			Close.TextSize = 16
+			Close.ZIndex = 3
 			Close.Parent = References["Notification"]
 
 			IconTile.Destroying:Connect(function()
@@ -7439,6 +7756,10 @@ return LPH_JIT_MAX(function()
 			Close.Destroying:Connect(function()
 				Close = nil
 			end)
+
+			Divider.Destroying:Connect(function()
+				Divider = nil
+			end)
 			do
 				References["Title"].FontFace = Font.new("rbxasset://fonts/families/SourceSansPro.json", Enum.FontWeight.SemiBold, Enum.FontStyle.Normal)
 				References["Title"].FontSize = Enum.FontSize.Size14
@@ -7446,9 +7767,9 @@ return LPH_JIT_MAX(function()
 				References["Title"].Text = config.Title or "Pet not found"
 				References["Title"].TextColor3 = Color3.fromRGB(255, 255, 255)
 				References["Title"].TextScaled = false
-				References["Title"].TextSize = 15
-				References["Title"].TextWrap = true
-				References["Title"].TextWrapped = true
+				References["Title"].TextSize = 16
+				References["Title"].TextWrap = false
+				References["Title"].TextWrapped = false
 				References["Title"].TextXAlignment = Enum.TextXAlignment.Left
 				References["Title"].TextYAlignment = Enum.TextYAlignment.Center
 				References["Title"].AnchorPoint = Vector2.new(0, 0)
@@ -7457,35 +7778,37 @@ return LPH_JIT_MAX(function()
 				References["Title"].BorderColor3 = Color3.fromRGB(0, 0, 0)
 				References["Title"].BorderSizePixel = 0
 				References["Title"].TextTruncate = Enum.TextTruncate.AtEnd
-				References["Title"].Position = UDim2.new(0, 56, 0, 12)
-				References["Title"].Size = UDim2.new(1, -88, 0, 18)
+				References["Title"].Position = UDim2.fromOffset(62, 8)
+				References["Title"].Size = UDim2.new(1, -94, 0, 18)
+				References["Title"].ZIndex = 3
 				References["Title"].Name = "Title" -- TextLabel
 				References["Title"].Parent = References["Notification"] -- StarterGui.ScreenGui.Notifications.Notification.Title
 			end
 			do
-				References["Description"].FontFace = Font.new("rbxasset://fonts/families/SourceSansPro.json", Enum.FontWeight.Regular, Enum.FontStyle.Normal)
-				References["Description"].FontSize = Enum.FontSize.Size18
+				References["Description"].FontFace = BodyFace
+				References["Description"].FontSize = Enum.FontSize.Size14
 				References["Description"].RichText = true
 				References["Description"].Text = config.Description or "WE couldn't find that pet. Try checking another AREA!"
-				References["Description"].TextColor3 = Color3.fromRGB(173.00000488758087, 179.000004529953, 188.0000039935112)
+				References["Description"].TextColor3 = Color3.fromRGB(154, 164, 178)
 				References["Description"].TextScaled = false
-				References["Description"].TextSize = 13
+				References["Description"].TextSize = 14
 				References["Description"].TextTruncate = Enum.TextTruncate.AtEnd
 				References["Description"].TextWrap = false
 				References["Description"].TextWrapped = false
 				References["Description"].TextXAlignment = Enum.TextXAlignment.Left
-				References["Description"].TextYAlignment = Enum.TextYAlignment.Top
+				References["Description"].TextYAlignment = Enum.TextYAlignment.Center
 				References["Description"].AnchorPoint = Vector2.new(0, 0)
 				References["Description"].BackgroundColor3 = Color3.fromRGB(255, 255, 255)
 				References["Description"].BackgroundTransparency = 1
 				References["Description"].BorderColor3 = Color3.fromRGB(0, 0, 0)
 				References["Description"].BorderSizePixel = 0
-				References["Description"].Position = UDim2.new(0, 56, 0, 32)
-				References["Description"].Size = UDim2.new(1, -88, 0, 16)
+				References["Description"].Position = UDim2.fromOffset(62, 26)
+				References["Description"].Size = UDim2.new(1, -94, 0, 16)
+				References["Description"].ZIndex = 3
 				References["Description"].Name = "Description" -- TextLabel
 				References["Description"].Parent = References["Notification"] -- StarterGui.ScreenGui.Notifications.Notification.Description
 				do
-					References["UITextSizeConstraint"].MaxTextSize = 13
+					References["UITextSizeConstraint"].MaxTextSize = 14
 					References["UITextSizeConstraint"].Parent = References["Description"] -- StarterGui.ScreenGui.Notifications.Notification.Description.UITextSizeConstraint
 				end
 			end
@@ -7594,17 +7917,23 @@ return LPH_JIT_MAX(function()
 			References["UIStroke_18"].Enabled = true
 			References["UIStroke_18"].Color = Palette.SectionStroke
 			References["UIStroke_18"].Thickness = 1
-			References["UIStroke_18"].Transparency = 0.72
+			References["UIStroke_18"].Transparency = 0.45
 			References["UIGradient_5"].Enabled = false
 			References["UIGradient_6"].Enabled = false
 			References["UIGradient_7"].Enabled = false
 			References["UIStroke_19"].Enabled = false
+			References["AccentStrip"].Visible = false
 			References["AccentStrip"].BackgroundColor3 = Strip
 			References["ImageLabel_16"].ImageColor3 = Strip
 
 			if IconTile then
 				IconTile.BackgroundColor3 = Strip
-				IconTile.BackgroundTransparency = 0.82
+				IconTile.BackgroundTransparency = 0.88
+			end
+
+			if Divider then
+				Divider.BackgroundColor3 = Palette.Muted
+				Divider.BackgroundTransparency = 0.45
 			end
 
 			if Close then
@@ -7659,24 +7988,80 @@ return LPH_JIT_MAX(function()
 
 				task.spawn(config.Callback)
 
-				Object:Destroy()
+				Object:Dismiss()
 			end)} do
 				Object.Signals[#Object.Signals + 1] = signal
 			end
 		end
 
+		Object.Dismiss = function(self)
+			if self.Dismissed then
+				return
+			end
+
+			self.Dismissed = true
+
+			local WindowObject = self.ParentObject
+			local List = WindowObject and WindowObject.Notifications
+
+			if List then
+				for index = 1, #List do
+					if List[index] == self then
+						table.remove(List, index)
+						break
+					end
+				end
+			end
+
+			local Frame = self.References and self.References["Notification"]
+
+			if Frame and Frame.Parent then
+				local FromBottom = Frame.AnchorPoint.Y == 1
+				local Distance = FromBottom and -Frame.Position.Y.Offset or Frame.Position.Y.Offset
+
+				PlayNoticeMotion(Frame, TweenInfo.new(0.16, Enum.EasingStyle.Quad, Enum.EasingDirection.In), {
+					Position = NoticePosition(Distance - 14, FromBottom),
+					BackgroundTransparency = 1,
+				})
+			end
+
+			if WindowObject then
+				ReflowNotices(WindowObject)
+			end
+
+			task.delay(0.18, function()
+				if self.Destroyed then
+					return
+				end
+
+				self:Destroy()
+			end)
+		end
+
 		Object.Signals[#Object.Signals + 1] = Close.MouseButton1Click:Connect(function()
-			Object:Destroy()
+			Object:Dismiss()
 		end)
 	
 		Object.Threads[#Object.Threads + 1] = task.delay(NoticeDuration, function()
-			Object:Destroy()
+			Object:Dismiss()
 		end)
 
 		Object.CleanUp = function(self)
+			if self.Destroyed then
+				return
+			end
+
+			self.Destroyed = true
+
 			if DurationTween then
 				DurationTween:Cancel()
 				DurationTween = nil
+			end
+
+			local Frame = self.References and self.References["Notification"]
+
+			if Frame then
+				CancelNoticeMotion(Frame)
 			end
 
 			if DisconnectNotificationTheme then
@@ -7698,10 +8083,13 @@ return LPH_JIT_MAX(function()
 				end
 			end
 		end
+
+		ReflowNotices(self, References["Notification"])
 	
 		return Object
 	end
-	
+	end
+
 	Library.CreateTab = function(self, config)
 		config = config or {}
 	
