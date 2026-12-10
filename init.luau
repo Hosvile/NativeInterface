@@ -861,6 +861,8 @@ return LPH_JIT_MAX(function()
 		2026-12-07 - Toasts are compact cards: kind color bar, icon tile, title, one description line, close.
 		2026-12-09 - Toasts are compact cards in the menu colors, about 15% larger. A new toast slides in after the stack lifts, then the older ones move down. Five stay on screen. Errors stay red and saves stay green.
 		2026-12-09 - Settings has a notice corner. Notices stack out from the corner you pick.
+		2026-12-10 - Settings cards sit in two columns and use the same section color and outline as the menu.
+		2026-12-11 - The menu stays at its design size and scales down when the screen is too small, including landscape phones.
 	]=]
 
 	local RunService = game:GetService("RunService")
@@ -2533,6 +2535,9 @@ return LPH_JIT_MAX(function()
 
 	local ScaleMin = 0.25
 	local ScaleMax = 1.5
+	local DesignWidth = 968
+	local DesignHeight = 568
+	local FitMargin = 0.9
 
 	local Current = {
 		Theme = "Dark",
@@ -2862,14 +2867,96 @@ return LPH_JIT_MAX(function()
 		Theme.Apply(root)
 	end
 
-	local ApplyScale = function()
-		for index = 1, #ScaleTargets do
-			local Scale = ScaleTargets[index]
+	local FitRoot = nil
+	local ViewportHooked = false
+	local CameraScaleConn = nil
 
-			if Scale.Parent then
-				Scale.Scale = Current.Scale
+	local AvailableSize = function()
+		if FitRoot and FitRoot.Parent then
+			local Size = FitRoot.AbsoluteSize
+
+			if Size.X >= 50 and Size.Y >= 50 then
+				return Size
 			end
 		end
+
+		local Camera = workspace.CurrentCamera
+
+		if Camera then
+			local Size = Camera.ViewportSize
+
+			if Size.X >= 50 and Size.Y >= 50 then
+				return Size
+			end
+		end
+
+		return nil
+	end
+
+	local AppliedScale = function()
+		local Viewport = AvailableSize()
+
+		if not Viewport then
+			return Current.Scale
+		end
+
+		local Fit = math.min(Viewport.X * FitMargin / DesignWidth, Viewport.Y * FitMargin / DesignHeight)
+
+		return math.min(Current.Scale, Fit)
+	end
+
+	local ApplyScale
+
+	local HookCamera = function(camera)
+		if CameraScaleConn then
+			CameraScaleConn:Disconnect()
+			CameraScaleConn = nil
+		end
+
+		if not camera then
+			return
+		end
+
+		CameraScaleConn = TrackInterfaceConnection(camera:GetPropertyChangedSignal("ViewportSize"):Connect(function()
+			ApplyScale()
+		end))
+	end
+
+	local HookViewport = function()
+		if ViewportHooked then
+			return
+		end
+
+		ViewportHooked = true
+		HookCamera(workspace.CurrentCamera)
+		TrackInterfaceConnection(workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(function()
+			HookCamera(workspace.CurrentCamera)
+			ApplyScale()
+		end))
+	end
+
+	ApplyScale = function()
+		local Scale = AppliedScale()
+
+		for index = 1, #ScaleTargets do
+			local Target = ScaleTargets[index]
+
+			if Target.Parent then
+				Target.Scale = Scale
+			end
+		end
+	end
+
+	Theme.UseFitRoot = function(screenGui)
+		FitRoot = screenGui
+		HookViewport()
+
+		if screenGui then
+			TrackInterfaceConnection(screenGui:GetPropertyChangedSignal("AbsoluteSize"):Connect(ApplyScale))
+		end
+
+		ApplyScale()
+		task.defer(ApplyScale)
 	end
 
 	Theme.GetScale = function()
@@ -2910,9 +2997,10 @@ return LPH_JIT_MAX(function()
 
 		local Scale = Instance.new("UIScale")
 		Scale.Name = "InterfaceScale"
-		Scale.Scale = Current.Scale
+		Scale.Scale = AppliedScale()
 		Scale.Parent = gui
 		ScaleTargets[#ScaleTargets + 1] = Scale
+		HookViewport()
 	end
 
 	Theme.GetNoticeCorner = function()
@@ -3096,14 +3184,53 @@ return LPH_JIT_MAX(function()
 		ScrollPad.PaddingRight = UDim.new(0, 4)
 		ScrollPad.Parent = Scroll
 
+		local Columns = Instance.new("Frame")
+		Columns.Name = "Columns"
+		Columns.BackgroundTransparency = 1
+		Columns.BorderSizePixel = 0
+		Columns.Size = UDim2.new(1, 0, 0, 0)
+		Columns.AutomaticSize = Enum.AutomaticSize.Y
+		Columns.ZIndex = 9
+		Columns.Parent = Scroll
+
+		local ColumnsLayout = Instance.new("UIListLayout")
+		ColumnsLayout.FillDirection = Enum.FillDirection.Horizontal
+		ColumnsLayout.HorizontalAlignment = Enum.HorizontalAlignment.Left
+		ColumnsLayout.VerticalAlignment = Enum.VerticalAlignment.Top
+		ColumnsLayout.SortOrder = Enum.SortOrder.LayoutOrder
+		ColumnsLayout.Padding = UDim.new(0, 12)
+		ColumnsLayout.Parent = Columns
+
+		local MakeColumn = function(order)
+			local Column = Instance.new("Frame")
+			Column.BackgroundTransparency = 1
+			Column.BorderSizePixel = 0
+			Column.Size = UDim2.new(0.5, -6, 0, 0)
+			Column.AutomaticSize = Enum.AutomaticSize.Y
+			Column.LayoutOrder = order
+			Column.ZIndex = 9
+			Column.Parent = Columns
+
+			local Layout = Instance.new("UIListLayout")
+			Layout.FillDirection = Enum.FillDirection.Vertical
+			Layout.SortOrder = Enum.SortOrder.LayoutOrder
+			Layout.Padding = UDim.new(0, 12)
+			Layout.Parent = Column
+
+			return Column
+		end
+
+		local LeftColumn = MakeColumn(1)
+		local RightColumn = MakeColumn(2)
+
 		local Card = function(title, body, order)
 			local Frame = Instance.new("Frame")
 			Frame.BorderSizePixel = 0
 			Frame.Size = UDim2.new(1, 0, 0, 0)
 			Frame.AutomaticSize = Enum.AutomaticSize.Y
-			Frame.LayoutOrder = order
+			Frame.LayoutOrder = math.ceil(order / 2)
 			Frame.ZIndex = 9
-			Frame.Parent = Scroll
+			Frame.Parent = order % 2 == 1 and LeftColumn or RightColumn
 
 			local FrameCorner = Instance.new("UICorner")
 			FrameCorner.CornerRadius = UDim.new(0, 12)
@@ -3145,7 +3272,8 @@ return LPH_JIT_MAX(function()
 			Body.TextWrapped = true
 			Body.TextXAlignment = Enum.TextXAlignment.Left
 			Body.TextYAlignment = Enum.TextYAlignment.Top
-			Body.Size = UDim2.new(1, 0, 0, 16)
+			Body.Size = UDim2.new(1, 0, 0, 0)
+			Body.AutomaticSize = Enum.AutomaticSize.Y
 			Body.LayoutOrder = 2
 			Body.ZIndex = 10
 			Body.Parent = Frame
@@ -3160,11 +3288,10 @@ return LPH_JIT_MAX(function()
 			return Frame
 		end
 
-		local Row = function(parent, order, height)
+		local Row = function(parent, order, height, wrap)
 			local Holder = Instance.new("Frame")
 			Holder.BackgroundTransparency = 1
 			Holder.BorderSizePixel = 0
-			Holder.Size = UDim2.new(1, 0, 0, height)
 			Holder.LayoutOrder = order
 			Holder.ZIndex = 10
 			Holder.Parent = parent
@@ -3176,6 +3303,14 @@ return LPH_JIT_MAX(function()
 			Layout.Padding = UDim.new(0, 8)
 			Layout.VerticalAlignment = Enum.VerticalAlignment.Center
 			Layout.Parent = Holder
+
+			if wrap then
+				Holder.AutomaticSize = Enum.AutomaticSize.Y
+				Holder.Size = UDim2.new(1, 0, 0, 0)
+				Layout.Wraps = true
+			else
+				Holder.Size = UDim2.new(1, 0, 0, height)
+			end
 
 			return Holder
 		end
@@ -3200,11 +3335,11 @@ return LPH_JIT_MAX(function()
 		local AccentCard = Card("Accent", "Used by toggles, sliders, tabs, and buttons.", 3)
 		local OpacityCard = Card("Window", "How much of the game shows through the menu.", 4)
 
-		local ThemeRow = Row(ThemeCard, 3, 40)
-		local PrimaryRow = Row(PrimaryCard, 3, 40)
-		local AccentRow = Row(AccentCard, 3, 40)
+		local ThemeRow = Row(ThemeCard, 3, 40, true)
+		local PrimaryRow = Row(PrimaryCard, 3, 40, true)
+		local AccentRow = Row(AccentCard, 3, 40, true)
 		local HexRow = Row(AccentCard, 4, 40)
-		local OpacityRow = Row(OpacityCard, 3, 40)
+		local OpacityRow = Row(OpacityCard, 3, 40, true)
 
 		local ThemeButtons = {}
 		local PrimaryButtons = {}
@@ -3218,7 +3353,7 @@ return LPH_JIT_MAX(function()
 			Button.FontFace = BodyFace
 			Button.Text = text
 			Button.TextSize = 16
-			Button.Size = UDim2.new(0, 88, 1, 0)
+			Button.Size = UDim2.fromOffset(88, 40)
 			Button.LayoutOrder = order
 			Button.ZIndex = 10
 			Button.Parent = parent
@@ -3276,6 +3411,7 @@ return LPH_JIT_MAX(function()
 			NameLabel.FontFace = BodyFace
 			NameLabel.Text = Name
 			NameLabel.TextSize = 16
+			NameLabel.TextTruncate = Enum.TextTruncate.AtEnd
 			NameLabel.TextXAlignment = Enum.TextXAlignment.Left
 			NameLabel.AnchorPoint = Vector2.new(0, 0.5)
 			NameLabel.Position = UDim2.new(0, 36, 0.5, 0)
@@ -3319,6 +3455,7 @@ return LPH_JIT_MAX(function()
 			NameLabel.FontFace = BodyFace
 			NameLabel.Text = Name
 			NameLabel.TextSize = 16
+			NameLabel.TextTruncate = Enum.TextTruncate.AtEnd
 			NameLabel.TextXAlignment = Enum.TextXAlignment.Left
 			NameLabel.AnchorPoint = Vector2.new(0, 0.5)
 			NameLabel.Position = UDim2.new(0, 36, 0.5, 0)
@@ -3415,7 +3552,7 @@ return LPH_JIT_MAX(function()
 		MenuToggleRowLabel.Parent = MenuToggleRow
 		FlexFill(MenuToggleRowLabel)
 
-		local ScaleCard = Card("Size", "Scales the menu from 25% to 150%. 100% is the normal size.", 6)
+		local ScaleCard = Card("Size", "Scales the menu from 25% to 150%. 100% is the normal size. A small screen shrinks it further so the menu still fits.", 6)
 		local ScaleRow = Row(ScaleCard, 3, 40)
 		local ScaleEditing = false
 		local ScaleDragging = false
@@ -3931,7 +4068,8 @@ return LPH_JIT_MAX(function()
 				Entry.Frame.BackgroundTransparency = Theme.Transparency(Palette.SectionTransparency)
 				Entry.Title.TextColor3 = Palette.Text
 				Entry.Body.TextColor3 = Palette.Text:Lerp(Palette.Muted, 0.45)
-				Entry.Stroke.Transparency = 1
+				Entry.Stroke.Color = Palette.SectionStroke
+				Entry.Stroke.Transparency = 0
 			end
 
 			for index = 1, #ShortcutsLabels do
@@ -4896,6 +5034,7 @@ return LPH_JIT_MAX(function()
 			References["ScreenGui"].Enabled = true
 			References["ScreenGui"].ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 			References["ScreenGui"].Parent = Parent -- StarterGui.ScreenGui
+			Theme.UseFitRoot(References["ScreenGui"])
 			do
 				References["Notifications"].Active = false
 				References["Notifications"].AnchorPoint = Vector2.new(1, 0)
@@ -4993,14 +5132,14 @@ return LPH_JIT_MAX(function()
 				References["CanvasGroup"].BorderColor3 = Color3.fromRGB(0, 0, 0)
 				References["CanvasGroup"].BorderSizePixel = 0
 				References["CanvasGroup"].Position = UDim2.new(0.5, 0, 0.5, 0)
-				References["CanvasGroup"].Size = UDim2.new(0.9, 0, 0.9, 0)
+				References["CanvasGroup"].Size = UDim2.fromOffset(DesignWidth, DesignHeight)
 				References["CanvasGroup"].Parent = References["ScreenGui"] -- StarterGui.ScreenGui.CanvasGroup
 				Theme.AttachScale(References["CanvasGroup"])
 				do
 					References["UICorner"].Parent = References["CanvasGroup"] -- StarterGui.ScreenGui.CanvasGroup.UICorner
 				end
 				do
-					References["UISizeConstraint"].MaxSize = Vector2.new(968, 568)
+					References["UISizeConstraint"].MaxSize = Vector2.new(DesignWidth, DesignHeight)
 					References["UISizeConstraint"].Parent = References["CanvasGroup"] -- StarterGui.ScreenGui.CanvasGroup.UISizeConstraint
 				end
 				do
