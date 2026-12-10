@@ -2535,9 +2535,6 @@ return LPH_JIT_MAX(function()
 
 	local ScaleMin = 0.25
 	local ScaleMax = 1.5
-	local DesignWidth = 968
-	local DesignHeight = 568
-	local FitMargin = 0.9
 
 	local Current = {
 		Theme = "Dark",
@@ -2867,96 +2864,109 @@ return LPH_JIT_MAX(function()
 		Theme.Apply(root)
 	end
 
-	local FitRoot = nil
-	local ViewportHooked = false
-	local CameraScaleConn = nil
+	do
+		local Width = 968
+		local Height = 568
+		local Margin = 0.9
+		local Root = nil
+		local Hooked = false
+		local CameraConn = nil
 
-	local AvailableSize = function()
-		if FitRoot and FitRoot.Parent then
-			local Size = FitRoot.AbsoluteSize
+		Theme.DesignWidth = Width
+		Theme.DesignHeight = Height
 
-			if Size.X >= 50 and Size.Y >= 50 then
-				return Size
+		local AvailableSize = function()
+			if Root and Root.Parent then
+				local Size = Root.AbsoluteSize
+
+				if Size.X >= 50 and Size.Y >= 50 then
+					return Size
+				end
 			end
-		end
 
-		local Camera = workspace.CurrentCamera
+			local Camera = workspace.CurrentCamera
 
-		if Camera then
-			local Size = Camera.ViewportSize
+			if Camera then
+				local Size = Camera.ViewportSize
 
-			if Size.X >= 50 and Size.Y >= 50 then
-				return Size
+				if Size.X >= 50 and Size.Y >= 50 then
+					return Size
+				end
 			end
+
+			return nil
 		end
 
-		return nil
-	end
+		local Applied = function()
+			local Viewport = AvailableSize()
 
-	local AppliedScale = function()
-		local Viewport = AvailableSize()
+			if not Viewport then
+				return Current.Scale
+			end
 
-		if not Viewport then
-			return Current.Scale
+			local Fit = math.min(Viewport.X * Margin / Width, Viewport.Y * Margin / Height)
+
+			return math.min(Current.Scale, Fit)
 		end
 
-		local Fit = math.min(Viewport.X * FitMargin / DesignWidth, Viewport.Y * FitMargin / DesignHeight)
+		local Apply
+		local HookCamera
 
-		return math.min(Current.Scale, Fit)
-	end
+		HookCamera = function(camera)
+			if CameraConn then
+				CameraConn:Disconnect()
+				CameraConn = nil
+			end
 
-	local ApplyScale
+			if not camera then
+				return
+			end
 
-	local HookCamera = function(camera)
-		if CameraScaleConn then
-			CameraScaleConn:Disconnect()
-			CameraScaleConn = nil
+			CameraConn = TrackInterfaceConnection(camera:GetPropertyChangedSignal("ViewportSize"):Connect(function()
+				Apply()
+			end))
 		end
 
-		if not camera then
-			return
-		end
+		local HookViewport = function()
+			if Hooked then
+				return
+			end
 
-		CameraScaleConn = TrackInterfaceConnection(camera:GetPropertyChangedSignal("ViewportSize"):Connect(function()
-			ApplyScale()
-		end))
-	end
-
-	local HookViewport = function()
-		if ViewportHooked then
-			return
-		end
-
-		ViewportHooked = true
-		HookCamera(workspace.CurrentCamera)
-		TrackInterfaceConnection(workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(function()
+			Hooked = true
 			HookCamera(workspace.CurrentCamera)
-			ApplyScale()
-		end))
-	end
+			TrackInterfaceConnection(workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(function()
+				HookCamera(workspace.CurrentCamera)
+				Apply()
+			end))
+		end
 
-	ApplyScale = function()
-		local Scale = AppliedScale()
+		Apply = function()
+			local Scale = Applied()
 
-		for index = 1, #ScaleTargets do
-			local Target = ScaleTargets[index]
+			for index = 1, #ScaleTargets do
+				local Target = ScaleTargets[index]
 
-			if Target.Parent then
-				Target.Scale = Scale
+				if Target.Parent then
+					Target.Scale = Scale
+				end
 			end
 		end
-	end
 
-	Theme.UseFitRoot = function(screenGui)
-		FitRoot = screenGui
-		HookViewport()
+		Theme.ApplyScale = Apply
+		Theme.AppliedScale = Applied
+		Theme.HookViewport = HookViewport
 
-		if screenGui then
-			TrackInterfaceConnection(screenGui:GetPropertyChangedSignal("AbsoluteSize"):Connect(ApplyScale))
+		Theme.UseFitRoot = function(screenGui)
+			Root = screenGui
+			HookViewport()
+
+			if screenGui then
+				TrackInterfaceConnection(screenGui:GetPropertyChangedSignal("AbsoluteSize"):Connect(Apply))
+			end
+
+			Apply()
+			task.defer(Apply)
 		end
-
-		ApplyScale()
-		task.defer(ApplyScale)
 	end
 
 	Theme.GetScale = function()
@@ -2972,7 +2982,7 @@ return LPH_JIT_MAX(function()
 
 		Current.Scale = Percent / 100
 		Save:Set("Scale", Percent)
-		ApplyScale()
+		Theme.ApplyScale()
 
 		for index = 1, #ScaleListeners do
 			ScaleListeners[index]()
@@ -2997,10 +3007,10 @@ return LPH_JIT_MAX(function()
 
 		local Scale = Instance.new("UIScale")
 		Scale.Name = "InterfaceScale"
-		Scale.Scale = AppliedScale()
+		Scale.Scale = Theme.AppliedScale()
 		Scale.Parent = gui
 		ScaleTargets[#ScaleTargets + 1] = Scale
-		HookViewport()
+		Theme.HookViewport()
 	end
 
 	Theme.GetNoticeCorner = function()
@@ -5132,14 +5142,14 @@ return LPH_JIT_MAX(function()
 				References["CanvasGroup"].BorderColor3 = Color3.fromRGB(0, 0, 0)
 				References["CanvasGroup"].BorderSizePixel = 0
 				References["CanvasGroup"].Position = UDim2.new(0.5, 0, 0.5, 0)
-				References["CanvasGroup"].Size = UDim2.fromOffset(DesignWidth, DesignHeight)
+				References["CanvasGroup"].Size = UDim2.fromOffset(Theme.DesignWidth, Theme.DesignHeight)
 				References["CanvasGroup"].Parent = References["ScreenGui"] -- StarterGui.ScreenGui.CanvasGroup
 				Theme.AttachScale(References["CanvasGroup"])
 				do
 					References["UICorner"].Parent = References["CanvasGroup"] -- StarterGui.ScreenGui.CanvasGroup.UICorner
 				end
 				do
-					References["UISizeConstraint"].MaxSize = Vector2.new(DesignWidth, DesignHeight)
+					References["UISizeConstraint"].MaxSize = Vector2.new(Theme.DesignWidth, Theme.DesignHeight)
 					References["UISizeConstraint"].Parent = References["CanvasGroup"] -- StarterGui.ScreenGui.CanvasGroup.UISizeConstraint
 				end
 				do
