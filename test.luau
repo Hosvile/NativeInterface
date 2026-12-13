@@ -6,6 +6,8 @@
 -- Mini      CreateMiniDropdown. Name on the left, choice on the chip. Order, Suffixes, StateKey.
 -- Gates     lock on every row, keybind chips
 -- Layout    two sections, header and description, paragraph
+-- Readout   CreateReadout is a status line. UpdateInput replaces it. It is not a text box.
+-- Rich      titles, descriptions, option names, suffixes, mode names, and status lines accept rich text.
 -- Window    hide, theme, save, reset, toasts, search, destroy
 --
 -- Console lines are prefixed with [interface-test].
@@ -127,8 +129,8 @@ local Rows = ControlsSection:CreateSectionOption({
 })
 
 local Group = Rows:CreateLabel({
-	Header = "Controls",
-	Description = "Search: InterfaceTestToggle. Callbacks print when they run. Dropdown State is the row switch. Suffixes are the prices beside the option names.",
+	Header = "Controls <font color=\"#8AB4FF\">rows</font>",
+	Description = "Search: InterfaceTestToggle. <b>Titles, descriptions, names, and status lines</b> accept rich text. Callbacks print when they run. Dropdown State is the row switch. Suffixes are the prices beside the option names.",
 })
 
 local Hint = Group:CreateParagraph({
@@ -236,16 +238,18 @@ local DemoDropdown = Group:CreateDropdown({
 		Alpha = true,
 		Beta = false,
 		Gamma = false,
+		["<font color=\"#7CFFB2\">Delta</font>"] = false,
 	},
 	Suffixes = {
 		Alpha = "C$ 1,250",
-		Beta = "C$ 40,000",
+		Beta = "<font color=\"#F5C16C\">C$ 40,000</font>",
 		Gamma = "C$ 500,000",
 	},
 	Default = {
 		Alpha = true,
 		Beta = false,
 		Gamma = false,
+		["<font color=\"#7CFFB2\">Delta</font>"] = false,
 	},
 	Callback = function(option, enabled)
 		Log("dropdown", option, enabled)
@@ -266,6 +270,11 @@ local DemoMode = Group:CreateMode({
 	Callback = function(modeName, fromUser, options)
 		Log("mode", modeName, fromUser, Joined(options))
 	end,
+})
+
+local Status = Group:CreateReadout({
+	Text = "<b>Status</b>",
+	Value = "1/277 owned. <font color=\"#7CFFB2\">Up now: none.</font>",
 })
 
 local Actions = Rows:CreateLabel({
@@ -384,6 +393,14 @@ Actions:CreateButton({
 	Text = "Rewrite paragraph",
 	Callback = function()
 		Hint:SetText("Paragraph text replaced with SetText. The row grows with the copy.")
+	end,
+})
+
+Actions:CreateButton({
+	Text = "Rewrite status",
+	Callback = function()
+		Status:SetText("Status (set)")
+		Status:UpdateInput("12/40 owned. <b>Up now:</b> Heaven's Rod.")
 	end,
 })
 
@@ -598,6 +615,9 @@ local CastMini = Mini:CreateMiniDropdown({
 		Keypress = false,
 	},
 	Order = { "Remote", "Keypress" },
+	Suffixes = {
+		Remote = "<font color=\"#7CFFB2\">live</font>",
+	},
 	Callback = function(option, enabled)
 		Log("mini", option, enabled)
 	end,
