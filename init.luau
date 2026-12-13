@@ -39,7 +39,7 @@ return LPH_JIT_MAX(function()
 
 		INDEX (Ctrl+F keyword)
 		----------------------
-		Destroy CleanUp SetLocked UpdateLockState SetAutoSave SaveConfig Maximize Minimize Updated
+		Destroy CleanUp SetLocked UpdateLockState SetAutoSave SaveConfig Maximize Minimize SetFullMax Updated
 		AddAction RemoveAction UpdateState UpdateAllState UpdateInput
 		UpdateToggleState UpdateDropdownPanelHeight UpdateOptions UpdateLayoutOrder SetSuffix
 		ApplyActionRowTitleLabel ActionRowTitleSize
@@ -218,6 +218,12 @@ return LPH_JIT_MAX(function()
 		METHOD Window:Maximize() - CanvasGroup.Visible = true
 		METHOD Window:Minimize() - SearchHideSuggestions; CanvasGroup.Visible = false
 		METHOD Window:Updated() - floating chip tween; toggle Maximize/Minimize
+		METHOD Theme.SetFullMax(enabled, root?) - full-screen layout. Tabs move to a top row
+		  at 160 by 42, search stays on that row, sections use up to three columns, and the
+		  player name sits on the right. false restores the sidebar window. Saved as FullMax
+		  in settings.json.
+		  Same control from Settings > Layout, or the Full / Window button on the footer.
+		METHOD Theme.IsFullMax() → boolean
 
 		METHOD Window:SearchHideSuggestions()
 		METHOD Window:SearchRenderSuggestions(Entries) - internal UI
@@ -863,6 +869,8 @@ return LPH_JIT_MAX(function()
 		2026-12-09 - Settings has a notice corner. Notices stack out from the corner you pick.
 		2026-12-10 - Settings cards sit in two columns and use the same section color and outline as the menu.
 		2026-12-11 - The menu stays at its design size and scales down when the screen is too small, including landscape phones.
+		2026-12-12 - The window's real size is the scaled size, and it stays inside the safe area so a landscape phone does not clip it.
+		2026-12-13 - Full max fills the safe area. Tabs sit on top at 160 by 42, search stays on that row, and sections use up to three columns. Window puts the sidebar back, including tab width. Saved as FullMax.
 	]=]
 
 	local RunService = game:GetService("RunService")
@@ -923,6 +931,7 @@ return LPH_JIT_MAX(function()
 		AccentB = true,
 		AutoSave = true,
 		NoticeCorner = true,
+		FullMax = true,
 	}
 
 	local WriteSave = function()
@@ -1987,6 +1996,24 @@ return LPH_JIT_MAX(function()
 		return nil
 	end
 
+	local PageColumnMetrics = function(pageScroll)
+		local Width = 0
+
+		if pageScroll then
+			Width = pageScroll.AbsoluteSize.X
+		end
+
+		if Width < 50 or Width >= 1080 then
+			return 1 / 3, -8
+		end
+
+		if Width >= 760 then
+			return 0.5, -4
+		end
+
+		return 1, 0
+	end
+
 	local BindHoverDescription = function(window, root, getText)
 		if not window or not root or not root:IsA("GuiObject") then
 			return
@@ -2351,21 +2378,28 @@ return LPH_JIT_MAX(function()
 	
 	local CreateTween = function(instance)
 		local OldProperties = {}
+		local ActiveTween = nil
 	
 		local LocalTweenInfo = TweenInfo.new(0.15, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
 	
 		local Object = {}
+
+		local function Play(properties)
+			if ActiveTween then
+				ActiveTween:Cancel()
+				ActiveTween = nil
+			end
+
+			ActiveTween = TweenService:Create(instance, LocalTweenInfo, properties)
+			ActiveTween:Play()
+		end
 	
 		Object.TweenProperty = function(properties)
-			local TS = TweenService:Create(instance, LocalTweenInfo, properties)
-			TS:Play()
-			TS = nil
+			Play(properties)
 		end
 	
 		Object.RestoreProperty = function()
-			local TS = TweenService:Create(instance, LocalTweenInfo, OldProperties)
-			TS:Play()
-			TS = nil
+			Play(OldProperties)
 		end
 	
 		Object.UpdateProperty = function(properties)
@@ -2544,6 +2578,7 @@ return LPH_JIT_MAX(function()
 		Opacity = "Solid",
 		Scale = 1,
 		NoticeCorner = "TopRight",
+		FullMax = false,
 	}
 
 	local PaletteCache = nil
@@ -2632,6 +2667,8 @@ return LPH_JIT_MAX(function()
 			Current.NoticeCorner = NoticeName
 		end
 
+		Current.FullMax = Save:Get("FullMax") == true
+
 		if Current.Accent == "Custom" then
 			Current.Custom = ColorRgb.UnpackRgb({
 				R = Save:Get("AccentR"),
@@ -2694,6 +2731,31 @@ return LPH_JIT_MAX(function()
 		Load()
 
 		return Current.Opacity
+	end
+
+	Theme.IsFullMax = function()
+		Load()
+
+		return Current.FullMax
+	end
+
+	Theme.SetFullMax = function(enabled, root)
+		Load()
+
+		local Next = enabled and true or false
+
+		if Current.FullMax == Next then
+			return
+		end
+
+		Current.FullMax = Next
+		Save:Set("FullMax", Next)
+
+		if Theme.ApplyScale then
+			Theme.ApplyScale()
+		end
+
+		Theme.Apply(root)
 	end
 
 	Theme.Transparency = function(base)
@@ -2867,20 +2929,43 @@ return LPH_JIT_MAX(function()
 	do
 		local Width = 968
 		local Height = 568
-		local Margin = 0.9
+		local Edge = 8
 		local Root = nil
 		local Hooked = false
 		local CameraConn = nil
+		local FitWindow = nil
+		local GuiService = game:GetService("GuiService")
 
 		Theme.DesignWidth = Width
 		Theme.DesignHeight = Height
 
+		local InsetPadding = function()
+			local TopLeft, BottomRight = GuiService:GetGuiInset()
+			local PadX = Edge * 2
+			local PadY = Edge * 2
+
+			if typeof(TopLeft) == "Vector2" then
+				PadX += TopLeft.X
+				PadY += TopLeft.Y
+			end
+
+			if typeof(BottomRight) == "Vector2" then
+				PadX += BottomRight.X
+				PadY += BottomRight.Y
+			end
+
+			return PadX, PadY
+		end
+
 		local AvailableSize = function()
+			local GuiSize = nil
+			local CameraSize = nil
+
 			if Root and Root.Parent then
 				local Size = Root.AbsoluteSize
 
 				if Size.X >= 50 and Size.Y >= 50 then
-					return Size
+					GuiSize = Size
 				end
 			end
 
@@ -2890,11 +2975,29 @@ return LPH_JIT_MAX(function()
 				local Size = Camera.ViewportSize
 
 				if Size.X >= 50 and Size.Y >= 50 then
-					return Size
+					CameraSize = Size
 				end
 			end
 
-			return nil
+			local Box = GuiSize or CameraSize
+
+			if not Box then
+				return nil
+			end
+
+			if GuiSize and CameraSize then
+				Box = Vector2.new(math.min(GuiSize.X, CameraSize.X), math.min(GuiSize.Y, CameraSize.Y))
+			end
+
+			local PadX = Edge * 2
+			local PadY = Edge * 2
+			local Safe = Root and Root:IsA("ScreenGui") and Root.ScreenInsets ~= Enum.ScreenInsets.None
+
+			if not Safe then
+				PadX, PadY = InsetPadding()
+			end
+
+			return Vector2.new(math.max(50, Box.X - PadX), math.max(50, Box.Y - PadY))
 		end
 
 		local Applied = function()
@@ -2904,9 +3007,41 @@ return LPH_JIT_MAX(function()
 				return Current.Scale
 			end
 
-			local Fit = math.min(Viewport.X * Margin / Width, Viewport.Y * Margin / Height)
+			local Fit = math.min(Viewport.X / Width, Viewport.Y / Height)
 
 			return math.min(Current.Scale, Fit)
+		end
+
+		local KeepOnScreen = function(window, pixelW, pixelH)
+			local Parent = window.Parent
+
+			if not Parent then
+				return
+			end
+
+			local Bounds = Parent.AbsoluteSize
+
+			if Bounds.X < 50 or Bounds.Y < 50 then
+				return
+			end
+
+			local Position = window.Position
+			local Anchor = window.AnchorPoint
+			local Left = Position.X.Scale * Bounds.X + Position.X.Offset - Anchor.X * pixelW
+			local Top = Position.Y.Scale * Bounds.Y + Position.Y.Offset - Anchor.Y * pixelH
+			local NextLeft = math.clamp(Left, 0, math.max(0, Bounds.X - pixelW))
+			local NextTop = math.clamp(Top, 0, math.max(0, Bounds.Y - pixelH))
+
+			if NextLeft == Left and NextTop == Top then
+				return
+			end
+
+			window.Position = UDim2.new(
+				Position.X.Scale,
+				NextLeft - Position.X.Scale * Bounds.X + Anchor.X * pixelW,
+				Position.Y.Scale,
+				NextTop - Position.Y.Scale * Bounds.Y + Anchor.Y * pixelH
+			)
 		end
 
 		local Apply
@@ -2940,21 +3075,83 @@ return LPH_JIT_MAX(function()
 			end))
 		end
 
+		local WasFull = false
+		local CompactAnchor = Vector2.new(0.5, 0.5)
+		local CompactPosition = UDim2.fromScale(0.5, 0.5)
+
 		Apply = function()
 			local Scale = Applied()
+			local Full = Current.FullMax
 
 			for index = 1, #ScaleTargets do
 				local Target = ScaleTargets[index]
 
 				if Target.Parent then
-					Target.Scale = Scale
+					if Full and Target.Parent.Name == "DesignHost" then
+						Target.Scale = 1
+					else
+						Target.Scale = Scale
+					end
 				end
 			end
+
+			if not FitWindow or not FitWindow.Parent then
+				return
+			end
+
+			local Limit = FitWindow:FindFirstChildOfClass("UISizeConstraint")
+
+			if Full then
+				if not WasFull then
+					CompactAnchor = FitWindow.AnchorPoint
+					CompactPosition = FitWindow.Position
+					WasFull = true
+				end
+
+				if Limit then
+					Limit.MaxSize = Vector2.new(8192, 8192)
+				end
+
+				local Top = Vector2.new(0, 0)
+				local Bottom = Vector2.new(0, 0)
+				local Gui = FitWindow.Parent
+
+				if Gui and Gui:IsA("ScreenGui") and Gui.ScreenInsets == Enum.ScreenInsets.None then
+					Top, Bottom = GuiService:GetGuiInset()
+				end
+
+				FitWindow.AnchorPoint = Vector2.new(0, 0)
+				FitWindow.Position = UDim2.fromOffset(Top.X, Top.Y)
+				FitWindow.Size = UDim2.new(1, -(Top.X + Bottom.X), 1, -(Top.Y + Bottom.Y))
+
+				return
+			end
+
+			if WasFull then
+				WasFull = false
+				FitWindow.AnchorPoint = CompactAnchor
+				FitWindow.Position = CompactPosition
+			end
+
+			if Limit then
+				Limit.MaxSize = Vector2.new(2048, 2048)
+			end
+
+			local PixelW = math.max(1, math.floor(Width * Scale + 0.5))
+			local PixelH = math.max(1, math.floor(Height * Scale + 0.5))
+
+			FitWindow.Size = UDim2.fromOffset(PixelW, PixelH)
+			KeepOnScreen(FitWindow, PixelW, PixelH)
 		end
 
 		Theme.ApplyScale = Apply
 		Theme.AppliedScale = Applied
 		Theme.HookViewport = HookViewport
+
+		Theme.BindFitWindow = function(window)
+			FitWindow = window
+			Apply()
+		end
 
 		Theme.UseFitRoot = function(screenGui)
 			Root = screenGui
@@ -2966,6 +3163,7 @@ return LPH_JIT_MAX(function()
 
 			Apply()
 			task.defer(Apply)
+			task.delay(0.25, Apply)
 		end
 	end
 
@@ -3142,7 +3340,7 @@ return LPH_JIT_MAX(function()
 		local HeaderHint = Instance.new("TextLabel")
 		HeaderHint.BackgroundTransparency = 1
 		HeaderHint.FontFace = BodyFace
-		HeaderHint.Text = "Theme, accent, window, notices, shortcuts, saving, and live sync."
+		HeaderHint.Text = "Theme, accent, window, layout, notices, shortcuts, saving, and live sync."
 		HeaderHint.TextSize = 16
 		HeaderHint.TextXAlignment = Enum.TextXAlignment.Left
 		HeaderHint.Position = UDim2.fromOffset(0, 24)
@@ -3928,6 +4126,26 @@ return LPH_JIT_MAX(function()
 		local LiveEnabledChanged = nil
 		local LiveUrlChanged = nil
 
+		local LayoutCard = Card("Layout", "Window keeps the sidebar. Full uses the whole screen, with tabs across the top and up to three columns.", 10)
+		local LayoutRow = Row(LayoutCard, 3, 40, true)
+		local LayoutButtons = {}
+
+		local LayoutNames = { "Window", "Full" }
+
+		for index = 1, #LayoutNames do
+			local Name = LayoutNames[index]
+			local Button, Stroke = ChoiceButton(LayoutRow, Name, index, "layout:" .. Name)
+
+			LayoutButtons[Name] = {
+				Button = Button,
+				Stroke = Stroke,
+			}
+
+			Button.MouseButton1Click:Connect(function()
+				Theme.SetFullMax(Name == "Full", screenGui)
+			end)
+		end
+
 		local LiveCard = Card("Live", "Edit these settings from the panel while you are in game. The menu updates when the panel does.", 9)
 		local SyncRow = Row(LiveCard, 3, 40)
 
@@ -4100,6 +4318,12 @@ return LPH_JIT_MAX(function()
 
 			for name, Entry in OpacityButtons do
 				PaintChoice(Entry.Button, Entry.Stroke, nil, name == Current.Opacity, HoverKey == "opacity:" .. name, Palette, Accent)
+			end
+
+			for name, Entry in LayoutButtons do
+				local Selected = (name == "Full") == Current.FullMax
+
+				PaintChoice(Entry.Button, Entry.Stroke, nil, Selected, HoverKey == "layout:" .. name, Palette, Accent)
 			end
 
 			NoticeLabel.TextColor3 = Palette.Text
@@ -4938,6 +5162,13 @@ return LPH_JIT_MAX(function()
 			if callback then
 				callback(isDragging, x, y)
 			end
+
+			if not callback and Theme.IsFullMax() then
+				Start = nil
+				ObjectPosition = nil
+
+				return
+			end
 	
 			if isDragging then
 				if not Start then
@@ -5041,6 +5272,10 @@ return LPH_JIT_MAX(function()
 			References["ScreenGui"].DisplayOrder = 1000
 			References["ScreenGui"].ResetOnSpawn = false
 			References["ScreenGui"].ScreenInsets = Enum.ScreenInsets.None
+
+			pcall(function()
+				References["ScreenGui"].ScreenInsets = Enum.ScreenInsets.CoreUISafeInsets
+			end)
 			References["ScreenGui"].Enabled = true
 			References["ScreenGui"].ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 			References["ScreenGui"].Parent = Parent -- StarterGui.ScreenGui
@@ -5144,12 +5379,11 @@ return LPH_JIT_MAX(function()
 				References["CanvasGroup"].Position = UDim2.new(0.5, 0, 0.5, 0)
 				References["CanvasGroup"].Size = UDim2.fromOffset(Theme.DesignWidth, Theme.DesignHeight)
 				References["CanvasGroup"].Parent = References["ScreenGui"] -- StarterGui.ScreenGui.CanvasGroup
-				Theme.AttachScale(References["CanvasGroup"])
 				do
 					References["UICorner"].Parent = References["CanvasGroup"] -- StarterGui.ScreenGui.CanvasGroup.UICorner
 				end
 				do
-					References["UISizeConstraint"].MaxSize = Vector2.new(Theme.DesignWidth, Theme.DesignHeight)
+					References["UISizeConstraint"].MaxSize = Vector2.new(2048, 2048)
 					References["UISizeConstraint"].Parent = References["CanvasGroup"] -- StarterGui.ScreenGui.CanvasGroup.UISizeConstraint
 				end
 				do
@@ -5597,13 +5831,22 @@ return LPH_JIT_MAX(function()
 
 		local StatusBarHeight = 34
 		local Canvas = References["CanvasGroup"]
+		local DesignHost = Instance.new("Frame")
+		DesignHost.Name = "DesignHost"
+		DesignHost.BackgroundTransparency = 1
+		DesignHost.BorderSizePixel = 0
+		DesignHost.Size = UDim2.fromOffset(Theme.DesignWidth, Theme.DesignHeight)
+		DesignHost.Parent = Canvas
+		Theme.AttachScale(DesignHost)
+		Theme.BindFitWindow(Canvas)
+
 		local Body = Instance.new("Frame")
 		Body.Name = "Body"
 		Body.BackgroundTransparency = 1
 		Body.BorderSizePixel = 0
 		Body.Position = UDim2.fromScale(0, 0)
 		Body.Size = UDim2.fromScale(1, 1)
-		Body.Parent = Canvas
+		Body.Parent = DesignHost
 
 		References["Navigation"].Parent = Body
 		References["Page"].Parent = Body
@@ -5612,6 +5855,135 @@ return LPH_JIT_MAX(function()
 		local PageScroll = References["ScrollingFrame_2"]
 		PageScroll.Position = UDim2.new(0.5, 0, 0.5, -StatusBarHeight / 2)
 		PageScroll.Size = UDim2.new(1, -16, 1, -(16 + StatusBarHeight))
+
+		local BodyPad = Instance.new("UIPadding")
+		BodyPad.Name = "BodyPad"
+		BodyPad.Parent = Body
+
+		local TitleRow = Instance.new("Frame")
+		TitleRow.Name = "TitleRow"
+		TitleRow.BackgroundTransparency = 1
+		TitleRow.BorderSizePixel = 0
+		TitleRow.Visible = false
+		TitleRow.LayoutOrder = 1
+		TitleRow.Size = UDim2.new(1, 0, 0, 58)
+
+		local TitleLayout = Instance.new("UIListLayout")
+		TitleLayout.FillDirection = Enum.FillDirection.Horizontal
+		TitleLayout.VerticalAlignment = Enum.VerticalAlignment.Center
+		TitleLayout.SortOrder = Enum.SortOrder.LayoutOrder
+		TitleLayout.Padding = UDim.new(0, 12)
+		TitleLayout.Parent = TitleRow
+
+		local TabRow = Instance.new("Frame")
+		TabRow.Name = "TabRow"
+		TabRow.BackgroundTransparency = 1
+		TabRow.BorderSizePixel = 0
+		TabRow.Visible = false
+		TabRow.LayoutOrder = 2
+		TabRow.Size = UDim2.new(1, 0, 0, 58)
+
+		local TabRowLayout = Instance.new("UIListLayout")
+		TabRowLayout.FillDirection = Enum.FillDirection.Horizontal
+		TabRowLayout.VerticalAlignment = Enum.VerticalAlignment.Center
+		TabRowLayout.SortOrder = Enum.SortOrder.LayoutOrder
+		TabRowLayout.Padding = UDim.new(0, 8)
+		TabRowLayout.Parent = TabRow
+
+		local BrandFlex = Instance.new("UIFlexItem")
+		BrandFlex.FlexMode = Enum.UIFlexMode.Fill
+
+		local TabsFlex = Instance.new("UIFlexItem")
+		TabsFlex.FlexMode = Enum.UIFlexMode.Fill
+
+		local Subtitle = Instance.new("TextLabel")
+		Subtitle.Name = "Subtitle"
+		Subtitle.BackgroundTransparency = 1
+		Subtitle.FontFace = BodyFace
+		Subtitle.Text = "Fisch"
+		Subtitle.TextSize = 14
+		Subtitle.TextXAlignment = Enum.TextXAlignment.Left
+		Subtitle.TextTruncate = Enum.TextTruncate.AtEnd
+		Subtitle.AnchorPoint = Vector2.new(0, 0)
+		Subtitle.Position = UDim2.fromOffset(48, 32)
+		Subtitle.Size = UDim2.new(1, -64, 0, 16)
+		Subtitle.Visible = false
+		Subtitle.ZIndex = 2
+		Subtitle.Parent = References["Brand"]
+
+		local Profile = Instance.new("Frame")
+		Profile.Name = "Profile"
+		Profile.BackgroundTransparency = 1
+		Profile.BorderSizePixel = 0
+		Profile.LayoutOrder = 2
+		Profile.Size = UDim2.fromOffset(220, 48)
+		Profile.Parent = TitleRow
+
+		local ProfileLayout = Instance.new("UIListLayout")
+		ProfileLayout.FillDirection = Enum.FillDirection.Horizontal
+		ProfileLayout.HorizontalAlignment = Enum.HorizontalAlignment.Right
+		ProfileLayout.VerticalAlignment = Enum.VerticalAlignment.Center
+		ProfileLayout.Padding = UDim.new(0, 10)
+		ProfileLayout.SortOrder = Enum.SortOrder.LayoutOrder
+		ProfileLayout.Parent = Profile
+
+		local NameStack = Instance.new("Frame")
+		NameStack.BackgroundTransparency = 1
+		NameStack.BorderSizePixel = 0
+		NameStack.LayoutOrder = 1
+		NameStack.Size = UDim2.fromOffset(168, 40)
+		NameStack.Parent = Profile
+
+		local DisplayName = Instance.new("TextLabel")
+		DisplayName.BackgroundTransparency = 1
+		DisplayName.FontFace = TitleFace
+		DisplayName.Text = ""
+		DisplayName.TextSize = 16
+		DisplayName.TextXAlignment = Enum.TextXAlignment.Right
+		DisplayName.TextTruncate = Enum.TextTruncate.AtEnd
+		DisplayName.Size = UDim2.new(1, 0, 0, 18)
+		DisplayName.Parent = NameStack
+
+		local UserName = Instance.new("TextLabel")
+		UserName.BackgroundTransparency = 1
+		UserName.FontFace = BodyFace
+		UserName.Text = ""
+		UserName.TextSize = 13
+		UserName.TextXAlignment = Enum.TextXAlignment.Right
+		UserName.TextTruncate = Enum.TextTruncate.AtEnd
+		UserName.Position = UDim2.fromOffset(0, 20)
+		UserName.Size = UDim2.new(1, 0, 0, 16)
+		UserName.Parent = NameStack
+
+		local Avatar = Instance.new("ImageLabel")
+		Avatar.BackgroundTransparency = 1
+		Avatar.BorderSizePixel = 0
+		Avatar.LayoutOrder = 2
+		Avatar.Size = UDim2.fromOffset(36, 36)
+		Avatar.Parent = Profile
+
+		local AvatarCorner = Instance.new("UICorner")
+		AvatarCorner.CornerRadius = UDim.new(1, 0)
+		AvatarCorner.Parent = Avatar
+
+		task.spawn(function()
+			local Player = Players.LocalPlayer
+
+			if not Player then
+				return
+			end
+
+			DisplayName.Text = Player.DisplayName
+			UserName.Text = "@" .. Player.Name
+
+			local Ok, Image = pcall(function()
+				return Players:GetUserThumbnailAsync(Player.UserId, Enum.ThumbnailType.HeadShot, Enum.ThumbnailSize.Size100x100)
+			end)
+
+			if Ok and type(Image) == "string" and Avatar.Parent then
+				Avatar.Image = Image
+			end
+		end)
 
 		local MenuLine = Instance.new("Frame")
 		MenuLine.Name = "MenuLine"
@@ -5785,6 +6157,37 @@ return LPH_JIT_MAX(function()
 		CenterLayout.Padding = UDim.new(0, 8)
 		CenterLayout.SortOrder = Enum.SortOrder.LayoutOrder
 		CenterLayout.Parent = CenterCluster
+
+		local LayoutButton = Instance.new("TextButton")
+		LayoutButton.Name = "Layout"
+		LayoutButton.AutoButtonColor = false
+		LayoutButton.FontFace = BodyFace
+		LayoutButton.Text = "Full"
+		LayoutButton.TextSize = 13
+		LayoutButton.LayoutOrder = 0
+		LayoutButton.Size = UDim2.fromOffset(64, 22)
+		LayoutButton.ZIndex = 7
+		LayoutButton.Parent = CenterCluster
+
+		local LayoutCorner = Instance.new("UICorner")
+		LayoutCorner.CornerRadius = UDim.new(0, 8)
+		LayoutCorner.Parent = LayoutButton
+
+		local LayoutStroke = Instance.new("UIStroke")
+		LayoutStroke.Thickness = 1
+		LayoutStroke.Parent = LayoutButton
+
+		LayoutButton.MouseButton1Click:Connect(function()
+			Theme.SetFullMax(not Theme.IsFullMax(), References["ScreenGui"])
+		end)
+
+		BindHoverDescription(Object, LayoutButton, function()
+			if Theme.IsFullMax() then
+				return "Back to the sidebar menu."
+			end
+
+			return "Use the whole screen, with tabs on top and up to three columns."
+		end)
 
 		local VersionPill = Instance.new("Frame")
 		VersionPill.Name = "VersionPill"
@@ -6075,6 +6478,16 @@ return LPH_JIT_MAX(function()
 			SyncPill.BackgroundTransparency = 1
 			SyncStroke.Transparency = 1
 			SyncLabel.TextColor3 = Palette.Muted
+			LayoutButton.Text = Current.FullMax and "Window" or "Full"
+			LayoutButton.TextColor3 = Palette.Text
+			LayoutButton.BackgroundColor3 = Palette.Chip
+			LayoutButton.BackgroundTransparency = Theme.Transparency(0.15)
+			LayoutStroke.Color = Palette.SectionStroke
+			LayoutStroke.Transparency = 0.35
+			DisplayName.TextColor3 = Palette.Text
+			UserName.TextColor3 = Palette.Muted
+			Subtitle.TextColor3 = Palette.Muted
+			Avatar.BackgroundColor3 = Palette.Chip
 			DescriptionOverlay.BackgroundColor3 = Palette.Chip
 			OverlayStroke.Color = Palette.SectionStroke
 			OverlayLabel.TextColor3 = Palette.Text
@@ -6082,6 +6495,478 @@ return LPH_JIT_MAX(function()
 
 		PaintStatus()
 		Theme.Listen(PaintStatus)
+
+		local ChromeSnap = nil
+		local ColumnBucket = nil
+
+		local CaptureChrome = function()
+			if ChromeSnap then
+				return
+			end
+
+			local BrandText = References["BrandText"]
+			local TabList = References["UIListLayout"]
+			local TabPad = References["UIPadding"]
+			local TabScroll = References["ScrollingFrame"]
+
+			ChromeSnap = {
+				BodyDirection = References["UIListLayout_9"].FillDirection,
+				BodyVertical = References["UIListLayout_9"].VerticalFlex,
+				BodyHorizontal = References["UIListLayout_9"].HorizontalFlex,
+				NavSize = References["Navigation"].Size,
+				PageSize = References["Page"].Size,
+				HostSize = DesignHost.Size,
+				Corner = References["UICorner"].CornerRadius,
+				NavFlex = References["UIListLayout_2"].VerticalFlex,
+				BrandSize = References["Brand"].Size,
+				BrandParent = References["Brand"].Parent,
+				BrandOrder = References["Brand"].LayoutOrder,
+				BrandTextAnchor = BrandText.AnchorPoint,
+				BrandTextPos = BrandText.Position,
+				BrandTextSize = BrandText.Size,
+				BrandTextScaled = BrandText.TextScaled,
+				BrandTextTextSize = BrandText.TextSize,
+				SearchSize = References["Search"].Size,
+				SearchParent = References["Search"].Parent,
+				SearchOrder = References["Search"].LayoutOrder,
+				TabsSize = References["Tabs"].Size,
+				TabsParent = References["Tabs"].Parent,
+				TabsOrder = References["Tabs"].LayoutOrder,
+				TabCanvas = TabScroll.AutomaticCanvasSize,
+				TabScrollDir = TabScroll.ScrollingDirection,
+				TabBar = TabScroll.ScrollBarThickness,
+				TabDirection = TabList.FillDirection,
+				TabPadding = TabList.Padding,
+				TabHAlign = TabList.HorizontalAlignment,
+				TabVAlign = TabList.VerticalAlignment,
+				PadLeft = TabPad.PaddingLeft,
+				PadRight = TabPad.PaddingRight,
+				MenuSize = References["Menu"].Size,
+				MenuParent = References["Menu"].Parent,
+				MenuOrder = References["Menu"].LayoutOrder,
+				SettingsScaled = References["SettingsLabel"].TextScaled,
+				SettingsTextSize = References["SettingsLabel"].TextSize,
+				SettingsPos = References["SettingsLabel"].Position,
+				SettingsSize = References["SettingsLabel"].Size,
+				GearPos = References["ImageLabel_12"].Position,
+				GearSize = References["ImageLabel_12"].Size,
+			}
+		end
+
+		local RestoreChrome = function()
+			local Snap = ChromeSnap
+			local BrandText = References["BrandText"]
+			local TabList = References["UIListLayout"]
+			local TabPad = References["UIPadding"]
+			local TabScroll = References["ScrollingFrame"]
+
+			References["UIListLayout_9"].FillDirection = Snap.BodyDirection
+			References["UIListLayout_9"].VerticalFlex = Snap.BodyVertical
+			References["UIListLayout_9"].HorizontalFlex = Snap.BodyHorizontal
+			References["Navigation"].Size = Snap.NavSize
+			References["Page"].Size = Snap.PageSize
+			DesignHost.Size = Snap.HostSize
+			References["UICorner"].CornerRadius = Snap.Corner
+			References["UIListLayout_2"].VerticalFlex = Snap.NavFlex
+
+			References["Brand"].Parent = Snap.BrandParent
+			References["Brand"].LayoutOrder = Snap.BrandOrder
+			References["Brand"].Size = Snap.BrandSize
+			BrandText.AnchorPoint = Snap.BrandTextAnchor
+			BrandText.Position = Snap.BrandTextPos
+			BrandText.Size = Snap.BrandTextSize
+			BrandText.TextScaled = Snap.BrandTextScaled
+			BrandText.TextSize = Snap.BrandTextTextSize
+
+			References["Search"].Parent = Snap.SearchParent
+			References["Search"].LayoutOrder = Snap.SearchOrder
+			References["Search"].Size = Snap.SearchSize
+
+			References["Tabs"].Parent = Snap.TabsParent
+			References["Tabs"].LayoutOrder = Snap.TabsOrder
+			References["Tabs"].Size = Snap.TabsSize
+
+			References["Menu"].Parent = Snap.MenuParent
+			References["Menu"].LayoutOrder = Snap.MenuOrder
+			References["Menu"].Size = Snap.MenuSize
+
+			TabScroll.AutomaticCanvasSize = Snap.TabCanvas
+			TabScroll.ScrollingDirection = Snap.TabScrollDir
+			TabScroll.ScrollBarThickness = Snap.TabBar
+			TabList.FillDirection = Snap.TabDirection
+			TabList.HorizontalFlex = Enum.UIFlexAlignment.None
+			TabList.VerticalFlex = Enum.UIFlexAlignment.None
+			TabList.Padding = Snap.TabPadding
+			TabList.HorizontalAlignment = Snap.TabHAlign
+			TabList.VerticalAlignment = Snap.TabVAlign
+			TabPad.PaddingLeft = Snap.PadLeft
+			TabPad.PaddingRight = Snap.PadRight
+
+			References["SettingsLabel"].TextScaled = Snap.SettingsScaled
+			References["SettingsLabel"].TextSize = Snap.SettingsTextSize
+			References["SettingsLabel"].Position = Snap.SettingsPos
+			References["SettingsLabel"].Size = Snap.SettingsSize
+			References["ImageLabel_12"].Position = Snap.GearPos
+			References["ImageLabel_12"].Size = Snap.GearSize
+
+			TitleRow.Visible = false
+			TabRow.Visible = false
+			TitleRow.Parent = nil
+			TabRow.Parent = nil
+			Subtitle.Visible = false
+			BrandFlex.Parent = nil
+			TabsFlex.Parent = nil
+			BodyPad.PaddingTop = UDim.new(0, 0)
+			BodyPad.PaddingBottom = UDim.new(0, 0)
+			BodyPad.PaddingLeft = UDim.new(0, 0)
+			BodyPad.PaddingRight = UDim.new(0, 0)
+		end
+
+		local ApplyFullChrome = function()
+			local BrandText = References["BrandText"]
+
+			References["UIListLayout_9"].FillDirection = Enum.FillDirection.Vertical
+			References["UIListLayout_9"].VerticalFlex = Enum.UIFlexAlignment.None
+			References["UIListLayout_9"].HorizontalFlex = Enum.UIFlexAlignment.Fill
+			References["UIListLayout_2"].VerticalFlex = Enum.UIFlexAlignment.None
+
+			References["Navigation"].Size = UDim2.new(1, 0, 0, 116)
+			References["Navigation"].BackgroundTransparency = 1
+			References["Page"].Size = UDim2.new(1, 0, 1, -116)
+			References["Page"].BackgroundTransparency = 1
+			DesignHost.Size = UDim2.fromScale(1, 1)
+			References["UICorner"].CornerRadius = UDim.new(0, 0)
+
+			BodyPad.PaddingTop = UDim.new(0, 12)
+			BodyPad.PaddingBottom = UDim.new(0, 8)
+			BodyPad.PaddingLeft = UDim.new(0, 28)
+			BodyPad.PaddingRight = UDim.new(0, 28)
+
+			TitleRow.Visible = true
+			TabRow.Visible = true
+			TitleRow.Parent = References["Navigation"]
+			TabRow.Parent = References["Navigation"]
+			BrandFlex.Parent = References["Brand"]
+			TabsFlex.Parent = References["Tabs"]
+
+			References["Brand"].Parent = TitleRow
+			References["Brand"].LayoutOrder = 1
+			References["Brand"].Size = UDim2.new(0, 280, 1, 0)
+			BrandFlex.FlexMode = Enum.UIFlexMode.Fill
+			BrandText.TextScaled = false
+			BrandText.TextSize = 22
+			BrandText.AnchorPoint = Vector2.new(0, 0)
+			BrandText.Position = UDim2.fromOffset(48, 6)
+			BrandText.Size = UDim2.new(1, -16, 0, 24)
+			Subtitle.Visible = true
+
+			References["Tabs"].Parent = TabRow
+			References["Tabs"].LayoutOrder = 1
+			References["Tabs"].Size = UDim2.new(0, 200, 1, 0)
+			TabsFlex.FlexMode = Enum.UIFlexMode.Fill
+
+			References["Search"].Parent = TabRow
+			References["Search"].LayoutOrder = 2
+			References["Search"].Size = UDim2.fromOffset(210, 58)
+
+			References["Menu"].Parent = TabRow
+			References["Menu"].LayoutOrder = 3
+			References["Menu"].Size = UDim2.fromOffset(132, 54)
+
+			local TabScroll = References["ScrollingFrame"]
+			local TabList = References["UIListLayout"]
+			local TabPad = References["UIPadding"]
+
+			TabScroll.AutomaticCanvasSize = Enum.AutomaticSize.X
+			TabScroll.CanvasSize = UDim2.fromOffset(0, 0)
+			TabScroll.ScrollingDirection = Enum.ScrollingDirection.X
+			TabScroll.ScrollBarThickness = 0
+			TabList.FillDirection = Enum.FillDirection.Horizontal
+			TabList.HorizontalFlex = Enum.UIFlexAlignment.None
+			TabList.VerticalFlex = Enum.UIFlexAlignment.None
+			TabList.Padding = UDim.new(0, 4)
+			TabList.HorizontalAlignment = Enum.HorizontalAlignment.Left
+			TabList.VerticalAlignment = Enum.VerticalAlignment.Center
+			TabPad.PaddingLeft = UDim.new(0, 4)
+			TabPad.PaddingRight = UDim.new(0, 4)
+
+			References["SettingsLabel"].TextScaled = false
+			References["SettingsLabel"].TextSize = 15
+			References["SettingsLabel"].Position = UDim2.new(0, 36, 0.5, 0)
+			References["SettingsLabel"].Size = UDim2.new(1, -44, 0, 16)
+			References["ImageLabel_12"].Position = UDim2.new(0, 12, 0.5, 0)
+			References["ImageLabel_12"].Size = UDim2.fromOffset(18, 18)
+		end
+
+		local FlowSpans = {
+			ActionLabel = true,
+			ActionLabelGroupGap = true,
+			ActionSeparator = true,
+			ActionParagraph = true,
+			ActionDropdown2 = true,
+		}
+
+		local ApplySectionFlow
+		ApplySectionFlow = function(section)
+			if not section or not section.References then
+				return
+			end
+
+			local Full = Theme.IsFullMax()
+			local RowScale = 1
+			local RowOffset = 0
+
+			if Full then
+				RowScale, RowOffset = PageColumnMetrics(PageScroll)
+				section.ColumnScale = 1
+				section.ColumnOffset = -8
+			else
+				section.ColumnScale = nil
+				section.ColumnOffset = nil
+			end
+
+			local Limit = section.References["UISizeConstraint_7"]
+
+			if Limit then
+				Limit.MinSize = Vector2.new(Full and 0 or 400, 0)
+			end
+
+			local Frame = section.References["SectionFrame"]
+			local Base = section.LayoutBaseSizes and section.LayoutBaseSizes.SectionFrame
+
+			if Frame then
+				if Full then
+					Frame.Size = UDim2.new(1, -8, Frame.Size.Y.Scale, Frame.Size.Y.Offset)
+					Frame.BackgroundTransparency = 1
+				elseif Base then
+					Frame.Size = UDim2.new(Base.X.Scale, Base.X.Offset, Frame.Size.Y.Scale, Frame.Size.Y.Offset)
+				end
+			end
+
+			local SectionStroke = section.References["UIStroke_7"]
+
+			if SectionStroke then
+				SectionStroke.Transparency = Full and 1 or 0
+			end
+
+			local Layout = section.References["UIListLayout_6"]
+
+			if Layout then
+				if Full then
+					Layout.FillDirection = Enum.FillDirection.Horizontal
+					Layout.Wraps = true
+					Layout.Padding = UDim.new(0, 8)
+					Layout.HorizontalAlignment = Enum.HorizontalAlignment.Left
+				else
+					Layout.FillDirection = Enum.FillDirection.Vertical
+					Layout.Wraps = false
+					Layout.Padding = UDim.new(0, ActionsListLayoutPadding)
+				end
+			end
+
+			local Actions = section.References["Actions"]
+
+			if not Actions then
+				return
+			end
+
+			if Full and not section.FlowWatch then
+				section.FlowWatch = true
+				section.Signals[#section.Signals + 1] = Actions.ChildAdded:Connect(function()
+					section.FlowToken = (section.FlowToken or 0) + 1
+					local Token = section.FlowToken
+
+					task.defer(function()
+						if section.FlowToken ~= Token or not Theme.IsFullMax() then
+							return
+						end
+
+						ApplySectionFlow(section)
+					end)
+				end)
+			end
+
+			local Palette = Theme.GetPalette()
+			local Children = Actions:GetChildren()
+
+			for index = 1, #Children do
+				local Child = Children[index]
+
+				if not Child:IsA("GuiObject") then
+					continue
+				end
+
+				if Child:GetAttribute("FlowXScale") == nil then
+					Child:SetAttribute("FlowXScale", Child.Size.X.Scale)
+					Child:SetAttribute("FlowXOffset", Child.Size.X.Offset)
+					Child:SetAttribute("FlowTransparency", Child.BackgroundTransparency)
+				end
+
+				local Span = FlowSpans[Child.Name]
+				local ScaleX = Child:GetAttribute("FlowXScale")
+				local OffsetX = Child:GetAttribute("FlowXOffset")
+
+				if Full then
+					if Span then
+						ScaleX = 1
+						OffsetX = -4
+					else
+						ScaleX = RowScale
+						OffsetX = RowOffset
+					end
+				end
+
+				Child.Size = UDim2.new(ScaleX, OffsetX, Child.Size.Y.Scale, Child.Size.Y.Offset)
+
+				if Span then
+					continue
+				end
+
+				local Stroke = Child:FindFirstChild("FullMaxStroke")
+
+				if Full then
+					local Corner = Child:FindFirstChild("FullMaxCorner")
+
+					if not Corner then
+						Corner = Instance.new("UICorner")
+						Corner.Name = "FullMaxCorner"
+						Corner.CornerRadius = UDim.new(0, 8)
+						Corner.Parent = Child
+					end
+
+					if not Stroke then
+						Stroke = Instance.new("UIStroke")
+						Stroke.Name = "FullMaxStroke"
+						Stroke.Thickness = 1
+						Stroke.Parent = Child
+					end
+
+					Child.BackgroundColor3 = Palette.Section
+					Child.BackgroundTransparency = Theme.Transparency(Palette.SectionTransparency or 0)
+					Stroke.Color = Palette.SectionStroke
+					Stroke.Transparency = 0
+				else
+					Child.BackgroundTransparency = Child:GetAttribute("FlowTransparency")
+
+					if Stroke then
+						Stroke.Transparency = 1
+					end
+				end
+			end
+
+			local Options = section.SectionOptions
+
+			if not Options then
+				return
+			end
+
+			for optionIndex = 1, #Options do
+				local Labels = Options[optionIndex].Labels
+
+				if not Labels then
+					continue
+				end
+
+				for labelIndex = 1, #Labels do
+					local Label = Labels[labelIndex]
+					local Card = Label.References and Label.References["Frame_11"]
+
+					if Card then
+						Card.Visible = not Full
+					end
+				end
+			end
+		end
+
+		Object.ApplySectionFlow = function(_, section)
+			ApplySectionFlow(section)
+		end
+
+		local RefreshColumns = function(force)
+			if not DesignHost.Parent then
+				return
+			end
+
+			local Scale = nil
+
+			if Theme.IsFullMax() then
+				Scale = PageColumnMetrics(PageScroll)
+			end
+
+			local Bucket = Scale or 0
+
+			if not force and Bucket == ColumnBucket then
+				return
+			end
+
+			ColumnBucket = Bucket
+
+			for tabIndex = 1, #Object.Tabs do
+				local Tab = Object.Tabs[tabIndex]
+
+				if Tab.ApplyFullMax then
+					Tab.ApplyFullMax(Theme.IsFullMax())
+				end
+
+				local Sections = Tab.Sections
+
+				for sectionIndex = 1, #Sections do
+					local Section = Sections[sectionIndex]
+					ApplySectionFlow(Section)
+
+					local Options = Section.SectionOptions
+
+					if Options then
+						for optionIndex = 1, #Options do
+							local Labels = Options[optionIndex].Labels
+
+							if Labels then
+								for labelIndex = 1, #Labels do
+									local Label = Labels[labelIndex]
+
+									if Label.UpdateState then
+										Label:UpdateState()
+									end
+								end
+							end
+						end
+					end
+				end
+			end
+		end
+
+		local ApplyChrome = function()
+			if not DesignHost.Parent then
+				return
+			end
+
+			CaptureChrome()
+			RestoreChrome()
+
+			if Theme.IsFullMax() then
+				ApplyFullChrome()
+			end
+
+			RefreshColumns(true)
+			PaintStatus()
+		end
+
+		Theme.Listen(ApplyChrome)
+
+		Object.Signals[#Object.Signals + 1] = TrackInterfaceConnection(PageScroll:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
+			if Theme.IsFullMax() then
+				RefreshColumns(false)
+			end
+		end))
+
+		task.spawn(function()
+			local MarketplaceService = game:GetService("MarketplaceService")
+			local Ok, Info = pcall(MarketplaceService.GetProductInfo, MarketplaceService, game.PlaceId)
+
+			if Ok and type(Info) == "table" and type(Info.Name) == "string" and Subtitle.Parent then
+				Subtitle.Text = Info.Name
+			end
+		end)
 
 		local Stats = game:GetService("Stats")
 
@@ -6194,10 +7079,27 @@ return LPH_JIT_MAX(function()
 
 			local Window = References["CanvasGroup"]
 			local Chip = References["FloatingMaximize"]
+			local Parent = Chip.Parent
+			local Bounds = Parent.AbsoluteSize
+			local ChipW = Chip.AbsoluteSize.X
+			local ChipH = Chip.AbsoluteSize.Y
+
+			if ChipW < 1 then
+				ChipW = 44
+			end
+
+			if ChipH < 1 then
+				ChipH = 44
+			end
+
+			local X = Window.AbsolutePosition.X - Parent.AbsolutePosition.X + Window.AbsoluteSize.X + ChipW / 2 + 8
+			local Y = Window.AbsolutePosition.Y - Parent.AbsolutePosition.Y + ChipH * 2
+			local MinX = ChipW / 2 + 8
+			local MinY = ChipH / 2 + 8
 
 			Chip.Position = UDim2.fromOffset(
-				Window.AbsolutePosition.X + Window.AbsoluteSize.X + Chip.AbsoluteSize.X / 2 + 8,
-				Window.AbsolutePosition.Y + Chip.AbsoluteSize.Y * 2
+				math.clamp(X, MinX, math.max(MinX, Bounds.X - ChipW / 2 - 8)),
+				math.clamp(Y, MinY, math.max(MinY, Bounds.Y - ChipH / 2 - 8))
 			)
 		end
 
@@ -8256,7 +9158,18 @@ return LPH_JIT_MAX(function()
 		Object.Signals = {}
 		Object.Threads = {}
 		Object.Sections = {}
-	
+
+		local FullTabSize = UDim2.new(0, 160, 0, 42)
+		local SidebarSize = UDim2.new(1, -32, 0, 42)
+
+		local function TabSizeForMode()
+			if Theme.IsFullMax() then
+				return FullTabSize
+			end
+
+			return SidebarSize
+		end
+
 		do
 			References["Tab"].AnchorPoint = Vector2.new(0.5, 0.5)
 			References["Tab"].BackgroundColor3 = TabWash()
@@ -8264,7 +9177,7 @@ return LPH_JIT_MAX(function()
 			References["Tab"].BorderColor3 = Color3.fromRGB(0, 0, 0)
 			References["Tab"].BorderSizePixel = 0
 			References["Tab"].Position = UDim2.new(0.5, 0, 0.5, 0)
-			References["Tab"].Size = UDim2.new(1, -32, 0, 42)
+			References["Tab"].Size = TabSizeForMode()
 			References["Tab"].Name = "Tab" -- Frame
 			References["Tab"].Parent = Parent -- StarterGui.ScreenGui.CanvasGroup.Navigation.Tabs.ScrollingFrame.Tab
 			do
@@ -8332,7 +9245,6 @@ return LPH_JIT_MAX(function()
 		TabTweenObject.UpdateProperty({
 			BackgroundColor3 = true;
 			BackgroundTransparency = true;
-			Size = true;
 		})
 		
 		Object.UpdateAllState = function(self, state)
@@ -8351,26 +9263,28 @@ return LPH_JIT_MAX(function()
 	
 		Object.UpdateState = function(self)
 			HoverState.Hovering = false
-	
+
+			local Wash = TabWash()
+			local Transparency = config.IsSelected and 0.925000011920929 or 1
+
 			if config.IsSelected then
 				References["ImageLabel_2"].ImageColor3 = AccentColor()
 				References["Bar"].BackgroundTransparency = 0
-	
-				TabTweenObject.SetProperty({
-					BackgroundColor3 = TabWash();
-					BackgroundTransparency = 0.925000011920929;
-				})
-	
-				TabTweenObject.RestoreProperty()
 			else
 				References["ImageLabel_2"].ImageColor3 = Color3.fromRGB(255, 255, 255)
 				References["Bar"].BackgroundTransparency = 1
-	
-				TabTweenObject.SetProperty({
-					BackgroundColor3 = TabWash();
-					BackgroundTransparency = 1;
+			end
+
+			if Theme.IsFullMax() then
+				TabTweenObject.TweenProperty({
+					BackgroundColor3 = Wash;
+					BackgroundTransparency = Transparency;
 				})
-	
+			else
+				TabTweenObject.SetProperty({
+					BackgroundColor3 = Wash;
+					BackgroundTransparency = Transparency;
+				})
 				TabTweenObject.RestoreProperty()
 			end
 	
@@ -8391,18 +9305,41 @@ return LPH_JIT_MAX(function()
 			Object:UpdateState()
 		end)
 	
+		local HoverGrow = nil
+
 		for _, signal in {HoverEvent(References["InputBox_12"], function(isHovering, x ,y)
 			if isHovering then
-				TabTweenObject.TweenProperty({
+				local HoverProps = {
 					BackgroundColor3 = AccentColor();
 					BackgroundTransparency = 0.8;
-					Size = UDim2.fromOffset(
-						LayoutOffset(References["InputBox_12"], References["InputBox_12"].AbsoluteSize.X) + 4,
-						LayoutOffset(References["InputBox_12"], References["InputBox_12"].AbsoluteSize.Y) + 4
-					);
+				}
+
+				if Theme.IsFullMax() then
+					TabTweenObject.TweenProperty(HoverProps)
+					References["Tab"].Size = FullTabSize
+				else
+					if not HoverGrow then
+						local Hit = References["InputBox_12"]
+
+						HoverGrow = UDim2.fromOffset(
+							LayoutOffset(Hit, Hit.AbsoluteSize.X) + 4,
+							LayoutOffset(Hit, Hit.AbsoluteSize.Y) + 4
+						)
+					end
+
+					HoverProps.Size = HoverGrow
+					TabTweenObject.TweenProperty(HoverProps)
+				end
+			elseif Theme.IsFullMax() then
+				TabTweenObject.TweenProperty({
+					BackgroundColor3 = TabWash();
+					BackgroundTransparency = config.IsSelected and 0.925000011920929 or 1;
 				})
+				References["Tab"].Size = FullTabSize
 			else
+				HoverGrow = nil
 				TabTweenObject.RestoreProperty()
+				References["Tab"].Size = SidebarSize
 			end
 		end, HoverState)} do
 			Object.Signals[#Object.Signals + 1] = signal
@@ -8429,6 +9366,168 @@ return LPH_JIT_MAX(function()
 			Object:UpdateState()
 		end)} do
 			Object.Signals[#Object.Signals + 1] = signal
+		end
+
+		local CompactTab = {
+			Anchor = References["Tab"].AnchorPoint,
+			Size = References["Tab"].Size,
+			LabelAnchor = References["TextLabel"].AnchorPoint,
+			LabelScaled = References["TextLabel"].TextScaled,
+			LabelWrapped = References["TextLabel"].TextWrapped,
+			LabelTextSize = References["TextLabel"].TextSize,
+			LabelSize = References["TextLabel"].Size,
+			LabelPos = References["TextLabel"].Position,
+			IconAnchor = References["ImageLabel_2"].AnchorPoint,
+			IconPos = References["ImageLabel_2"].Position,
+			IconSize = References["ImageLabel_2"].Size,
+			IconConstraint = References["ImageLabel_2"].SizeConstraint,
+			BarAnchor = References["Bar"].AnchorPoint,
+			BarPos = References["Bar"].Position,
+			BarSize = References["Bar"].Size,
+			HitAnchor = References["InputBox_12"].AnchorPoint,
+			HitPos = References["InputBox_12"].Position,
+			HitSize = References["InputBox_12"].Size,
+		}
+
+		local TabContent = Instance.new("Frame")
+		TabContent.Name = "TabContent"
+		TabContent.BackgroundTransparency = 1
+		TabContent.BorderSizePixel = 0
+		TabContent.AnchorPoint = Vector2.new(0, 0.5)
+		TabContent.Position = UDim2.new(0, 0, 0.5, 0)
+		TabContent.Size = UDim2.new(0, 0, 1, 0)
+		TabContent.AutomaticSize = Enum.AutomaticSize.X
+		TabContent.ZIndex = 2
+
+		local TabContentLayout = Instance.new("UIListLayout")
+		TabContentLayout.FillDirection = Enum.FillDirection.Horizontal
+		TabContentLayout.VerticalAlignment = Enum.VerticalAlignment.Center
+		TabContentLayout.HorizontalAlignment = Enum.HorizontalAlignment.Left
+		TabContentLayout.Padding = UDim.new(0, 8)
+		TabContentLayout.SortOrder = Enum.SortOrder.LayoutOrder
+		TabContentLayout.Parent = TabContent
+
+		local TabContentPad = Instance.new("UIPadding")
+		TabContentPad.PaddingLeft = UDim.new(0, 12)
+		TabContentPad.PaddingRight = UDim.new(0, 12)
+		TabContentPad.Parent = TabContent
+
+		local SizeToken = 0
+
+		local function ApplyFullTabSize()
+			References["Tab"].AutomaticSize = Enum.AutomaticSize.None
+			References["Tab"].Size = FullTabSize
+		end
+
+		Object.ApplyFullMax = function(enabled)
+			SizeToken += 1
+			local Token = SizeToken
+
+			if not enabled then
+				TabContent.Parent = nil
+				References["TextLabel"].Parent = References["Tab"]
+				References["ImageLabel_2"].Parent = References["Tab"]
+				References["TextLabel"].AutomaticSize = Enum.AutomaticSize.None
+				References["TextLabel"].AnchorPoint = CompactTab.LabelAnchor
+				References["TextLabel"].TextScaled = CompactTab.LabelScaled
+				References["TextLabel"].TextWrapped = CompactTab.LabelWrapped
+				References["TextLabel"].TextWrap = CompactTab.LabelWrapped
+				References["TextLabel"].TextSize = CompactTab.LabelTextSize
+				References["TextLabel"].Size = CompactTab.LabelSize
+				References["TextLabel"].Position = CompactTab.LabelPos
+				References["ImageLabel_2"].AnchorPoint = CompactTab.IconAnchor
+				References["ImageLabel_2"].Position = CompactTab.IconPos
+				References["ImageLabel_2"].Size = CompactTab.IconSize
+				References["ImageLabel_2"].SizeConstraint = CompactTab.IconConstraint
+				References["Bar"].AnchorPoint = CompactTab.BarAnchor
+				References["Bar"].Position = CompactTab.BarPos
+				References["Bar"].Size = CompactTab.BarSize
+				References["InputBox_12"].AnchorPoint = CompactTab.HitAnchor
+				References["InputBox_12"].Position = CompactTab.HitPos
+				References["InputBox_12"].Size = CompactTab.HitSize
+				References["Tab"].AutomaticSize = Enum.AutomaticSize.None
+				References["Tab"].AnchorPoint = CompactTab.Anchor
+				References["Tab"].Size = SidebarSize
+
+				task.defer(function()
+					if Token ~= SizeToken or Theme.IsFullMax() then
+						return
+					end
+
+					References["Tab"].Size = SidebarSize
+				end)
+
+				return
+			end
+
+			TabContent.Parent = nil
+
+			local Width = FullTabSize.X.Offset
+			local IconSize = 16
+			local Pad = 10
+			local Gap = 6
+			local TextWidth = Width - Pad - IconSize - Gap - Pad
+
+			ApplyFullTabSize()
+
+			References["ImageLabel_2"].Parent = References["Tab"]
+			References["ImageLabel_2"].SizeConstraint = Enum.SizeConstraint.RelativeXY
+			References["ImageLabel_2"].AnchorPoint = Vector2.new(0, 0.5)
+			References["ImageLabel_2"].Position = UDim2.new(0, Pad, 0.5, 0)
+			References["ImageLabel_2"].Size = UDim2.fromOffset(IconSize, IconSize)
+			References["ImageLabel_2"].ZIndex = 2
+
+			References["TextLabel"].Parent = References["Tab"]
+			References["TextLabel"].AutomaticSize = Enum.AutomaticSize.None
+			References["TextLabel"].TextScaled = false
+			References["TextLabel"].TextWrapped = false
+			References["TextLabel"].TextSize = 15
+			References["TextLabel"].TextYAlignment = Enum.TextYAlignment.Center
+			References["TextLabel"].TextXAlignment = Enum.TextXAlignment.Left
+			References["TextLabel"].AnchorPoint = Vector2.new(0, 0.5)
+			References["TextLabel"].Position = UDim2.new(0, Pad + IconSize + Gap, 0.5, 0)
+			References["TextLabel"].Size = UDim2.fromOffset(TextWidth, 18)
+			References["TextLabel"].ZIndex = 2
+
+			References["InputBox_12"].AnchorPoint = Vector2.new(0, 0)
+			References["InputBox_12"].Position = UDim2.fromOffset(0, 0)
+			References["InputBox_12"].Size = UDim2.fromScale(1, 1)
+
+			References["Bar"].AnchorPoint = Vector2.new(0, 1)
+			References["Bar"].Position = UDim2.new(0, Pad, 1, -4)
+			References["Bar"].Size = UDim2.fromOffset(math.max(8, Width - Pad * 2), 2)
+
+			local Scroll = References["Tab"].Parent
+			local List = Scroll and Scroll:FindFirstChildOfClass("UIListLayout")
+
+			if List then
+				List.FillDirection = Enum.FillDirection.Horizontal
+				List.HorizontalFlex = Enum.UIFlexAlignment.None
+				List.VerticalFlex = Enum.UIFlexAlignment.None
+				List.Wraps = false
+			end
+
+			if Scroll and Scroll:IsA("ScrollingFrame") then
+				Scroll.AutomaticCanvasSize = Enum.AutomaticSize.X
+				Scroll.CanvasSize = UDim2.fromOffset(0, 0)
+			end
+
+			ApplyFullTabSize()
+
+			local function KeepFullSize()
+				if Token ~= SizeToken or not Theme.IsFullMax() then
+					return
+				end
+
+				ApplyFullTabSize()
+			end
+
+			task.defer(KeepFullSize)
+			task.delay(0.2, KeepFullSize)
+		end
+
+		if Theme.IsFullMax() then
+			Object.ApplyFullMax(true)
 		end
 
 		return Object
@@ -8607,6 +9706,12 @@ return LPH_JIT_MAX(function()
 			SectionFrame = References["SectionFrame"].Size,
 			Actions = References["Actions"].Size,
 		}
+
+		local Window = self.ParentObject
+
+		if Window and Window.ApplySectionFlow then
+			Window:ApplySectionFlow(Object)
+		end
 
 		return Object
 	end
@@ -9148,7 +10253,16 @@ return LPH_JIT_MAX(function()
 			local LayoutHeight = ListHeight + LabelGroupCardBottomPadding
 	
 			if Object.ParentObject.config.IsSelected then
-				Object.ParentObject.ParentObject.References["SectionFrame"].Size = UDim2.new(BaseSizes.SectionFrame.X.Scale, BaseSizes.SectionFrame.X.Offset, BaseSizes.SectionFrame.Y.Scale, BaseSizes.SectionFrame.Y.Offset + LayoutHeight + 20 - 14 - 4 + 2)
+				local SectionNode = Object.ParentObject.ParentObject
+				local ScaleX = BaseSizes.SectionFrame.X.Scale
+				local OffsetX = BaseSizes.SectionFrame.X.Offset
+
+				if SectionNode.ColumnScale then
+					ScaleX = SectionNode.ColumnScale
+					OffsetX = SectionNode.ColumnOffset or -8
+				end
+
+				SectionNode.References["SectionFrame"].Size = UDim2.new(ScaleX, OffsetX, BaseSizes.SectionFrame.Y.Scale, BaseSizes.SectionFrame.Y.Offset + LayoutHeight + 20 - 14 - 4 + 2)
 	
 				Object.ParentObject.References["Actions"].Size = UDim2.new(BaseSizes.Actions.X.Scale, BaseSizes.Actions.X.Offset, BaseSizes.Actions.Y.Scale, BaseSizes.Actions.Y.Offset + LayoutHeight)
 			end
@@ -9282,20 +10396,24 @@ return LPH_JIT_MAX(function()
 				References["TextLabel_3"].Parent = References["ActionButton"] -- StarterGui.ScreenGui.CanvasGroup.Page.ScrollingFrame.SectionFrame.Actions.ActionButton.TextLabel
 			end
 			do
-				References["InputBox_2"].Active = false
+				References["InputBox_2"].Active = true
+				References["InputBox_2"].Interactable = true
+				References["InputBox_2"].AutoButtonColor = false
 				References["InputBox_2"].ImageContent = Content.fromUri("rbxasset://textures/ui/GuiImagePlaceholder.png")
 				References["InputBox_2"].ImageTransparency = 1
 				References["InputBox_2"].AnchorPoint = Vector2.new(1, 0.5)
 				References["InputBox_2"].BackgroundColor3 = Color3.fromRGB(255, 255, 255)
-				References["InputBox_2"].BackgroundTransparency = 1
+				-- Touch hit-testing skips a GuiButton whose background is fully transparent.
+				References["InputBox_2"].BackgroundTransparency = 0.999
 				References["InputBox_2"].BorderColor3 = Color3.fromRGB(0, 0, 0)
 				References["InputBox_2"].BorderSizePixel = 0
 				References["InputBox_2"].Position = UDim2.new(1, -12, 0.5, 0)
-				References["InputBox_2"].Size = UDim2.new(0.125, 0, 1, 0)
+				References["InputBox_2"].Size = UDim2.new(0, ActionRowButtonControlWidth, 1, 0)
 				References["InputBox_2"].Name = "InputBox" -- ImageButton
 				References["InputBox_2"].Parent = References["ActionButton"] -- StarterGui.ScreenGui.CanvasGroup.Page.ScrollingFrame.SectionFrame.Actions.ActionButton.InputBox
 				do
-					References["Frame"].Active = true
+					References["Frame"].Active = false
+					References["Frame"].Interactable = false
 					References["Frame"].AnchorPoint = Vector2.new(1, 0.5)
 					References["Frame"].BackgroundColor3 = AccentColor()
 					References["Frame"].BorderColor3 = Color3.fromRGB(0, 0, 0)
@@ -9312,6 +10430,8 @@ return LPH_JIT_MAX(function()
 						References["UICorner_8"].Parent = References["Frame"] -- StarterGui.ScreenGui.CanvasGroup.Page.ScrollingFrame.SectionFrame.Actions.ActionButton.InputBox.Frame.UICorner
 					end
 					do
+						References["Frame_2"].Active = false
+						References["Frame_2"].Interactable = false
 						References["Frame_2"].AnchorPoint = Vector2.new(0.5, 0.5)
 						References["Frame_2"].BackgroundColor3 = AccentColor()
 						References["Frame_2"].BackgroundTransparency = 1
@@ -9321,6 +10441,8 @@ return LPH_JIT_MAX(function()
 						References["Frame_2"].Size = UDim2.new(1, 0, 1, 0)
 						References["Frame_2"].Parent = References["Frame"] -- StarterGui.ScreenGui.CanvasGroup.Page.ScrollingFrame.SectionFrame.Actions.ActionButton.InputBox.Frame.Frame
 						do
+							References["TextLabel_4"].Active = false
+							References["TextLabel_4"].Interactable = false
 							References["TextLabel_4"].FontFace = Font.new("rbxasset://fonts/families/SourceSansPro.json", Enum.FontWeight.SemiBold, Enum.FontStyle.Normal)
 							References["TextLabel_4"].FontSize = Enum.FontSize.Size14
 							References["TextLabel_4"].Text = "Click"
@@ -9340,6 +10462,8 @@ return LPH_JIT_MAX(function()
 							References["TextLabel_4"].Parent = References["Frame_2"] -- StarterGui.ScreenGui.CanvasGroup.Page.ScrollingFrame.SectionFrame.Actions.ActionButton.InputBox.Frame.Frame.TextLabel
 						end
 						do
+							References["Frame_3"].Active = false
+							References["Frame_3"].Interactable = false
 							References["Frame_3"].AnchorPoint = Vector2.new(0.5, 0.5)
 							References["Frame_3"].BackgroundColor3 = Color3.fromRGB(255, 255, 255)
 							References["Frame_3"].BackgroundTransparency = 1
@@ -9423,9 +10547,9 @@ return LPH_JIT_MAX(function()
 			if config.Locked then
 				return
 			end
-	
+
 			Object:Updated()
-	
+
 			task.spawn(config.Callback)
 		end)} do
 			Object.Signals[#Object.Signals + 1] = signal
@@ -12014,8 +13138,12 @@ return LPH_JIT_MAX(function()
 	Library.CreateMode = function(self, config) -- Extension
 		config = config or {}
 
-		if config.Options == nil then
+		if type(config.Options) ~= "table" then
 			config.Options = config.Default
+		end
+
+		if type(config.Options) ~= "table" then
+			config.Options = {}
 		end
 
 		ApplySavedChoice(config)
