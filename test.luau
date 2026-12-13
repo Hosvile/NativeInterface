@@ -6,11 +6,12 @@
 -- Mini      CreateMiniDropdown. Name on the left, choice on the chip. Order, Suffixes, StateKey.
 -- Gates     lock on every row, keybind chips
 -- Layout    two sections, header and description, paragraph
--- Window    hide, theme, save, toasts, search, destroy
+-- Window    hide, theme, save, reset, toasts, search, destroy
 --
 -- Console lines are prefixed with [interface-test].
 -- Theme buttons write Native/Interface/settings.json.
 -- Auto Save is inside the library. It writes Native/Interface/state.json.
+-- Reset script, under Settings, puts every row back to its default, then this file's listener runs.
 -- Read a row with :Get(), or Library.GetState(id).
 
 local Library = loadstring(game:HttpGet("https://raw.githubusercontent.com/Hosvile/NativeInterface/main/init.luau"))()
@@ -1124,7 +1125,7 @@ local SavePage = WindowSection:CreateSectionOption({
 
 local SaveLabel = SavePage:CreateLabel({
 	Header = "Auto Save",
-	Description = "Same switch as Settings. Controls write Native/Interface/state.json. Menu colors stay in settings.json. Read a row with :Get().",
+	Description = "Same switch as Settings. Controls write Native/Interface/state.json. Menu colors stay in settings.json. Reset script puts every row back to its default. Read a row with :Get().",
 })
 
 SaveLabel:CreateButton({
@@ -1170,7 +1171,7 @@ local ToastPage = WindowSection:CreateSectionOption({
 
 local ToastLabel = ToastPage:CreateLabel({
 	Header = "Toasts",
-	Description = "Search: InterfaceTestToast. Three stay on screen. A fourth drops the oldest. A bar under each toast shows how long it stays.",
+	Description = "Search: InterfaceTestToast. Five stay on screen. A sixth drops the oldest. A bar under each toast shows how long it stays.",
 })
 
 ToastLabel:CreateButton({
@@ -1210,10 +1211,10 @@ ToastLabel:CreateButton({
 })
 
 ToastLabel:CreateButton({
-	Text = "Stack 4",
+	Text = "Stack 6",
 	Callback = function()
-		for index = 1, 4 do
-			Toast("Stack " .. index, "Max 3 visible.", "Info", {
+		for index = 1, 6 do
+			Toast("Stack " .. index, "Max 5 visible.", "Info", {
 				Duration = 8,
 			})
 		end
@@ -1275,6 +1276,25 @@ Teardown:CreateButton({
 		Window:Destroy()
 	end,
 })
+
+if type(Library.OnSettingsReset) == "function" then
+	Library.OnSettingsReset(function()
+		Log("settings reset")
+
+		task.defer(function()
+			Log("reset toggle", DemoToggle:Get())
+			Log("reset speed", DemoSlider:Get())
+			Log("reset name", NameInput:Get())
+			Log("reset color", DemoColor:Get())
+			Log("reset route", DemoDropdown:Get())
+			Log("reset pace", DemoMode:Get())
+			Log("reset hotkey", Library.GetState("Keybind:InterfaceTestHotkey"))
+			Toast("Reset", "Features are back to default.")
+		end)
+	end)
+else
+	Log("library has no OnSettingsReset yet")
+end
 
 Log("ready", "keybinds", Library.KeybindInputAvailable())
 
