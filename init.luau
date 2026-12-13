@@ -39,7 +39,7 @@ return LPH_JIT_MAX(function()
 
 		INDEX (Ctrl+F keyword)
 		----------------------
-		Destroy CleanUp SetLocked UpdateLockState SetAutoSave SaveConfig Maximize Minimize SetFullMax Updated
+		Destroy CleanUp SetLocked UpdateLockState SetAutoSave SaveConfig OnSettingsReset Maximize Minimize SetFullMax Updated
 		AddAction RemoveAction UpdateState UpdateAllState UpdateInput
 		UpdateToggleState UpdateDropdownPanelHeight UpdateOptions UpdateLayoutOrder SetSuffix
 		ApplyActionRowTitleLabel ActionRowTitleSize
@@ -196,6 +196,12 @@ return LPH_JIT_MAX(function()
 		METHOD Library.SaveConfig()
 		  Writes state.json now, even when Auto Save is off.
 		  Also flushes a store from BindState when that store has Flush.
+
+		METHOD Library.OnSettingsReset(callback) → disconnect
+		  Settings > Reset script puts every feature control back to its Default,
+		  writes state.json even when Auto Save is off, then calls each listener.
+		  Listeners run before the controls change, so a host can drop held saves.
+		  The host should flush its own config on a defer, after those callbacks.
 
 		METHOD Library.AttachKeybind(id, index, object, keybindOption)
 		  index: "CreateToggle" | "CreateButton"
@@ -796,6 +802,7 @@ return LPH_JIT_MAX(function()
 		Q: State saves but feature idle? → Add ListenToStateChange or run controller in Callback.
 		Q: How to tear down menu? → Window:Destroy() or Library:Destroy(); ensure CleanUp runs.
 		Q: Controls reset next join? → Auto Save is off, and Save was not pressed.
+		Q: Reset script? → Settings puts every feature back to its default and writes both saves. Menu colors stay.
 		  Library.SetAutoSave(false) is the same switch as Settings. Library.SaveConfig() writes state.json now.
 		  A row keeps an explicit State or Value you passed in. Leave those nil, and set Default, when that row should come back from state.json.
 		Q: Dropdown label shows a price but buy/save uses the wrong name?
@@ -871,6 +878,7 @@ return LPH_JIT_MAX(function()
 		2026-12-11 - The menu stays at its design size and scales down when the screen is too small, including landscape phones.
 		2026-12-12 - The window's real size is the scaled size, and it stays inside the safe area so a landscape phone does not clip it.
 		2026-12-13 - Full max fills the safe area. Tabs sit on top at 160 by 42, search stays on that row, and sections use up to three columns. Window puts the sidebar back, including tab width. Saved as FullMax.
+		2026-12-13 - Settings > Reset script puts every feature back to its default, writes state.json, and runs OnSettingsReset so the host can flush its own config. Menu colors stay.
 	]=]
 
 	local RunService = game:GetService("RunService")
@@ -1025,6 +1033,7 @@ return LPH_JIT_MAX(function()
 	local Remember
 	local Recall
 	local WriteRecords
+	local ResetWindowFeatures
 	local ControlId
 	local Notice
 	local AutoSaveOn = false
@@ -1153,6 +1162,13 @@ return LPH_JIT_MAX(function()
 
 	local AutoSaveLoaded = false
 	local AutoSaveListeners = {}
+	local SettingsResetListeners = {}
+
+	local FireSettingsReset = function()
+		for index = 1, #SettingsResetListeners do
+			pcall(SettingsResetListeners[index])
+		end
+	end
 
 	local LoadAutoSave = function()
 		if AutoSaveLoaded then
@@ -1358,7 +1374,7 @@ return LPH_JIT_MAX(function()
 		end
 	end
 
-	WriteRecords = function(force)
+	WriteRecords = function(force, replace)
 		if not RecordsDirty then
 			return false
 		end
@@ -1374,7 +1390,7 @@ return LPH_JIT_MAX(function()
 
 		local Path = Save.Dir .. "/state.json"
 
-		if type(isfile) == "function" and type(readfile) == "function" and isfile(Path) then
+		if replace ~= true and type(isfile) == "function" and type(readfile) == "function" and isfile(Path) then
 			local ReadOk, Body = pcall(readfile, Path)
 
 			if ReadOk and type(Body) == "string" then
@@ -1415,7 +1431,11 @@ return LPH_JIT_MAX(function()
 
 		RecordsDirty = false
 		RecordsLast = Encoded
-		Notice("Auto Save", "Saved")
+
+		if replace ~= true then
+			Notice("Auto Save", "Saved")
+		end
+
 		return true
 	end
 
@@ -3286,7 +3306,7 @@ return LPH_JIT_MAX(function()
 		Theme.Apply(root)
 	end
 
-	Theme.Mount = function(page, screenGui)
+	Theme.Mount = function(page, screenGui, window)
 		Load()
 
 		local Refresh
@@ -3340,7 +3360,7 @@ return LPH_JIT_MAX(function()
 		local HeaderHint = Instance.new("TextLabel")
 		HeaderHint.BackgroundTransparency = 1
 		HeaderHint.FontFace = BodyFace
-		HeaderHint.Text = "Theme, accent, window, layout, notices, shortcuts, saving, and live sync."
+		HeaderHint.Text = "Theme, accent, window, layout, notices, shortcuts, saving, reset, and live sync."
 		HeaderHint.TextSize = 16
 		HeaderHint.TextXAlignment = Enum.TextXAlignment.Left
 		HeaderHint.Position = UDim2.fromOffset(0, 24)
@@ -4013,7 +4033,7 @@ return LPH_JIT_MAX(function()
 
 		local SaveNoted = false
 
-		local SaveCard = Card("Save", "Controls save as you change them. Menu colors always save.", 8)
+		local SaveCard = Card("Save", "Controls save as you change them. Menu colors always save. Reset puts every feature back to its default.", 8)
 
 		local AutoRow = Row(SaveCard, 3, 40)
 
@@ -4085,6 +4105,40 @@ return LPH_JIT_MAX(function()
 		SaveNowFlex.Parent = SaveNowButton
 		RegisterHit(SaveNowButton, "savenow")
 
+		local ResetNoted = false
+		local ResetRow = Row(SaveCard, 5, 40)
+
+		local ResetLabel = Instance.new("TextLabel")
+		ResetLabel.BackgroundTransparency = 1
+		ResetLabel.FontFace = BodyFace
+		ResetLabel.Text = "Reset script"
+		ResetLabel.TextSize = 16
+		ResetLabel.TextXAlignment = Enum.TextXAlignment.Left
+		ResetLabel.Size = UDim2.new(1, 0, 1, 0)
+		ResetLabel.LayoutOrder = 1
+		ResetLabel.ZIndex = 10
+		ResetLabel.Parent = ResetRow
+		FlexFill(ResetLabel)
+
+		local ResetButton = Instance.new("TextButton")
+		ResetButton.AutoButtonColor = false
+		ResetButton.FontFace = BodyFace
+		ResetButton.Text = "Reset"
+		ResetButton.TextSize = 16
+		ResetButton.Size = UDim2.fromOffset(88, 40)
+		ResetButton.LayoutOrder = 2
+		ResetButton.ZIndex = 10
+		ResetButton.Parent = ResetRow
+
+		local ResetCorner = Instance.new("UICorner")
+		ResetCorner.CornerRadius = UDim.new(0, 8)
+		ResetCorner.Parent = ResetButton
+
+		local ResetFlex = Instance.new("UIFlexItem")
+		ResetFlex.FlexMode = Enum.UIFlexMode.None
+		ResetFlex.Parent = ResetButton
+		RegisterHit(ResetButton, "resetscript")
+
 		local SaveStatus = Instance.new("TextLabel")
 		SaveStatus.BackgroundTransparency = 1
 		SaveStatus.FontFace = BodyFace
@@ -4095,7 +4149,7 @@ return LPH_JIT_MAX(function()
 		SaveStatus.TextYAlignment = Enum.TextYAlignment.Top
 		SaveStatus.Size = UDim2.new(1, 0, 0, 0)
 		SaveStatus.AutomaticSize = Enum.AutomaticSize.Y
-		SaveStatus.LayoutOrder = 5
+		SaveStatus.LayoutOrder = 6
 		SaveStatus.ZIndex = 10
 		SaveStatus.Parent = SaveCard
 
@@ -4114,6 +4168,24 @@ return LPH_JIT_MAX(function()
 
 			task.delay(1.2, function()
 				SaveNoted = false
+
+				if Panel.Parent then
+					Refresh()
+				end
+			end)
+		end)
+
+		ResetButton.MouseButton1Click:Connect(function()
+			if not window or type(ResetWindowFeatures) ~= "function" then
+				return
+			end
+
+			ResetWindowFeatures(window)
+			ResetNoted = true
+			Refresh()
+
+			task.delay(1.2, function()
+				ResetNoted = false
 
 				if Panel.Parent then
 					Refresh()
@@ -4361,14 +4433,20 @@ return LPH_JIT_MAX(function()
 
 			AutoLabel.TextColor3 = Palette.Text
 			SaveNowLabel.TextColor3 = Palette.Text
+			ResetLabel.TextColor3 = Palette.Text
 			AutoButton.Text = AutoSaveOn and "On" or "Off"
 			PaintChoice(AutoButton, AutoStroke, nil, AutoSaveOn, HoverKey == "autosave", Palette, Accent)
 			SaveNowButton.BackgroundColor3 = Accent
 			SaveNowButton.BackgroundTransparency = Theme.Transparency(HoverKey == "savenow" and 0.12 or 0)
 			SaveNowButton.TextColor3 = Color3.fromRGB(255, 255, 255)
+			ResetButton.BackgroundColor3 = Accent
+			ResetButton.BackgroundTransparency = Theme.Transparency(HoverKey == "resetscript" and 0.12 or 0)
+			ResetButton.TextColor3 = Color3.fromRGB(255, 255, 255)
 			SaveStatus.TextColor3 = Palette.Text:Lerp(Palette.Muted, 0.45)
 
-			if SaveNoted then
+			if ResetNoted then
+				SaveStatus.Text = "Features are back to default."
+			elseif SaveNoted then
 				SaveStatus.Text = "Saved."
 			elseif AutoSaveOn then
 				SaveStatus.Text = "Changes write as you edit them."
@@ -8332,7 +8410,7 @@ return LPH_JIT_MAX(function()
 		end
 
 		local SettingsCallback = config.OnSettingsClick or config.SettingsCallback
-		local SettingsPanel = Theme.Mount(References["Page"], References["ScreenGui"])
+		local SettingsPanel = Theme.Mount(References["Page"], References["ScreenGui"], Object)
 		Object.SettingsPanel = SettingsPanel
 		NoticeWindow = Object
 		FlushNotices()
@@ -11467,6 +11545,26 @@ return LPH_JIT_MAX(function()
 
 		Object.Get = function()
 			return config.Value
+		end
+
+		Object.SetValue = function(_, value, fireCallback)
+			local Text = value
+
+			if type(Text) == "number" then
+				Text = tostring(Text)
+			elseif type(Text) ~= "string" then
+				Text = ""
+			end
+
+			config.Value = Text
+			References["TextBox_3"].Text = Text
+			Remember(ControlId(config), Text)
+
+			if fireCallback == false or not config.Callback then
+				return
+			end
+
+			task.spawn(config.Callback, Text, false)
 		end
 	
 		AttachActionLock(Object, config, References["TextLabel_7"], function()
@@ -15393,6 +15491,299 @@ return LPH_JIT_MAX(function()
 
 			KeybindTryAttachPending()
 		end
+
+		local FactoryValue = function(config)
+			if type(config) ~= "table" then
+				return nil
+			end
+
+			if config.FactoryDefault ~= nil then
+				return config.FactoryDefault
+			end
+
+			return config.Default
+		end
+
+		local ResetMode = function(action)
+			local Config = action.config
+
+			if type(Config) ~= "table" or type(Config.Options) ~= "table" then
+				return
+			end
+
+			local Factory = FactoryValue(Config)
+			local Selected = nil
+
+			for name in Config.Options do
+				local On = type(Factory) == "table" and Factory[name] == true
+
+				Config.Options[name] = On
+
+				if On and not Selected then
+					Selected = name
+				end
+			end
+
+			if type(action.UpdateAllSegments) == "function" then
+				action:UpdateAllSegments()
+			end
+
+			Remember(ControlId(Config), ChoiceValue(Config, Config.Options))
+
+			if Config.Callback then
+				task.spawn(Config.Callback, Selected, true, Config.Options)
+			end
+		end
+
+		local ResetDropdown = function(action)
+			local Config = action.config
+
+			if type(Config) ~= "table" or type(action.ConfigOptions) ~= "table" then
+				return
+			end
+
+			local Factory = FactoryValue(Config)
+			local Selected = nil
+
+			if type(Factory) == "table" then
+				for name, enabled in Factory do
+					if enabled == true and action.ConfigOptions[name] ~= nil then
+						Selected = name
+						break
+					end
+				end
+			end
+
+			if Config.MultiSelect == true then
+				if type(action.UpdateAllState) == "function" then
+					action:UpdateAllState(false)
+				end
+
+				if type(Factory) == "table" then
+					for name, enabled in Factory do
+						if enabled == true and type(action.SetSelected) == "function" then
+							action:SetSelected(name, true)
+						end
+					end
+				end
+			elseif Selected and type(action.SetSelected) == "function" then
+				action:SetSelected(Selected, true)
+			elseif type(action.UpdateAllState) == "function" then
+				action:UpdateAllState(false)
+			end
+
+			if type(Config.FactoryState) == "boolean" then
+				Config.State = Config.FactoryState
+
+				if type(action.UpdateToggleState) == "function" then
+					action:UpdateToggleState()
+				end
+
+				if Config.Callback then
+					task.spawn(Config.Callback, "__toggle", Config.State, action.ConfigOptions)
+				end
+			end
+
+			Remember(ControlId(Config), ChoiceValue(Config, action.ConfigOptions))
+		end
+
+		local ResetMini = function(action)
+			local Config = action.config
+
+			if type(Config) ~= "table" or type(Config.Options) ~= "table" then
+				return
+			end
+
+			local Factory = FactoryValue(Config)
+			local Selected = nil
+			local SelectedNames = {}
+
+			for name in Config.Options do
+				local On = type(Factory) == "table" and Factory[name] == true
+
+				Config.Options[name] = On
+
+				if not On then
+					continue
+				end
+
+				SelectedNames[#SelectedNames + 1] = name
+
+				if not Selected then
+					Selected = name
+				end
+			end
+
+			if type(Config.StateKey) == "string" then
+				if Config.MultiSelect == true then
+					StateSet(Config.StateKey, "SelectedOptions", SelectedNames)
+				else
+					StateSet(Config.StateKey, "SelectedOption", Selected)
+				end
+			end
+
+			if type(action.CloseMenu) == "function" then
+				action:CloseMenu()
+			end
+
+			if type(action.Rebuild) == "function" then
+				action:Rebuild()
+			end
+
+			Remember(ControlId(Config), ChoiceValue(Config, Config.Options))
+
+			if Config.Callback then
+				task.spawn(Config.Callback, Selected, Selected ~= nil)
+			end
+		end
+
+		local ResetToggle = function(action)
+			local Factory = FactoryValue(action.config)
+
+			action:SetState(Factory == true)
+		end
+
+		local ResetSlider = function(action)
+			local Config = action.config
+			local Min = Config.Min or 0
+			local Max = Config.Max or 100
+			local Increment = Config.Increment or 1
+			local Value = FactoryValue(Config)
+
+			if type(Value) ~= "number" then
+				Value = Min
+			end
+
+			if Increment > 0 then
+				Value = Min + math.round((Value - Min) / Increment) * Increment
+			end
+
+			action:SetValue(math.clamp(Value, Min, Max), true)
+		end
+
+		local ResetColor = function(action)
+			local Value = FactoryValue(action.config)
+
+			if typeof(Value) ~= "Color3" then
+				Value = ColorRgb.UnpackRgb(Value, Color3.fromRGB(255, 255, 255))
+			end
+
+			action:SetValue(Value, true)
+		end
+
+		local ResetInput = function(action)
+			action:SetValue(FactoryValue(action.config), true)
+		end
+
+		local VisitAction = function(action)
+			if type(action) ~= "table" then
+				return
+			end
+
+			if type(action.SelectMode) == "function" then
+				ResetMode(action)
+				return
+			end
+
+			if type(action.DropdownOptions) == "table" then
+				ResetDropdown(action)
+				return
+			end
+
+			if type(action.SetSelected) == "function" and type(action.SetState) ~= "function" then
+				ResetMini(action)
+				return
+			end
+
+			if type(action.SetState) == "function" then
+				ResetToggle(action)
+				return
+			end
+
+			if type(action._SyncHsvFromColor) == "function" then
+				ResetColor(action)
+				return
+			end
+
+			local Config = action.config
+
+			if type(action.SetValue) == "function" and type(Config) == "table" and Config.Min ~= nil then
+				ResetSlider(action)
+				return
+			end
+
+			if type(action.SetValue) == "function" then
+				ResetInput(action)
+			end
+		end
+
+		ResetWindowFeatures = function(window)
+			FireSettingsReset()
+
+			local Tabs = window and window.Tabs
+
+			if type(Tabs) == "table" then
+				for tabIndex = 1, #Tabs do
+					local Sections = Tabs[tabIndex] and Tabs[tabIndex].Sections
+
+					if type(Sections) ~= "table" then
+						continue
+					end
+
+					for sectionIndex = 1, #Sections do
+						local SectionOptions = Sections[sectionIndex] and Sections[sectionIndex].SectionOptions
+
+						if type(SectionOptions) ~= "table" then
+							continue
+						end
+
+						for optionIndex = 1, #SectionOptions do
+							local Labels = SectionOptions[optionIndex] and SectionOptions[optionIndex].Labels
+
+							if type(Labels) ~= "table" then
+								continue
+							end
+
+							for labelIndex = 1, #Labels do
+								local Actions = Labels[labelIndex] and Labels[labelIndex].Actions
+
+								if type(Actions) ~= "table" then
+									continue
+								end
+
+								for actionIndex = 1, #Actions do
+									VisitAction(Actions[actionIndex])
+								end
+							end
+						end
+					end
+				end
+			end
+
+			KeybindSetListening(nil)
+
+			for id, Entry in KeybindPendingRegistry do
+				if id == MenuToggleKeybindId then
+					continue
+				end
+
+				KeybindSetKeyName(id, KeybindResolveDefaultKeyName(Entry.KeybindOption))
+			end
+
+			for id, enabled in NotifyFlags do
+				if enabled ~= true then
+					continue
+				end
+
+				NotifyFlags[id] = false
+				StateSet(NotifyStorageState, id, false)
+			end
+
+			KeybindRefreshDisplays()
+			RecordsDirty = true
+			WriteRecords(true, true)
+			Notice("Reset", "Features are back to default")
+		end
 	end
 	
 	Library.Theme = Theme
@@ -15400,6 +15791,22 @@ return LPH_JIT_MAX(function()
 	Library.SetAutoSave = SetAutoSave
 	Library.IsAutoSaveEnabled = IsAutoSaveEnabled
 	Library.SaveConfig = SaveFeatureConfig
+	Library.OnSettingsReset = function(callback)
+		if type(callback) ~= "function" then
+			return function() end
+		end
+
+		SettingsResetListeners[#SettingsResetListeners + 1] = callback
+
+		return function()
+			for index = 1, #SettingsResetListeners do
+				if SettingsResetListeners[index] == callback then
+					table.remove(SettingsResetListeners, index)
+					return
+				end
+			end
+		end
+	end
 	Library.GetState = function(id)
 		return Recall(id)
 	end
