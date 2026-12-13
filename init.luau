@@ -897,6 +897,7 @@ return LPH_JIT_MAX(function()
 		2026-12-14 - CreateInput value stays 14px. TextScaled is off, and a long value truncates at the end instead of shrinking.
 		2026-12-14 - CreateReadout is a status line: title on the left, wrapping text on the right. It is not a text box.
 		2026-12-14 - Caller text is rich text: brand, version, tabs, section names, label titles and descriptions, row titles, paragraphs, readouts, option names, suffixes, mode names, lock reasons, toasts, search hits, and hover tips. Typed boxes stay plain.
+		2026-12-14 - CreateLabel title width uses the card width after the menu scale, so a long header fits instead of wrapping in a short box.
 	]=]
 
 	local RunService = game:GetService("RunService")
@@ -10218,28 +10219,63 @@ return LPH_JIT_MAX(function()
 
 		Object.LabelHeaderHeight = LabelContentTop + 18 + LabelContentPadBottom
 
+		local SyncingHeader = false
+
+		local HeaderTextWidth = function(label)
+			local Host = label.Parent
+			local HostWidth = 0
+
+			if Host then
+				HostWidth = LayoutOffset(label, Host.AbsoluteSize.X)
+			end
+
+			if HostWidth < 1 and Host then
+				HostWidth = Host.Size.X.Offset
+			end
+
+			if HostWidth < 1 then
+				HostWidth = 480
+			end
+
+			local Width = HostWidth - LabelTextInsetX - LabelTextMarginRight
+
+			if Width < 160 then
+				Width = 160
+			end
+
+			return Width
+		end
+
 		local SyncLabelHeaderLayout = function()
+			if SyncingHeader then
+				return
+			end
+
+			SyncingHeader = true
+
 			local TitleLabel = References["TextLabel_14"]
 			local DescLabel = References["TextLabel1"]
 			local Icon = References["ImageLabel_9"]
 			local Card = References["Frame_11"]
+			local TextWidth = HeaderTextWidth(TitleLabel)
 
 			Card.Position = UDim2.new(0.5, 0, 0, LabelCardTop)
 
 			TitleLabel.AnchorPoint = Vector2.new(0, 0)
 			TitleLabel.TextScaled = false
 			TitleLabel.TextSize = 14
+			TitleLabel.TextWrapped = true
 			TitleLabel.TextYAlignment = Enum.TextYAlignment.Top
 			TitleLabel.Position = UDim2.new(0, LabelTextInsetX, 0, LabelContentTop)
-			TitleLabel.Size = UDim2.new(1, -(LabelTextInsetX + LabelTextMarginRight), 0, 18)
+			TitleLabel.Size = UDim2.fromOffset(TextWidth, 18)
 
-			local TitleHeight = TitleLabel.TextBounds.Y
+			local TitleHeight = LayoutOffset(TitleLabel, TitleLabel.TextBounds.Y)
 
-			if TitleHeight < 1 then
+			if TitleHeight < 18 then
 				TitleHeight = 18
 			end
 
-			TitleLabel.Size = UDim2.new(1, -(LabelTextInsetX + LabelTextMarginRight), 0, TitleHeight)
+			TitleLabel.Size = UDim2.fromOffset(TextWidth, TitleHeight)
 
 			Icon.AnchorPoint = Vector2.new(0, 0.5)
 
@@ -10251,13 +10287,13 @@ return LPH_JIT_MAX(function()
 
 				DescLabel.Position = UDim2.new(0, LabelTextInsetX, 0, DescY)
 
-				local TextHeight = DescLabel.TextBounds.Y
+				local TextHeight = LayoutOffset(DescLabel, DescLabel.TextBounds.Y)
 
-				if TextHeight < 1 then
+				if TextHeight < 14 then
 					TextHeight = 14
 				end
 
-				DescLabel.Size = UDim2.new(1, -(LabelTextInsetX + LabelTextMarginRight), 0, TextHeight)
+				DescLabel.Size = UDim2.fromOffset(TextWidth, TextHeight)
 
 				TextBottom = DescY + TextHeight
 				TextCenterY = (LabelContentTop + TextBottom) * 0.5
@@ -10271,6 +10307,7 @@ return LPH_JIT_MAX(function()
 			References["ActionLabel"].Size = UDim2.new(1, 0, 0, HeaderContentHeight)
 			Object.LabelHeaderHeight = HeaderContentHeight
 			Object.Offset = DescLabel.Visible and (40 + 28) or (40 + 12)
+			SyncingHeader = false
 			Object:UpdateState()
 		end
 
@@ -10295,6 +10332,16 @@ return LPH_JIT_MAX(function()
 
 		Object.Signals[#Object.Signals + 1] = References["TextLabel1"]:GetPropertyChangedSignal("TextBounds"):Connect(SyncLabelHeaderLayout)
 		Object.Signals[#Object.Signals + 1] = References["TextLabel_14"]:GetPropertyChangedSignal("TextBounds"):Connect(SyncLabelHeaderLayout)
+		Object.Signals[#Object.Signals + 1] = References["ActionLabel"]:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
+			local TitleLabel = References["TextLabel_14"]
+			local NextWidth = HeaderTextWidth(TitleLabel)
+
+			if math.abs(TitleLabel.Size.X.Offset - NextWidth) < 1 then
+				return
+			end
+
+			SyncLabelHeaderLayout()
+		end)
 	
 		Object.TotalOffset = Object.Offset
 	
