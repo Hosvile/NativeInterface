@@ -922,6 +922,7 @@ return LPH_JIT_MAX(function()
 		Dir = "",
 		Values = {},
 		LastSave = "",
+		ResetListeners = {},
 	}
 
 	local SaveDirty = false
@@ -1033,7 +1034,6 @@ return LPH_JIT_MAX(function()
 	local Remember
 	local Recall
 	local WriteRecords
-	local ResetWindowFeatures
 	local ControlId
 	local Notice
 	local AutoSaveOn = false
@@ -1162,13 +1162,6 @@ return LPH_JIT_MAX(function()
 
 	local AutoSaveLoaded = false
 	local AutoSaveListeners = {}
-	local SettingsResetListeners = {}
-
-	local FireSettingsReset = function()
-		for index = 1, #SettingsResetListeners do
-			pcall(SettingsResetListeners[index])
-		end
-	end
 
 	local LoadAutoSave = function()
 		if AutoSaveLoaded then
@@ -4176,11 +4169,11 @@ return LPH_JIT_MAX(function()
 		end)
 
 		ResetButton.MouseButton1Click:Connect(function()
-			if not window or type(ResetWindowFeatures) ~= "function" then
+			if not window or type(Save.ResetWindow) ~= "function" then
 				return
 			end
 
-			ResetWindowFeatures(window)
+			Save.ResetWindow(window)
 			ResetNoted = true
 			Refresh()
 
@@ -15492,233 +15485,237 @@ return LPH_JIT_MAX(function()
 			KeybindTryAttachPending()
 		end
 
-		local FactoryValue = function(config)
-			if type(config) ~= "table" then
-				return nil
+		Save.ResetWindow = function(window)
+			local Listeners = Save.ResetListeners
+
+			for index = 1, #Listeners do
+				pcall(Listeners[index])
 			end
 
-			if config.FactoryDefault ~= nil then
-				return config.FactoryDefault
-			end
-
-			return config.Default
-		end
-
-		local ResetMode = function(action)
-			local Config = action.config
-
-			if type(Config) ~= "table" or type(Config.Options) ~= "table" then
-				return
-			end
-
-			local Factory = FactoryValue(Config)
-			local Selected = nil
-
-			for name in Config.Options do
-				local On = type(Factory) == "table" and Factory[name] == true
-
-				Config.Options[name] = On
-
-				if On and not Selected then
-					Selected = name
+			local FactoryValue = function(config)
+				if type(config) ~= "table" then
+					return nil
 				end
+
+				if config.FactoryDefault ~= nil then
+					return config.FactoryDefault
+				end
+
+				return config.Default
 			end
 
-			if type(action.UpdateAllSegments) == "function" then
-				action:UpdateAllSegments()
-			end
+			local ResetMode = function(action)
+				local Config = action.config
 
-			Remember(ControlId(Config), ChoiceValue(Config, Config.Options))
+				if type(Config) ~= "table" or type(Config.Options) ~= "table" then
+					return
+				end
 
-			if Config.Callback then
-				task.spawn(Config.Callback, Selected, true, Config.Options)
-			end
-		end
+				local Factory = FactoryValue(Config)
+				local Selected = nil
 
-		local ResetDropdown = function(action)
-			local Config = action.config
+				for name in Config.Options do
+					local On = type(Factory) == "table" and Factory[name] == true
 
-			if type(Config) ~= "table" or type(action.ConfigOptions) ~= "table" then
-				return
-			end
+					Config.Options[name] = On
 
-			local Factory = FactoryValue(Config)
-			local Selected = nil
-
-			if type(Factory) == "table" then
-				for name, enabled in Factory do
-					if enabled == true and action.ConfigOptions[name] ~= nil then
+					if On and not Selected then
 						Selected = name
-						break
 					end
 				end
+
+				if type(action.UpdateAllSegments) == "function" then
+					action:UpdateAllSegments()
+				end
+
+				Remember(ControlId(Config), ChoiceValue(Config, Config.Options))
+
+				if Config.Callback then
+					task.spawn(Config.Callback, Selected, true, Config.Options)
+				end
 			end
 
-			if Config.MultiSelect == true then
-				if type(action.UpdateAllState) == "function" then
-					action:UpdateAllState(false)
+			local ResetDropdown = function(action)
+				local Config = action.config
+
+				if type(Config) ~= "table" or type(action.ConfigOptions) ~= "table" then
+					return
 				end
+
+				local Factory = FactoryValue(Config)
+				local Selected = nil
 
 				if type(Factory) == "table" then
 					for name, enabled in Factory do
-						if enabled == true and type(action.SetSelected) == "function" then
-							action:SetSelected(name, true)
+						if enabled == true and action.ConfigOptions[name] ~= nil then
+							Selected = name
+							break
 						end
 					end
 				end
-			elseif Selected and type(action.SetSelected) == "function" then
-				action:SetSelected(Selected, true)
-			elseif type(action.UpdateAllState) == "function" then
-				action:UpdateAllState(false)
+
+				if Config.MultiSelect == true then
+					if type(action.UpdateAllState) == "function" then
+						action:UpdateAllState(false)
+					end
+
+					if type(Factory) == "table" then
+						for name, enabled in Factory do
+							if enabled == true and type(action.SetSelected) == "function" then
+								action:SetSelected(name, true)
+							end
+						end
+					end
+				elseif Selected and type(action.SetSelected) == "function" then
+					action:SetSelected(Selected, true)
+				elseif type(action.UpdateAllState) == "function" then
+					action:UpdateAllState(false)
+				end
+
+				if type(Config.FactoryState) == "boolean" then
+					Config.State = Config.FactoryState
+
+					if type(action.UpdateToggleState) == "function" then
+						action:UpdateToggleState()
+					end
+
+					if Config.Callback then
+						task.spawn(Config.Callback, "__toggle", Config.State, action.ConfigOptions)
+					end
+				end
+
+				Remember(ControlId(Config), ChoiceValue(Config, action.ConfigOptions))
 			end
 
-			if type(Config.FactoryState) == "boolean" then
-				Config.State = Config.FactoryState
+			local ResetMini = function(action)
+				local Config = action.config
 
-				if type(action.UpdateToggleState) == "function" then
-					action:UpdateToggleState()
+				if type(Config) ~= "table" or type(Config.Options) ~= "table" then
+					return
 				end
+
+				local Factory = FactoryValue(Config)
+				local Selected = nil
+				local SelectedNames = {}
+
+				for name in Config.Options do
+					local On = type(Factory) == "table" and Factory[name] == true
+
+					Config.Options[name] = On
+
+					if not On then
+						continue
+					end
+
+					SelectedNames[#SelectedNames + 1] = name
+
+					if not Selected then
+						Selected = name
+					end
+				end
+
+				if type(Config.StateKey) == "string" then
+					if Config.MultiSelect == true then
+						StateSet(Config.StateKey, "SelectedOptions", SelectedNames)
+					else
+						StateSet(Config.StateKey, "SelectedOption", Selected)
+					end
+				end
+
+				if type(action.CloseMenu) == "function" then
+					action:CloseMenu()
+				end
+
+				if type(action.Rebuild) == "function" then
+					action:Rebuild()
+				end
+
+				Remember(ControlId(Config), ChoiceValue(Config, Config.Options))
 
 				if Config.Callback then
-					task.spawn(Config.Callback, "__toggle", Config.State, action.ConfigOptions)
+					task.spawn(Config.Callback, Selected, Selected ~= nil)
 				end
 			end
 
-			Remember(ControlId(Config), ChoiceValue(Config, action.ConfigOptions))
-		end
+			local ResetToggle = function(action)
+				local Factory = FactoryValue(action.config)
 
-		local ResetMini = function(action)
-			local Config = action.config
-
-			if type(Config) ~= "table" or type(Config.Options) ~= "table" then
-				return
+				action:SetState(Factory == true)
 			end
 
-			local Factory = FactoryValue(Config)
-			local Selected = nil
-			local SelectedNames = {}
+			local ResetSlider = function(action)
+				local Config = action.config
+				local Min = Config.Min or 0
+				local Max = Config.Max or 100
+				local Increment = Config.Increment or 1
+				local Value = FactoryValue(Config)
 
-			for name in Config.Options do
-				local On = type(Factory) == "table" and Factory[name] == true
-
-				Config.Options[name] = On
-
-				if not On then
-					continue
+				if type(Value) ~= "number" then
+					Value = Min
 				end
 
-				SelectedNames[#SelectedNames + 1] = name
+				if Increment > 0 then
+					Value = Min + math.round((Value - Min) / Increment) * Increment
+				end
 
-				if not Selected then
-					Selected = name
+				action:SetValue(math.clamp(Value, Min, Max), true)
+			end
+
+			local ResetColor = function(action)
+				local Value = FactoryValue(action.config)
+
+				if typeof(Value) ~= "Color3" then
+					Value = ColorRgb.UnpackRgb(Value, Color3.fromRGB(255, 255, 255))
+				end
+
+				action:SetValue(Value, true)
+			end
+
+			local ResetInput = function(action)
+				action:SetValue(FactoryValue(action.config), true)
+			end
+
+			local VisitAction = function(action)
+				if type(action) ~= "table" then
+					return
+				end
+
+				if type(action.SelectMode) == "function" then
+					ResetMode(action)
+					return
+				end
+
+				if type(action.DropdownOptions) == "table" then
+					ResetDropdown(action)
+					return
+				end
+
+				if type(action.SetSelected) == "function" and type(action.SetState) ~= "function" then
+					ResetMini(action)
+					return
+				end
+
+				if type(action.SetState) == "function" then
+					ResetToggle(action)
+					return
+				end
+
+				if type(action._SyncHsvFromColor) == "function" then
+					ResetColor(action)
+					return
+				end
+
+				local Config = action.config
+
+				if type(action.SetValue) == "function" and type(Config) == "table" and Config.Min ~= nil then
+					ResetSlider(action)
+					return
+				end
+
+				if type(action.SetValue) == "function" then
+					ResetInput(action)
 				end
 			end
-
-			if type(Config.StateKey) == "string" then
-				if Config.MultiSelect == true then
-					StateSet(Config.StateKey, "SelectedOptions", SelectedNames)
-				else
-					StateSet(Config.StateKey, "SelectedOption", Selected)
-				end
-			end
-
-			if type(action.CloseMenu) == "function" then
-				action:CloseMenu()
-			end
-
-			if type(action.Rebuild) == "function" then
-				action:Rebuild()
-			end
-
-			Remember(ControlId(Config), ChoiceValue(Config, Config.Options))
-
-			if Config.Callback then
-				task.spawn(Config.Callback, Selected, Selected ~= nil)
-			end
-		end
-
-		local ResetToggle = function(action)
-			local Factory = FactoryValue(action.config)
-
-			action:SetState(Factory == true)
-		end
-
-		local ResetSlider = function(action)
-			local Config = action.config
-			local Min = Config.Min or 0
-			local Max = Config.Max or 100
-			local Increment = Config.Increment or 1
-			local Value = FactoryValue(Config)
-
-			if type(Value) ~= "number" then
-				Value = Min
-			end
-
-			if Increment > 0 then
-				Value = Min + math.round((Value - Min) / Increment) * Increment
-			end
-
-			action:SetValue(math.clamp(Value, Min, Max), true)
-		end
-
-		local ResetColor = function(action)
-			local Value = FactoryValue(action.config)
-
-			if typeof(Value) ~= "Color3" then
-				Value = ColorRgb.UnpackRgb(Value, Color3.fromRGB(255, 255, 255))
-			end
-
-			action:SetValue(Value, true)
-		end
-
-		local ResetInput = function(action)
-			action:SetValue(FactoryValue(action.config), true)
-		end
-
-		local VisitAction = function(action)
-			if type(action) ~= "table" then
-				return
-			end
-
-			if type(action.SelectMode) == "function" then
-				ResetMode(action)
-				return
-			end
-
-			if type(action.DropdownOptions) == "table" then
-				ResetDropdown(action)
-				return
-			end
-
-			if type(action.SetSelected) == "function" and type(action.SetState) ~= "function" then
-				ResetMini(action)
-				return
-			end
-
-			if type(action.SetState) == "function" then
-				ResetToggle(action)
-				return
-			end
-
-			if type(action._SyncHsvFromColor) == "function" then
-				ResetColor(action)
-				return
-			end
-
-			local Config = action.config
-
-			if type(action.SetValue) == "function" and type(Config) == "table" and Config.Min ~= nil then
-				ResetSlider(action)
-				return
-			end
-
-			if type(action.SetValue) == "function" then
-				ResetInput(action)
-			end
-		end
-
-		ResetWindowFeatures = function(window)
-			FireSettingsReset()
 
 			local Tabs = window and window.Tabs
 
@@ -15796,12 +15793,14 @@ return LPH_JIT_MAX(function()
 			return function() end
 		end
 
-		SettingsResetListeners[#SettingsResetListeners + 1] = callback
+		local Listeners = Save.ResetListeners
+
+		Listeners[#Listeners + 1] = callback
 
 		return function()
-			for index = 1, #SettingsResetListeners do
-				if SettingsResetListeners[index] == callback then
-					table.remove(SettingsResetListeners, index)
+			for index = 1, #Listeners do
+				if Listeners[index] == callback then
+					table.remove(Listeners, index)
 					return
 				end
 			end
