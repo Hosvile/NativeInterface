@@ -48,7 +48,7 @@ return LPH_JIT_MAX(function()
 		add button toggle slider input colorpicker dropdown minidropdown mode tab section label keybind lock
 		SAMPLE CreateButton CreateToggle Lock Keybind expected result
 		CreateWindow CreateTab CreateSection CreateSectionOption CreateLabel
-		CreateButton CreateToggle CreateSlider CreateInput CreateColorPicker CreateDropdown
+		CreateButton CreateToggle CreateSlider CreateInput CreateReadout CreateColorPicker CreateDropdown
 		CreateDropdownOption CreateMiniDropdown CreateMode CreateNotification CreateSeparator CreateParagraph
 		SetText SetState SetValue SetSelected SetVisible SetHeader SetDescription
 		OnWindowVisibilityChanged OnSettingsClick
@@ -80,6 +80,7 @@ return LPH_JIT_MAX(function()
 		            Button  = Label:CreateButton(...)
 		            Slider  = Label:CreateSlider(...)
 		            Input   = Label:CreateInput(...)
+		            Readout = Label:CreateReadout(...)
 		            ColorPicker = Label:CreateColorPicker(...)
 		            Dropdown = Label:CreateDropdown(...)
 		              Option = Dropdown:CreateDropdownOption(...)
@@ -214,7 +215,7 @@ return LPH_JIT_MAX(function()
 
 		CREATE (return object; see CONFIG for tables):
 		  CreateWindow, CreateTab, CreateSection, CreateSectionOption, CreateLabel,
-		  CreateButton, CreateToggle, CreateSlider, CreateInput, CreateColorPicker, CreateDropdown,
+		  CreateButton, CreateToggle, CreateSlider, CreateInput, CreateReadout, CreateColorPicker, CreateDropdown,
 		  CreateDropdownOption, CreateMiniDropdown, CreateMode, CreateNotification
 
 		================================================================
@@ -326,6 +327,20 @@ return LPH_JIT_MAX(function()
 		METHOD input:SetLocked / UpdateLockState
 
 		CONFIG: Text, Value?, Callback?, Locked?, LockReason?, LayoutOrder?
+		Locked turns the box off. A live status line uses CreateReadout instead.
+
+		================================================================
+		READOUT (CreateReadout return)
+		================================================================
+
+		METHOD readout:UpdateInput(value) - replace the status line
+		METHOD readout:SetText(text) - replace the title
+		METHOD readout:Get()
+		METHOD readout:CleanUp()
+
+		CONFIG: Text, Value?, Description?, LayoutOrder?
+		Title on the left, wrapping status on the right. Not a text box.
+		The row grows with the status. Nothing to click or edit.
 
 		================================================================
 		COLOR PICKER (CreateColorPicker return)
@@ -879,6 +894,9 @@ return LPH_JIT_MAX(function()
 		2026-12-12 - The window's real size is the scaled size, and it stays inside the safe area so a landscape phone does not clip it.
 		2026-12-13 - Full max fills the safe area. Tabs sit on top at 160 by 42, search stays on that row, and sections use up to three columns. Window puts the sidebar back, including tab width. Saved as FullMax.
 		2026-12-13 - Settings > Reset script puts every feature back to its default, writes state.json, and runs OnSettingsReset so the host can flush its own config. Menu colors stay.
+		2026-12-14 - CreateInput value stays 14px. TextScaled is off, and a long value truncates at the end instead of shrinking.
+		2026-12-14 - CreateReadout is a status line: title on the left, wrapping text on the right. It is not a text box.
+		2026-12-14 - Caller text is rich text: brand, version, tabs, section names, label titles and descriptions, row titles, paragraphs, readouts, option names, suffixes, mode names, lock reasons, toasts, search hits, and hover tips. Typed boxes stay plain.
 	]=]
 
 	local RunService = game:GetService("RunService")
@@ -5124,6 +5142,7 @@ return LPH_JIT_MAX(function()
 		ReasonLabel.BackgroundTransparency = 1
 		ReasonLabel.FontFace = Font.new("rbxasset://fonts/families/SourceSansPro.json", Enum.FontWeight.SemiBold, Enum.FontStyle.Normal)
 		ReasonLabel.Text = reasonText
+		ReasonLabel.RichText = true
 		ReasonLabel.TextColor3 = Theme.GetPalette().Text
 		ReasonLabel.TextSize = 12
 		ReasonLabel.ZIndex = 4
@@ -5487,6 +5506,7 @@ return LPH_JIT_MAX(function()
 							References["BrandText"].FontFace = Font.new("rbxasset://fonts/families/Sarpanch.json", Enum.FontWeight.Bold, Enum.FontStyle.Normal)
 							References["BrandText"].FontSize = Enum.FontSize.Size18
 							References["BrandText"].Text = config.BrandText or "NATIVE"
+							References["BrandText"].RichText = true
 							References["BrandText"].TextColor3 = Color3.fromRGB(243.00000071525574, 245.00000059604645, 247.00000047683716)
 							References["BrandText"].TextScaled = true
 							References["BrandText"].TextSize = 16
@@ -5526,6 +5546,7 @@ return LPH_JIT_MAX(function()
 							References["VersionText"].FontFace = Font.new("rbxasset://fonts/families/Sarpanch.json", Enum.FontWeight.Bold, Enum.FontStyle.Normal)
 							References["VersionText"].FontSize = Enum.FontSize.Size18
 							References["VersionText"].Text = config.VersionText or "v1.0.0"
+							References["VersionText"].RichText = true
 							References["VersionText"].TextColor3 = Color3.fromRGB(243.00000071525574, 245.00000059604645, 247.00000047683716)
 							References["VersionText"].TextScaled = true
 							References["VersionText"].TextSize = 16
@@ -6115,6 +6136,7 @@ return LPH_JIT_MAX(function()
 		TipLabel.Position = UDim2.new(0, 38, 0.5, 0)
 		TipLabel.Size = UDim2.new(1, -280, 1, -8)
 		TipLabel.Text = "Tip: Click any keybind box to rebind live."
+		TipLabel.RichText = true
 		TipLabel.TextColor3 = Color3.fromRGB(154, 164, 178)
 		TipLabel.TextSize = 14
 		TipLabel.TextTruncate = Enum.TextTruncate.AtEnd
@@ -6312,6 +6334,7 @@ return LPH_JIT_MAX(function()
 		VersionLabel.LayoutOrder = 2
 		VersionLabel.Size = UDim2.fromOffset(0, 18)
 		VersionLabel.Text = config.VersionText or "v1.0.0"
+		VersionLabel.RichText = true
 		VersionLabel.TextSize = 13
 		VersionLabel.TextXAlignment = Enum.TextXAlignment.Left
 		VersionLabel.TextTruncate = Enum.TextTruncate.AtEnd
@@ -6400,6 +6423,7 @@ return LPH_JIT_MAX(function()
 		OverlayLabel.BackgroundTransparency = 1
 		OverlayLabel.FontFace = BodyFace
 		OverlayLabel.TextSize = 13
+		OverlayLabel.RichText = true
 		OverlayLabel.TextWrapped = true
 		OverlayLabel.TextTruncate = Enum.TextTruncate.None
 		OverlayLabel.TextXAlignment = Enum.TextXAlignment.Left
@@ -6472,7 +6496,8 @@ return LPH_JIT_MAX(function()
 			local Clean = string.gsub(text, "\n", " ")
 			ApplyTip(Clean)
 
-			local Line = TextService:GetTextSize(Clean, 13, Enum.Font.SourceSans, Vector2.new(10000, 40))
+			local Plain = string.gsub(Clean, "<.->", "")
+			local Line = TextService:GetTextSize(Plain, 13, Enum.Font.SourceSans, Vector2.new(10000, 40))
 			local Width = math.clamp(math.ceil(Line.X) + 4, 16, 280)
 			OverlayLabel.Size = UDim2.fromOffset(Width, 0)
 			OverlayLabel.Text = Clean
@@ -7801,6 +7826,7 @@ return LPH_JIT_MAX(function()
 					Title.FontFace = Font.new("rbxasset://fonts/families/SourceSansPro.json", Enum.FontWeight.SemiBold, Enum.FontStyle.Normal)
 					Title.TextColor3 = Theme.GetPalette().Text
 					Title.TextSize = SearchSuggestTitleSize()
+					Title.RichText = true
 					Title.TextXAlignment = Enum.TextXAlignment.Left
 					Title.TextTruncate = Enum.TextTruncate.AtEnd
 					Title.Position = UDim2.new(0, 10, 0, 8)
@@ -7815,6 +7841,7 @@ return LPH_JIT_MAX(function()
 					Path.FontFace = Font.new("rbxasset://fonts/families/SourceSansPro.json", Enum.FontWeight.Regular, Enum.FontStyle.Normal)
 					Path.TextColor3 = Theme.GetPalette().Muted
 					Path.TextSize = SearchSuggestPathSize()
+					Path.RichText = true
 					Path.TextXAlignment = Enum.TextXAlignment.Left
 					Path.TextTruncate = Enum.TextTruncate.AtEnd
 					Path.Position = UDim2.new(0, 10, 0, 24)
@@ -8758,6 +8785,7 @@ return LPH_JIT_MAX(function()
 					References["TextLabel_16"].FontFace = Font.new("rbxasset://fonts/families/SourceSansPro.json", Enum.FontWeight.Regular, Enum.FontStyle.Normal)
 					References["TextLabel_16"].FontSize = Enum.FontSize.Size14
 					References["TextLabel_16"].Text = config.CallbackText or "Try again"
+					References["TextLabel_16"].RichText = true
 					References["TextLabel_16"].TextColor3 = Color3.fromRGB(255, 255, 255)
 					References["TextLabel_16"].TextScaled = true
 					References["TextLabel_16"].TextSize = 14
@@ -10074,6 +10102,7 @@ return LPH_JIT_MAX(function()
 				References["TextLabel_14"].FontFace = Font.new("rbxasset://fonts/families/SourceSansPro.json", Enum.FontWeight.SemiBold, Enum.FontStyle.Normal)
 				References["TextLabel_14"].FontSize = Enum.FontSize.Size14
 				References["TextLabel_14"].Text = config.Header or "Actions"
+				References["TextLabel_14"].RichText = true
 				References["TextLabel_14"].TextColor3 = Color3.fromRGB(255, 255, 255)
 				References["TextLabel_14"].TextScaled = false
 				References["TextLabel_14"].TextSize = 14
@@ -10143,6 +10172,7 @@ return LPH_JIT_MAX(function()
 				References["TextLabel1"].FontFace = Font.new("rbxasset://fonts/families/SourceSansPro.json", Enum.FontWeight.Regular, Enum.FontStyle.Normal)
 				References["TextLabel1"].FontSize = Enum.FontSize.Size14
 				References["TextLabel1"].Text = config.Description or "Configuration on how to act"
+				References["TextLabel1"].RichText = true
 				References["TextLabel1"].TextColor3 = Color3.fromRGB(154.00000602006912, 164.00000542402267, 178.00000458955765)
 				References["TextLabel1"].TextScaled = false
 				References["TextLabel1"].TextSize = 14
@@ -11461,11 +11491,13 @@ return LPH_JIT_MAX(function()
 						References["TextBox_3"].PlaceholderColor3 = Color3.fromRGB(106.00000128149986, 114.0000008046627, 128.0000075697899)
 						References["TextBox_3"].PlaceholderText = config.PlaceholderText or "Input..."
 						References["TextBox_3"].TextColor3 = Color3.fromRGB(255, 255, 255)
-						References["TextBox_3"].TextScaled = true
+						References["TextBox_3"].TextScaled = false
 						References["TextBox_3"].Text = config.Value or ""
 						References["TextBox_3"].TextSize = 14
-						References["TextBox_3"].TextWrap = true
-						References["TextBox_3"].TextWrapped = true
+						References["TextBox_3"].TextWrap = false
+						References["TextBox_3"].TextWrapped = false
+						References["TextBox_3"].TextTruncate = Enum.TextTruncate.AtEnd
+						References["TextBox_3"].TextYAlignment = Enum.TextYAlignment.Center
 						References["TextBox_3"].TextXAlignment = Enum.TextXAlignment.Left
 						References["TextBox_3"].AnchorPoint = Vector2.new(0, 0.5)
 						References["TextBox_3"].BackgroundColor3 = Color3.fromRGB(255, 255, 255)
@@ -11572,6 +11604,166 @@ return LPH_JIT_MAX(function()
 		BindOwnHoverDescription(self, References[1], config)
 		self:AddAction(References[1])
 	
+		return Object
+	end
+
+	Library.CreateReadout = function(self, config)
+		config = config or {}
+
+		local Text = config.Value
+
+		if type(Text) == "number" then
+			Text = tostring(Text)
+		elseif type(Text) ~= "string" then
+			Text = ""
+		end
+
+		config.Value = Text
+
+		local Object = setmetatable({ config = config }, self)
+		Object.__index = Object
+
+		table.insert(self.Actions, Object)
+
+		local Parent = self.References["Actions"]
+		local PadX = 12
+		local PadY = 11
+		local Gap = 16
+		local Line = 18
+
+		local Row = Instance.new("Frame")
+		Row.Name = "ActionReadout"
+		Row.Visible = self.ParentObject.config.IsSelected
+		Row.BackgroundTransparency = 1
+		Row.BorderSizePixel = 0
+		Row.Active = false
+		Row.LayoutOrder = ResolveActionsLayoutOrder(Object, config, Parent)
+		Row.Size = UDim2.new(1, 0, 0, PadY + Line + PadY)
+		Row.Parent = Parent
+
+		local Title = Instance.new("TextLabel")
+		Title.Name = "Title"
+		Title.FontFace = ActionRowTitleFont
+		Title.Text = config.Text or "Status"
+		Title.RichText = true
+		Title.TextColor3 = Color3.fromRGB(255, 255, 255)
+		Title.TextSize = ActionRowTitleTextSize
+		Title.TextScaled = false
+		Title.TextWrapped = false
+		Title.TextXAlignment = Enum.TextXAlignment.Left
+		Title.TextYAlignment = Enum.TextYAlignment.Top
+		Title.BackgroundTransparency = 1
+		Title.BorderSizePixel = 0
+		Title.Active = false
+		Title.Position = UDim2.fromOffset(PadX, PadY)
+		Title.Size = UDim2.fromOffset(72, Line)
+		Title.Parent = Row
+
+		local Body = Instance.new("TextLabel")
+		Body.Name = "Body"
+		Body.FontFace = BodyFace
+		Body.Text = Text
+		Body.RichText = true
+		Body.TextColor3 = Color3.fromRGB(255, 255, 255)
+		Body.TextSize = 14
+		Body.TextScaled = false
+		Body.TextWrapped = true
+		Body.TextTruncate = Enum.TextTruncate.None
+		Body.TextXAlignment = Enum.TextXAlignment.Left
+		Body.TextYAlignment = Enum.TextYAlignment.Top
+		Body.BackgroundTransparency = 1
+		Body.BorderSizePixel = 0
+		Body.Active = false
+		Body.Position = UDim2.fromOffset(PadX + 72 + Gap, PadY)
+		Body.Size = UDim2.new(1, -(PadX + 72 + Gap + PadX), 0, Line)
+		Body.Parent = Row
+
+		Object.ParentObject = self
+		Object.References = { Row, Title, Body }
+		Object.Signals = {}
+		Object.Threads = {}
+		Object.Offset = PadY + Line + PadY
+
+		local LabelObject = self
+		local Syncing = false
+
+		local SyncReadout = function()
+			if Syncing then
+				return
+			end
+
+			Syncing = true
+
+			local TitleWidth = Title.TextBounds.X
+
+			if TitleWidth < 8 then
+				TitleWidth = 8
+			end
+
+			local BodyLeft = PadX + TitleWidth + Gap
+
+			Title.Position = UDim2.fromOffset(PadX, PadY)
+			Title.Size = UDim2.fromOffset(TitleWidth, Line)
+			Body.Position = UDim2.fromOffset(BodyLeft, PadY)
+			Body.Size = UDim2.new(1, -(BodyLeft + PadX), 0, Line)
+
+			local TextHeight = Body.TextBounds.Y
+
+			if TextHeight < Line then
+				TextHeight = Line
+			end
+
+			Body.Size = UDim2.new(1, -(BodyLeft + PadX), 0, TextHeight)
+
+			local Height = PadY + TextHeight + PadY
+			local Grew = Row.Size.Y.Offset ~= Height
+
+			Row.Size = UDim2.new(1, 0, 0, Height)
+			Object.Offset = Height
+			Syncing = false
+
+			if Grew and LabelObject.UpdateState then
+				LabelObject:UpdateState()
+			end
+		end
+
+		Object.UpdateInput = function(_, value)
+			local Next = value
+
+			if type(Next) == "number" then
+				Next = tostring(Next)
+			elseif type(Next) ~= "string" then
+				Next = ""
+			end
+
+			if config.Value == Next then
+				return
+			end
+
+			config.Value = Next
+			Body.Text = Next
+		end
+
+		Object.SetText = function(_, text)
+			config.Text = text
+			Title.Text = text
+		end
+
+		Object.Get = function()
+			return config.Value
+		end
+
+		Object.CleanUp = function()
+			Object:RemoveAction(Row)
+		end
+
+		Object.Signals[#Object.Signals + 1] = Title:GetPropertyChangedSignal("TextBounds"):Connect(SyncReadout)
+		Object.Signals[#Object.Signals + 1] = Body:GetPropertyChangedSignal("TextBounds"):Connect(SyncReadout)
+
+		BindOwnHoverDescription(self, Row, config)
+		self:AddAction(Row)
+		task.defer(SyncReadout)
+
 		return Object
 	end
 
@@ -12918,6 +13110,7 @@ return LPH_JIT_MAX(function()
 
 		SuffixLabel.Name = "Suffix"
 		SuffixLabel.Text = ""
+		SuffixLabel.RichText = true
 		SuffixLabel.BackgroundTransparency = 1
 		SuffixLabel.BorderSizePixel = 0
 		SuffixLabel.FontFace = NameLabel.FontFace
@@ -12997,7 +13190,7 @@ return LPH_JIT_MAX(function()
 				return
 			end
 
-			local SuffixNatural = MeasureText(Suffix, false)
+			local SuffixNatural = MeasureText(Suffix, true)
 
 			if Token ~= LayoutToken then
 				return
@@ -13315,7 +13508,8 @@ return LPH_JIT_MAX(function()
 
 				for index = 1, #ModeOrder do
 					local ModeName = ModeOrder[index]
-					local SegmentWidth = math.clamp(#ModeName * 7 + 20, 52, 88)
+					local PlainMode = string.gsub(ModeName, "<.->", "")
+					local SegmentWidth = math.clamp(#PlainMode * 7 + 20, 52, 88)
 
 					Total += SegmentWidth
 
@@ -13392,7 +13586,8 @@ return LPH_JIT_MAX(function()
 	
 			for order = 1, #ModeOrder do
 				local ModeName = ModeOrder[order]
-				local TextWidth = math.clamp(#ModeName * 7 + 20, 52, 88)
+				local PlainMode = string.gsub(ModeName, "<.->", "")
+				local TextWidth = math.clamp(#PlainMode * 7 + 20, 52, 88)
 
 				local SegmentButton = Instance.new("ImageButton")
 				SegmentButton.AutoButtonColor = false
@@ -13420,6 +13615,7 @@ return LPH_JIT_MAX(function()
 				SegmentLabel.FontFace = Font.new("rbxasset://fonts/families/SourceSansPro.json", Enum.FontWeight.SemiBold, Enum.FontStyle.Normal)
 				SegmentLabel.FontSize = Enum.FontSize.Size14
 				SegmentLabel.Text = ModeName
+				SegmentLabel.RichText = true
 				SegmentLabel.TextColor3 = Theme.GetPalette().Muted
 				SegmentLabel.TextScaled = true
 				SegmentLabel.TextSize = 14
@@ -13615,6 +13811,7 @@ return LPH_JIT_MAX(function()
 		ChipLabel.BackgroundTransparency = 1
 		ChipLabel.FontFace = Font.new("rbxasset://fonts/families/SourceSansPro.json", Enum.FontWeight.SemiBold, Enum.FontStyle.Normal)
 		ChipLabel.TextSize = 14
+		ChipLabel.RichText = true
 		ChipLabel.TextColor3 = Theme.GetPalette().Text
 		ChipLabel.TextXAlignment = Enum.TextXAlignment.Left
 		ChipLabel.TextTruncate = Enum.TextTruncate.AtEnd
@@ -13695,6 +13892,7 @@ return LPH_JIT_MAX(function()
 		MenuHeader.BackgroundTransparency = 1
 		MenuHeader.FontFace = ChipLabel.FontFace
 		MenuHeader.Text = config.Text or "Dropdown"
+		MenuHeader.RichText = true
 		MenuHeader.TextSize = 13
 		MenuHeader.TextColor3 = Theme.GetPalette().Muted
 		MenuHeader.TextXAlignment = Enum.TextXAlignment.Left
@@ -13786,8 +13984,9 @@ return LPH_JIT_MAX(function()
 		end
 
 		local Measure = function(text)
+			local Plain = string.gsub(text, "<.->", "")
 			local Ok, Width = pcall(function()
-				return TextService:GetTextSize(text, 14, Enum.Font.SourceSansSemibold, Vector2.new(2000, 20)).X
+				return TextService:GetTextSize(Plain, 14, Enum.Font.SourceSansSemibold, Vector2.new(2000, 20)).X
 			end)
 
 			if Ok and type(Width) == "number" then
@@ -14064,6 +14263,7 @@ return LPH_JIT_MAX(function()
 				NameLabel.BackgroundTransparency = 1
 				NameLabel.FontFace = ChipLabel.FontFace
 				NameLabel.Text = Name
+				NameLabel.RichText = true
 				NameLabel.TextSize = 14
 				NameLabel.TextXAlignment = Enum.TextXAlignment.Left
 				NameLabel.TextTruncate = Enum.TextTruncate.AtEnd
@@ -14092,6 +14292,7 @@ return LPH_JIT_MAX(function()
 					SuffixLabel.BackgroundTransparency = 1
 					SuffixLabel.FontFace = ChipLabel.FontFace
 					SuffixLabel.Text = Suffix
+					SuffixLabel.RichText = true
 					SuffixLabel.TextSize = 14
 					SuffixLabel.TextXAlignment = Enum.TextXAlignment.Left
 					SuffixLabel.TextTruncate = Enum.TextTruncate.AtEnd
@@ -14417,6 +14618,7 @@ return LPH_JIT_MAX(function()
 		Body.Name = "Body"
 		Body.FontFace = Font.new("rbxasset://fonts/families/SourceSansPro.json", Enum.FontWeight.Regular, Enum.FontStyle.Normal)
 		Body.Text = config.Text or config.Description or ""
+		Body.RichText = true
 		Body.TextColor3 = Theme.GetPalette().Muted
 		Theme.Listen(function()
 			Body.TextColor3 = Theme.GetPalette().Muted
