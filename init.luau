@@ -80,7 +80,8 @@ return LPH_JIT_MAX(function()
 		  Window   Glass card. Theme "Native" is the default (dark wine fill at 20%
 		           see-through, white hairline border, accent glow in the top-left
 		           corner). Roblox cannot blur what is behind a GUI, so the world shows
-		           through a little. Raise Opacity in Settings for a solid window.
+		           through a little. Lower Settings > Transparency (0% is solid) for a
+		           solid window.
 		  Sidebar  Brand mark (gradient tile + leaf), BrandText, VersionText, tabs.
 		           The selected tab is an accent-to-gold gradient pill.
 		  Top bar  Page title (the selected tab's Text), then search, minimize, close.
@@ -135,6 +136,26 @@ return LPH_JIT_MAX(function()
 
 		A surface blurs only while it, every frame above it, and its ScreenGui are
 		visible. The window's blur fades with the window on minimize and restore.
+
+		TRANSPARENCY (2026-12-16)
+		-------------------------
+		Settings > Transparency is a 0-100% slider (with a box to type the number) for
+		how much of the game shows through the menu: 0% is a solid window, 50% (the
+		default) is the glass look the menu always had, 100% is very clear. It changes
+		the window glass and the panels, fields and buttons drawn on it; the glass
+		themes' faint card wash stays as it is. Saved as "Transparency" in
+		Native/Interface/settings.json. It is separate from Acrylic (the blur).
+		  Library.SetTransparency(percent)  Same setting from a script, and it saves.
+		                                    Library:SetTransparency(30) works too.
+		  Library.GetTransparency() → number 0-100
+		  Theme.SetTransparency(percent, save?, root?) / Theme.GetTransparency()
+		                save = false previews without saving: only the window glass and
+		                bound panels repaint. The next call that saves repaints all.
+		  Theme.ListenTransparency(callback) → stop()  Runs on every change, previews
+		                included, for custom surfaces that should follow the slider.
+		  Theme.SetOpacity("Solid" | "Soft" | "Glass")  Older names, now points on the
+		                slider: Solid 21%, Soft 33%, Glass 50%. Theme.GetOpacity()
+		                returns the nearest of the three.
 
 
 		TREE (Lua objects - PascalCase types, Create* methods)
@@ -331,7 +352,7 @@ return LPH_JIT_MAX(function()
 
 		CONFIG CreateWindow: Parent?, BrandText?, VersionText?, OnSettingsClick? / SettingsCallback?,
 		                     OnCloseClick?, InlineDescriptions?, WindowScaleAnimation?,
-		                     HoverCursor?, Acrylic? / Blur?
+		                     HoverCursor?, Acrylic? / Blur?, PageSlide?
 		  OnCloseClick(window)  The X in the top bar calls this when it is a function.
 		                        Without it, X minimizes like the minimize button (the
 		                        restore chip brings the window back). Nothing is destroyed.
@@ -344,6 +365,11 @@ return LPH_JIT_MAX(function()
 		                        restore chip. The zoom tweens a UIScale, which re-lays
 		                        out every row each frame and stutters on big scripts.
 		                        Read or set it later as Window.ScaleAnimation.
+		  PageSlide             Default false. Switching a tab or sub-tab fades the page
+		                        in. true also slides the page up 10px as before; the
+		                        slide moves every tab's sections (hidden ones too) each
+		                        frame and hitches on big scripts. Read or set it later
+		                        as Window.PageSlide.
 		  HoverCursor           Default false: the mouse keeps the arrow cursor over the
 		                        menu (text boxes keep the text cursor). true lets Roblox
 		                        show its hand cursor over buttons.
@@ -501,7 +527,10 @@ return LPH_JIT_MAX(function()
 		METHOD dropdown:UpdateToggleState() - header + open state
 		METHOD dropdown:UpdateDropdownPanelHeight()
 		METHOD dropdown:UpdateOptions(newOptions, replace?, suffixes?) - add/remove rows.
-		  Row instances are created 5 per frame the first time the dropdown is shown.
+		  Row instances are built after the dropdown is made: up to 5 a frame while its
+		  list is on screen, and in a 0.25 ms slice of each frame (about one row) shared by
+		  every dropdown while it is not (another tab or sub-tab, a folded list). Every row
+		  is built; a list that comes on screen switches to the fast rate.
 		METHOD dropdown:UpdateAllState(state) - bulk option State
 		METHOD dropdown:CleanUp()
 		METHOD dropdown:CreateDropdownOption(config) - alias Library.CreateDropdownOption
@@ -997,8 +1026,8 @@ return LPH_JIT_MAX(function()
 		  Pass OnCloseClick to CreateWindow to do something else, e.g. window:Destroy().
 		Q: Where did the footer (version, ping, sync) go? → It shows in Full mode only.
 		  The window mode uses the top bar instead.
-		Q: The window is see-through? → The Native theme is glass. Raise Opacity in
-		  Settings, or pick the Dark, Midnight, or Graphite theme.
+		Q: The window is see-through? → The Native theme is glass. Lower Settings >
+		  Transparency (0% is solid), or Library.SetTransparency(0) from a script.
 		Q: How do I turn the blur off? → Settings > Acrylic > Off, or Library.SetAcrylic(false)
 		  from the script. Both save. CreateWindow{ Acrylic = false } turns it off for one window.
 
@@ -1098,6 +1127,12 @@ return LPH_JIT_MAX(function()
 		2026-12-16 - A blurred surface stops blurring the frame it, a parent, or its ScreenGui hides. Closed lists and a hidden watermark no longer leave the blur up for a moment.
 		2026-12-16 - Settings > Acrylic (On / Off) switches every blur, saved as "Acrylic". Library.SetAcrylic / GetAcrylic, Window:SetAcrylic, CreateWindow Acrylic = false.
 		2026-12-16 - Acrylic replaces plates and its effect when a game destroys them (it used to error every frame with no blur), and places the plates after every other render step so a late camera move cannot drop the blur for a frame.
+		2026-12-16 - Dropdown rows build in a time slice of each frame shared by every dropdown, lists on screen first, and a new row no longer re-applies the lock state to every row before it. A big script's load dip is shallow and spread over a few seconds instead of deep (690-row test menu, uncapped: 45-52 fps for a second before, 126-176 fps for about three seconds now).
+		2026-12-16 - Settings > Transparency: a 0-100% slider for how see-through the menu is (50% is the old look, 0% solid), saved as "Transparency". Library.SetTransparency / GetTransparency, Theme.SetTransparency / GetTransparency / ListenTransparency. Theme.SetOpacity names map onto it (see TRANSPARENCY).
+		2026-12-16 - Settings > Acrylic Off now saves. "Acrylic" was not in the saved keys, so the switch went back to On after a rejoin.
+		2026-12-16 - Tab and sub-tab switches fade the page in without sliding the whole page list, which hitched on big scripts (worst frame 12.5 ms, 7 ms without). CreateWindow PageSlide = true keeps the slide.
+		2026-12-16 - Rows added to a card queue one re-layout of their sub-tab per frame instead of one each. A big script no longer has a 70-130 ms frame right after it loads.
+		2026-12-16 - The cursor guard listens to each object once. Dropdown rows that scroll out of view and back used to add a listener every time.
 		2026-12-15 - Dropdown rows scrolled out of view park their contents outside the window, so dragging, minimizing and reopening a big script stay smooth.
 		2026-12-15 - The window blur fades with the window on minimize and reopen. The glass tilts away from the sun and moon so it no longer shows a white glint.
 		2026-12-15 - Sections always take the full page width, one per row. A wide window no longer puts two side by side.
@@ -1178,6 +1213,8 @@ return LPH_JIT_MAX(function()
 		NoticeCorner = true,
 		FullMax = true,
 		Blur = true,
+		Acrylic = true,
+		Transparency = true,
 		Watermark = true,
 		WatermarkCorner = true,
 		WindowW = true,
@@ -2988,6 +3025,43 @@ return LPH_JIT_MAX(function()
 		Glass = 0.28,
 	}
 
+	-- Settings > Transparency (0-100, saved as "Transparency"). 50 is the glass look the menu
+	-- always had. The Solid / Soft / Glass names of Theme.SetOpacity are points on the same scale.
+	ThemeData.TransparencyDefault = 50
+	ThemeData.OpacityPercent = {
+		Solid = 21,
+		Soft = 33,
+		Glass = 50,
+	}
+	ThemeData.TransparencyListeners = {}
+
+	-- Added to a surface's own transparency: -0.2 at 0% (the window glass is solid), 0.28 at 50%
+	-- (the old Glass opacity), 0.6 at 100%.
+	ThemeData.TransparencyExtra = function()
+		local Alpha = math.clamp((ThemeData.Current.Transparency or ThemeData.TransparencyDefault) / 100, 0, 1)
+
+		if Alpha <= 0.5 then
+			return -0.2 + Alpha * 0.96
+		end
+
+		return 0.28 + (Alpha - 0.5) * 0.64
+	end
+
+	ThemeData.NearestOpacity = function(percent)
+		local Best, Gap = "Glass", math.huge
+
+		for index = 1, #ThemeData.OpacityOrder do
+			local Name = ThemeData.OpacityOrder[index]
+			local Distance = math.abs(ThemeData.OpacityPercent[Name] - percent)
+
+			if Distance < Gap then
+				Best, Gap = Name, Distance
+			end
+		end
+
+		return Best
+	end
+
 	ThemeData.ScaleMin = 0.25
 	ThemeData.ScaleMax = 1.5
 
@@ -2997,6 +3071,7 @@ return LPH_JIT_MAX(function()
 		Custom = nil,
 		Primary = "Slate",
 		Opacity = "Solid",
+		Transparency = 50,
 		Scale = 1,
 		NoticeCorner = "TopRight",
 		FullMax = false,
@@ -3104,11 +3179,19 @@ return LPH_JIT_MAX(function()
 			ThemeData.Current.WatermarkCorner = WatermarkCornerSaved
 		end
 
-		-- The menu is always glass; Settings no longer has a Window card. Theme.SetOpacity still
-		-- works for scripts that call it. Acrylic (the world blur) is on unless the player turned it
-		-- off in Settings > Acrylic. It saves as "Acrylic": the older "Blur" key is not read, because
-		-- builds without the switch forced the blur on anyway.
-		ThemeData.Current.Opacity = "Glass"
+		-- How see-through the menu is comes from Settings > Transparency ("Transparency", 0-100,
+		-- 50 by default: the glass look). The old "Opacity" key is not read, because builds without
+		-- the slider forced Glass anyway; Theme.SetOpacity names map onto the slider. Acrylic (the
+		-- world blur) is on unless the player turned it off in Settings > Acrylic. It saves as
+		-- "Acrylic": the older "Blur" key is not read, because builds without the switch forced the
+		-- blur on anyway.
+		local TransparencySaved = Save:Get("Transparency")
+
+		if type(TransparencySaved) == "number" and TransparencySaved == TransparencySaved then
+			ThemeData.Current.Transparency = math.clamp(math.floor(TransparencySaved + 0.5), 0, 100)
+		end
+
+		ThemeData.Current.Opacity = ThemeData.NearestOpacity(ThemeData.Current.Transparency)
 		ThemeData.Current.Blur = Save:Get("Acrylic") ~= false
 
 		local WindowWSaved = Save:Get("WindowW")
@@ -3318,7 +3401,7 @@ return LPH_JIT_MAX(function()
 			return math.clamp(base, 0, 0.99)
 		end
 
-		return math.clamp(base + (ThemeData.OpacityExtra[ThemeData.Current.Opacity] or 0), 0, 0.85)
+		return math.clamp(base + ThemeData.TransparencyExtra(), 0, 0.85)
 	end
 
 	Theme.Listen = function(callback)
@@ -3822,6 +3905,10 @@ return LPH_JIT_MAX(function()
 				end
 			end
 
+			-- Objects already listened to. Dropdown rows that option culling parks come back through
+			-- DescendantAdded; they used to get one more listener every time.
+			local Watched = setmetatable({}, { __mode = "k" })
+
 			local Watch = function(item)
 				if item:IsA("UIGridStyleLayout") then
 					-- a sink must never become a list item
@@ -3839,6 +3926,12 @@ return LPH_JIT_MAX(function()
 				end
 
 				Settle(item)
+
+				if Watched[item] then
+					return
+				end
+
+				Watched[item] = true
 
 				item:GetPropertyChangedSignal("Active"):Connect(function()
 					Settle(item)
@@ -3959,16 +4052,75 @@ return LPH_JIT_MAX(function()
 		end
 	end
 
-	Theme.SetOpacity = function(name, root)
+	-- Settings > Transparency: percent 0-100 (0 a solid window, 50 the normal glass, 100 very
+	-- clear). save = false is a live preview for a slider drag: only the window glass and bound
+	-- panels repaint and nothing is written; the next call that saves repaints everything.
+	Theme.GetTransparency = function()
 		ThemeData.Load()
 
-		if ThemeData.OpacityExtra[name] == nil then
+		return ThemeData.Current.Transparency
+	end
+
+	-- callback() runs on every Transparency change, previews included. Returns a stop function.
+	Theme.ListenTransparency = function(callback)
+		local List = ThemeData.TransparencyListeners
+
+		List[#List + 1] = callback
+
+		return function()
+			for index = 1, #List do
+				if List[index] == callback then
+					table.remove(List, index)
+					break
+				end
+			end
+		end
+	end
+
+	Theme.SetTransparency = function(percent, save, root)
+		ThemeData.Load()
+
+		if type(percent) ~= "number" or percent ~= percent then
 			return
 		end
 
-		ThemeData.Current.Opacity = name
-		Save:Set("Opacity", name)
+		local Next = math.clamp(math.floor(percent + 0.5), 0, 100)
+		local Changed = Next ~= ThemeData.Current.Transparency
+
+		ThemeData.Current.Transparency = Next
+		ThemeData.Current.Opacity = ThemeData.NearestOpacity(Next)
+
+		if save == false then
+			if Changed then
+				ThemeData.ApplyBinds()
+
+				local Snapshot = table.clone(ThemeData.TransparencyListeners)
+
+				for index = 1, #Snapshot do
+					local Ok, Error = pcall(Snapshot[index])
+
+					if not Ok then
+						warn("[NativeUI] transparency listener failed:", Error)
+					end
+				end
+			end
+
+			return
+		end
+
+		Save:Set("Transparency", Next)
 		Theme.Apply(root)
+	end
+
+	-- Older names, now points on the Transparency slider: Solid 21%, Soft 33%, Glass 50%.
+	Theme.SetOpacity = function(name, root)
+		ThemeData.Load()
+
+		if ThemeData.OpacityPercent[name] == nil then
+			return
+		end
+
+		Theme.SetTransparency(ThemeData.OpacityPercent[name], true, root)
 	end
 
 	Theme.SetAccent = function(name, root)
@@ -4291,6 +4443,97 @@ return LPH_JIT_MAX(function()
 		Parts.PrimaryButtons = {}
 		Parts.AccentButtons = {}
 		Parts.OpacityButtons = {}
+
+		-- Transparency: how much of the game shows through the menu (Theme.SetTransparency). The
+		-- slider is built like the Size one; a drag previews and the release saves.
+		Parts.TransCard = Parts.Card("Transparency", "How much of the game shows through the menu. 50% is the normal glass look, 0% is a solid window.", 4)
+		Parts.TransRow = Parts.Row(Parts.TransCard, 3, 40)
+		Parts.Trans = {
+			Editing = false,
+			Dragging = false,
+		}
+
+		Parts.Trans.Holder = Instance.new("Frame")
+		Parts.Trans.Holder.BackgroundTransparency = 1
+		Parts.Trans.Holder.BorderSizePixel = 0
+		Parts.Trans.Holder.Size = UDim2.new(1, 0, 1, 0)
+		Parts.Trans.Holder.LayoutOrder = 1
+		Parts.Trans.Holder.ZIndex = 10
+		Parts.Trans.Holder.Parent = Parts.TransRow
+		Parts.FlexFill(Parts.Trans.Holder)
+
+		Parts.Trans.Track = Instance.new("Frame")
+		Parts.Trans.Track.BorderSizePixel = 0
+		Parts.Trans.Track.AnchorPoint = Vector2.new(0, 0.5)
+		Parts.Trans.Track.Position = UDim2.new(0, 8, 0.5, 0)
+		Parts.Trans.Track.Size = UDim2.new(1, -16, 0, 8)
+		Parts.Trans.Track.ZIndex = 10
+		Parts.Trans.Track.Parent = Parts.Trans.Holder
+
+		Parts.Trans.TrackCorner = Instance.new("UICorner")
+		Parts.Trans.TrackCorner.CornerRadius = UDim.new(1, 0)
+		Parts.Trans.TrackCorner.Parent = Parts.Trans.Track
+
+		Parts.Trans.Fill = Instance.new("Frame")
+		Parts.Trans.Fill.BorderSizePixel = 0
+		Parts.Trans.Fill.Size = UDim2.new(0, 0, 1, 0)
+		Parts.Trans.Fill.ZIndex = 11
+		Parts.Trans.Fill.Parent = Parts.Trans.Track
+
+		Parts.Trans.FillCorner = Instance.new("UICorner")
+		Parts.Trans.FillCorner.CornerRadius = UDim.new(1, 0)
+		Parts.Trans.FillCorner.Parent = Parts.Trans.Fill
+
+		Parts.Trans.Knob = Instance.new("Frame")
+		Parts.Trans.Knob.BorderSizePixel = 0
+		Parts.Trans.Knob.AnchorPoint = Vector2.new(0.5, 0.5)
+		Parts.Trans.Knob.Position = UDim2.new(0, 0, 0.5, 0)
+		Parts.Trans.Knob.Size = UDim2.fromOffset(16, 16)
+		Parts.Trans.Knob.ZIndex = 12
+		Parts.Trans.Knob.Parent = Parts.Trans.Track
+
+		Parts.Trans.KnobCorner = Instance.new("UICorner")
+		Parts.Trans.KnobCorner.CornerRadius = UDim.new(1, 0)
+		Parts.Trans.KnobCorner.Parent = Parts.Trans.Knob
+
+		Parts.Trans.Hit = Instance.new("TextButton")
+		Parts.Trans.Hit.Text = ""
+		Parts.Trans.Hit.AutoButtonColor = false
+		Parts.Trans.Hit.BackgroundTransparency = 1
+		Parts.Trans.Hit.Size = UDim2.fromScale(1, 1)
+		Parts.Trans.Hit.ZIndex = 13
+		Parts.Trans.Hit.Parent = Parts.Trans.Holder
+
+		Parts.Trans.Box = Instance.new("TextBox")
+		Parts.Trans.Box.ClearTextOnFocus = false
+		Parts.Trans.Box.FontFace = BodyFace
+		Parts.Trans.Box.TextSize = 16
+		Parts.Trans.Box.TextXAlignment = Enum.TextXAlignment.Center
+		Parts.Trans.Box.PlaceholderText = "50"
+		Parts.Trans.Box.Text = "50%"
+		Parts.Trans.Box.Size = UDim2.fromOffset(72, 40)
+		Parts.Trans.Box.LayoutOrder = 2
+		Parts.Trans.Box.ZIndex = 10
+		Parts.Trans.Box.Parent = Parts.TransRow
+
+		Parts.Trans.BoxCorner = Instance.new("UICorner")
+		Parts.Trans.BoxCorner.CornerRadius = UDim.new(0, 8)
+		Parts.Trans.BoxCorner.Parent = Parts.Trans.Box
+
+		Parts.Trans.BoxStroke = Instance.new("UIStroke")
+		Parts.Trans.BoxStroke.Thickness = 1
+		Parts.Trans.BoxStroke.Parent = Parts.Trans.Box
+
+		Parts.Trans.PercentFromX = function(x)
+			local Left = Parts.Trans.Track.AbsolutePosition.X
+			local Width = Parts.Trans.Track.AbsoluteSize.X
+
+			if Width <= 0 then
+				return Theme.GetTransparency()
+			end
+
+			return math.floor(math.clamp((x - Left) / Width, 0, 1) * 100 + 0.5)
+		end
 
 		Parts.ChoiceButton = function(parent, text, order, key)
 			local Button = Instance.new("TextButton")
@@ -5371,6 +5614,24 @@ return LPH_JIT_MAX(function()
 				Parts.ScaleBox.Text = tostring(math.floor(ThemeData.Current.Scale * 100 + 0.5)) .. "%"
 			end
 
+			local TransAlpha = math.clamp(ThemeData.Current.Transparency / 100, 0, 1)
+
+			Parts.Trans.Track.BackgroundColor3 = Palette.Control
+			Parts.Trans.Track.BackgroundTransparency = Theme.Transparency(0.35)
+			Parts.Trans.Fill.BackgroundColor3 = Accent
+			Parts.Trans.Fill.Size = UDim2.new(TransAlpha, 0, 1, 0)
+			Parts.Trans.Knob.BackgroundColor3 = Palette.Text
+			Parts.Trans.Knob.Position = UDim2.new(TransAlpha, 0, 0.5, 0)
+			Parts.Trans.Box.TextColor3 = Palette.Text
+			Parts.Trans.Box.BackgroundColor3 = Palette.Window:Lerp(Palette.Page, 0.35)
+			Parts.Trans.Box.BackgroundTransparency = Theme.Transparency(0.22)
+			Parts.Trans.BoxStroke.Color = Palette.SectionStroke
+			Parts.Trans.BoxStroke.Transparency = 0.35
+
+			if not Parts.Trans.Editing then
+				Parts.Trans.Box.Text = tostring(ThemeData.Current.Transparency) .. "%"
+			end
+
 			Parts.AutoLabel.TextColor3 = Palette.Text
 			Parts.SaveNowLabel.TextColor3 = Palette.Text
 			Parts.ResetLabel.TextColor3 = Palette.Text
@@ -5478,6 +5739,11 @@ return LPH_JIT_MAX(function()
 			Parts.PointerY = input.Position.Y
 			Parts.SyncHover(Parts.PointerX, Parts.PointerY)
 
+			if Parts.Trans.Dragging then
+				Theme.SetTransparency(Parts.Trans.PercentFromX(input.Position.X), false)
+				Refresh()
+			end
+
 			if not Parts.ScaleDragging then
 				return
 			end
@@ -5496,6 +5762,12 @@ return LPH_JIT_MAX(function()
 				Parts.ScaleDragTrack = nil
 				-- written once on release, not on every step of the drag
 				Theme.SetScale(Theme.GetScale())
+			end
+
+			if Parts.Trans.Dragging then
+				Parts.Trans.Dragging = false
+				-- saved, and every control repainted, once on release
+				Theme.SetTransparency(Theme.GetTransparency(), true, screenGui)
 			end
 		end))
 
@@ -5526,6 +5798,34 @@ return LPH_JIT_MAX(function()
 
 			if Number then
 				Theme.SetScale(Number / 100)
+			end
+
+			Refresh()
+		end)
+
+		Parts.Trans.Hit.InputBegan:Connect(function(input)
+			if input.UserInputType ~= Enum.UserInputType.MouseButton1 and input.UserInputType ~= Enum.UserInputType.Touch then
+				return
+			end
+
+			Parts.Trans.Dragging = true
+			Theme.SetTransparency(Parts.Trans.PercentFromX(input.Position.X), false)
+			Refresh()
+		end)
+
+		Parts.Trans.Box.Focused:Connect(function()
+			Parts.Trans.Editing = true
+			Parts.Trans.Box.Text = tostring(Theme.GetTransparency())
+			Parts.Trans.Box.CursorPosition = #Parts.Trans.Box.Text + 1
+		end)
+
+		Parts.Trans.Box.FocusLost:Connect(function()
+			Parts.Trans.Editing = false
+
+			local Number = tonumber((Parts.Trans.Box.Text:gsub("[^%d%.]", "")))
+
+			if Number then
+				Theme.SetTransparency(Number, true, screenGui)
 			end
 
 			Refresh()
@@ -9260,11 +9560,23 @@ return LPH_JIT_MAX(function()
 				})
 			end
 
-			Shell.PageScroll.Position = UDim2.new(0, 15, 0, Look.SkinTopHeight + 10)
-			SmoothTween(Shell.PageScroll, Settle, {
-				Position = UDim2.new(0, 15, 0, Look.SkinTopHeight),
-			})
+			-- The page list holds every tab's sections, hidden ones too, so sliding it re-placed
+			-- all of them each frame and hitched on big scripts. The fade above is free; the
+			-- slide is opt-in (CreateWindow PageSlide = true, or Window.PageSlide = true).
+			if Object.PageSlide then
+				Shell.PageScroll.Position = UDim2.new(0, 15, 0, Look.SkinTopHeight + 10)
+				SmoothTween(Shell.PageScroll, Settle, {
+					Position = UDim2.new(0, 15, 0, Look.SkinTopHeight),
+				})
+			else
+				SmoothTween(Shell.PageScroll, TweenInfo.new(0), {
+					Position = UDim2.new(0, 15, 0, Look.SkinTopHeight),
+				})
+				Shell.PageScroll.Position = UDim2.new(0, 15, 0, Look.SkinTopHeight)
+			end
 		end
+
+		Object.PageSlide = config.PageSlide == true
 
 		Object.Skin = {
 			TopBar = Look.TopBar,
@@ -9412,6 +9724,16 @@ return LPH_JIT_MAX(function()
 
 		Look.PaintSkin()
 		ThemeListenFor(Object, Look.PaintSkin)
+
+		-- a Settings > Transparency drag repaints only the glass, not every control
+		Look.PaintGlass = function()
+			local Palette = Theme.GetPalette()
+			local Base = Look.BlurWanted() and (Palette.BlurTransparency or 0.2) or (Palette.WindowTransparency or 0.08)
+
+			Look.SkinBackdrop.BackgroundTransparency = Theme.Transparency(Base)
+		end
+
+		Object.Signals[#Object.Signals + 1] = { Disconnect = Theme.ListenTransparency(Look.PaintGlass) }
 		-- Full max chrome, section columns, restore chip.
 		local Chrome = {}
 		Chrome.ChromeSnap = nil
@@ -14648,6 +14970,9 @@ return LPH_JIT_MAX(function()
 		return Object
 	end
 	
+	-- sub-tabs with a label re-layout already queued for the next frame (see Label AddAction)
+	Helpers.RelayoutPending = setmetatable({}, { __mode = "k" })
+
 	Library.CreateLabel = function(self, config)
 		config = config or {}
 		
@@ -15193,8 +15518,25 @@ return LPH_JIT_MAX(function()
 				end)
 			end
 
+			-- One pass per sub-tab per frame: every row added used to queue its own pass over every
+			-- card in the sub-tab, and a big script ran hundreds of them in the frame after it loaded.
+			local Pending = Helpers.RelayoutPending
+			local Key = self.ParentObject
+
+			if Key ~= nil then
+				if Pending[Key] then
+					return
+				end
+
+				Pending[Key] = true
+			end
+
 			task.defer(function()
 				RunService.Heartbeat:Wait()
+
+				if Key ~= nil then
+					Pending[Key] = nil
+				end
 
 				local SectionOption = self.ParentObject
 
@@ -17534,6 +17876,72 @@ return LPH_JIT_MAX(function()
 		end
 	end
 
+	-- Dropdown row building (2026-12-16). Every dropdown builds its rows a few per frame after it
+	-- is made. They now share a time slice of each frame: a list on screen gets up to 5 rows a frame
+	-- within 3 ms (at least one row, so it never stalls), and lists that cannot be seen (another
+	-- tab or sub-tab, a folded list) build in what is left of 0.25 ms, about one row a frame, so
+	-- building them in the background stays inside a 240 fps frame. Every row is still built.
+	Helpers.RowBudget = {
+		Spent = 0,
+		Users = 0,
+		Link = nil,
+		ShownSlice = 0.003,
+		HiddenSlice = 0.00025,
+	}
+
+	do
+		local Budget = Helpers.RowBudget
+
+		Budget.Acquire = function()
+			Budget.Users += 1
+
+			if not Budget.Link then
+				-- before this frame's resumed threads run, so each frame starts with a full slice
+				Budget.Link = RunService.RenderStepped:Connect(function()
+					Budget.Spent = 0
+				end)
+			end
+		end
+
+		Budget.Release = function()
+			Budget.Users = math.max(0, Budget.Users - 1)
+
+			if Budget.Users == 0 and Budget.Link then
+				Budget.Link:Disconnect()
+				Budget.Link = nil
+				Budget.Spent = 0
+			end
+		end
+
+		-- true when `gui` and every frame above it are visible and its ScreenGui is on
+		Budget.Shown = function(gui)
+			local Node = gui
+
+			while Node do
+				if Node:IsA("LayerCollector") then
+					return Node.Enabled
+				end
+
+				if Node:IsA("GuiObject") and not Node.Visible then
+					return false
+				end
+
+				Node = Node.Parent
+			end
+
+			return false
+		end
+
+		-- may one more row be built this frame? `created` is how many this list built this frame
+		Budget.Take = function(shown, created)
+			if shown then
+				return created == 0 or Budget.Spent < Budget.ShownSlice
+			end
+
+			return Budget.Spent < Budget.HiddenSlice
+		end
+	end
+
 	Library.CreateDropdown = function(self, config)
 		config = config or {}
 
@@ -18187,25 +18595,31 @@ return LPH_JIT_MAX(function()
 			local Token = self.OptionBuildToken
 
 			task.spawn(function()
+				Helpers.RowBudget.Acquire()
 
 				while self.OptionBuildToken == Token do
 					if not References["ActionDropdown"].Visible then
 						break
 					end
 
+					-- the option list itself (hidden while folded or on another page)
+					local Shown = Helpers.RowBudget.Shown(References["ActionDropdown2"])
 					local Created = 0
+					local Waiting = false
 
 					for Order = 1, #self.SortedOptions do
-						if Created >= DropdownOptionsPerFrame then
-							break
-						end
-
 						local StateData = self.SortedOptions[Order]
 
 						if self.OptionsLookUp[StateData.option] ~= nil then
 							continue
 						end
 
+						if Created >= DropdownOptionsPerFrame or not Helpers.RowBudget.Take(Shown, Created) then
+							Waiting = true
+							break
+						end
+
+						local Started = os.clock()
 						local State = self.ConfigOptions[StateData.option]
 
 						if typeof(State) ~= "boolean" then
@@ -18223,19 +18637,21 @@ return LPH_JIT_MAX(function()
 						self.OptionsLookUp[StateData.option] = OptionObject
 						ApplyOptionSearch(OptionObject)
 						Created += 1
+						Helpers.RowBudget.Spent += os.clock() - Started
 					end
 
-					if Created == 0 then
+					if Created == 0 and not Waiting then
 						break
 					end
 
-					if config.FitDropdownHeight then
+					if Created > 0 and config.FitDropdownHeight then
 						self:UpdateDropdownPanelHeight()
 					end
 
 					task.wait()
 				end
 
+				Helpers.RowBudget.Release()
 
 				if self.OptionBuildToken == Token then
 					self.OptionBuildRunning = false
@@ -18771,6 +19187,12 @@ return LPH_JIT_MAX(function()
 		return Object
 	end
 	
+	-- shared by every dropdown row (Font values never change, so one of each is enough)
+	Helpers.OptionFonts = {
+		Idle = Font.new("rbxasset://fonts/families/Nunito.json", Enum.FontWeight.SemiBold, Enum.FontStyle.Normal),
+		Chosen = Font.new("rbxasset://fonts/families/Nunito.json", Enum.FontWeight.Bold, Enum.FontStyle.Normal),
+	}
+
 	Library.CreateDropdownOption = function(self, config)
 		config = config or {}
 		
@@ -18799,7 +19221,7 @@ return LPH_JIT_MAX(function()
 			References["ActionToggle_2"].Name = "ActionToggle" -- Frame
 			References["ActionToggle_2"].Parent = Parent -- StarterGui.ScreenGui.CanvasGroup.Page.ScrollingFrame.SectionFrame.Actions.ActionDropdown2.ScrollingFrame.ActionToggle
 			do
-				References["TextLabel_11"].FontFace = Font.new("rbxasset://fonts/families/Nunito.json", Enum.FontWeight.SemiBold, Enum.FontStyle.Normal)
+				References["TextLabel_11"].FontFace = Helpers.OptionFonts.Idle
 				References["TextLabel_11"].FontSize = Enum.FontSize.Size14
 				References["TextLabel_11"].Text = config.Text or "Option"
 				References["TextLabel_11"].RichText = true
@@ -19079,8 +19501,10 @@ return LPH_JIT_MAX(function()
 		})
 	
 		local Hovered = false
-		local OptionFontIdle = Font.new("rbxasset://fonts/families/Nunito.json", Enum.FontWeight.SemiBold, Enum.FontStyle.Normal)
-		local OptionFontChosen = Font.new("rbxasset://fonts/families/Nunito.json", Enum.FontWeight.Bold, Enum.FontStyle.Normal)
+		local OptionFontIdle = Helpers.OptionFonts.Idle
+		local OptionFontChosen = Helpers.OptionFonts.Chosen
+		-- true while the row is being built: its first look is set straight, not tweened
+		local Building = true
 
 		-- idle rows have no fill; hover is a faint white wash; the chosen row is a red glass wash with a check
 		local PaintOption = function()
@@ -19090,7 +19514,12 @@ return LPH_JIT_MAX(function()
 			local Hit = References["InputBox_8"]
 
 			Hit.BackgroundColor3 = On and Accent or Color3.new(1, 1, 1)
-			SmoothTween(Hit, EaseFast, { BackgroundTransparency = On and 0.83 or (Hovered and 0.945 or 1) })
+
+			if Building then
+				Hit.BackgroundTransparency = On and 0.83 or 1
+			else
+				SmoothTween(Hit, EaseFast, { BackgroundTransparency = On and 0.83 or (Hovered and 0.945 or 1) })
+			end
 
 			References["SoftStroke"].Color = Accent
 			References["SoftStroke"].Transparency = On and 0.72 or 1
@@ -19271,10 +19700,14 @@ return LPH_JIT_MAX(function()
 			Object.Signals[#Object.Signals + 1] = signal
 		end
 	
-		if Object.ParentObject.UpdateLockState then
+		-- A new row starts unlocked, so only a locked dropdown has anything to apply. The full
+		-- UpdateLockState went over every row built so far, once per new row.
+		if Object.ParentObject.UpdateLockState and Object.ParentObject.config.Locked == true then
 			Object.ParentObject:UpdateLockState()
 		end
-	
+
+		Building = false
+
 		return Object
 	end
 	
@@ -22347,6 +22780,20 @@ return LPH_JIT_MAX(function()
 	end
 	Library.GetAcrylic = function()
 		return Theme.GetBlur()
+	end
+	-- Settings > Transparency from a script (saved): 0 a solid window, 50 the normal glass, 100
+	-- very clear. Library.SetTransparency(30) and Library:SetTransparency(30) both work.
+	Library.SetTransparency = function(first, second)
+		local Percent = first
+
+		if type(first) == "table" then
+			Percent = second
+		end
+
+		Theme.SetTransparency(Percent)
+	end
+	Library.GetTransparency = function()
+		return Theme.GetTransparency()
 	end
 	Library.IsAutoSaveEnabled = Persist.IsAutoSaveEnabled
 	Library.SaveConfig = Persist.SaveFeatureConfig
