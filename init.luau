@@ -37,6 +37,22 @@ return LPH_JIT_MAX(function()
 		Library.SetAutoSave(false) keeps later edits until Library.SaveConfig()
 		or the Settings Save button. Auto Save starts off. Library.IsAutoSaveEnabled() reads the switch.
 
+		STRUCTURE (200-local limit)
+		Luau compiles a function only while it has at most 200 locals in scope at once.
+		Some executors count every declared local, so the big functions keep most of
+		their state in tables instead of separate locals:
+		  Library body     Persist (state.json, Auto Save), Runtime (owned connections),
+		                   Helpers (hover tips, input events, glows), ThemeData (Theme.*
+		                   tables and state), Rows (row sizes, label layout, lock overlay).
+		                   The most used helpers stay plain locals: SmoothTween, EaseFast,
+		                   EaseSmooth, CreateTween, ClickEvent, HoverEvent, AccentColor, ...
+		  CreateWindow     Shell, Status, Look, Chrome, Search, Picker, SettingsUi. These
+		                   are made per window, so each window has its own.
+		  Theme.Mount      Parts (the settings page).
+		New code: put new top-level values in the matching table (Look.NewThing = ...),
+		or inside a do ... end block, not as another local at the top of these functions.
+		The biggest function peaks under 90 locals, so there is plenty of room.
+
 		INDEX (Ctrl+F keyword)
 		----------------------
 		Destroy CleanUp SetLocked UpdateLockState SetAutoSave SaveConfig OnSettingsReset Maximize Minimize SetFullMax Updated
@@ -51,7 +67,75 @@ return LPH_JIT_MAX(function()
 		CreateButton CreateToggle CreateSlider CreateInput CreateReadout CreateColorPicker CreateDropdown
 		CreateDropdownOption CreateMiniDropdown CreateMode CreateNotification CreateSeparator CreateParagraph
 		SetText SetState SetValue SetSelected SetVisible SetHeader SetDescription
+		SetAcrylic GetAcrylic SetBlur Acrylic Blur ACRYLIC
 		OnWindowVisibilityChanged OnSettingsClick
+		SetPageTitle SetCollapsed SetButtonText OnCloseClick InlineDescriptions ButtonText Collapsed Skin NATIVE SKIN
+
+		NATIVE SKIN (2026-12-15)
+		------------------------
+		The default look. Nothing in the object tree or the Create* calls changed, so
+		scripts written for the older look run as they are. Everything below is either
+		automatic or an optional field you can leave out.
+
+		  Window   Glass card. Theme "Native" is the default (dark wine fill at 20%
+		           see-through, white hairline border, accent glow in the top-left
+		           corner). Roblox cannot blur what is behind a GUI, so the world shows
+		           through a little. Raise Opacity in Settings for a solid window.
+		  Sidebar  Brand mark (gradient tile + leaf), BrandText, VersionText, tabs.
+		           The selected tab is an accent-to-gold gradient pill.
+		  Top bar  Page title (the selected tab's Text), then search, minimize, close.
+		           Search opens as a field in the top bar and closes when it is empty
+		           and loses focus. The footer status bar only shows in Full mode.
+		  Pills    Section options (CreateSectionOption) are round pills. The selected
+		           one is accent tinted with an accent outline. Pills that do not fit on
+		           one line wrap onto the next, and the section grows to hold them.
+		  Cards    Each CreateLabel is a rounded card: chevron, Header, a count badge
+		           with the item count, then the rows with hairlines between them.
+		           Click the header to fold or unfold the card (Label:SetCollapsed).
+		  Rows     Title on the left, control on the right. A row's Description, when
+		           set, is a second, quieter line under the title (see CreateWindow
+		           InlineDescriptions). Hover shows the full text when the line is cut.
+		  Controls Switch is a pill with a gradient when on. Slider is a gradient bar
+		           with a white knob and the value on the right. Mode is a segmented
+		           strip with a gradient on the chosen segment. Button is a gradient
+		           pill sized to its text (ButtonText). Mini dropdown is a field with
+		           the value and a chevron. Colour is the hex text plus a swatch.
+		  Toasts   Glass card, gradient icon tile, gradient time bar.
+
+		Fonts are Nunito. Palette keys added: Popover (menus and popovers that must be
+		solid) and Faint (third level text). Other themes fall back to Section and
+		Muted when they do not define them.
+
+		ACRYLIC (2026-12-16)
+		--------------------
+		Acrylic blurs the 3D world behind the window, the color picker popover, open
+		mini dropdown lists, and the watermark pill. Roblox cannot blur other GUI, only
+		the world. It works with thin glass plates just in front of the camera and one
+		near-only DepthOfFieldEffect named NativeAcrylic in the camera.
+
+		  Switch        Settings > Acrylic (On / Off). On by default. Saved as "Acrylic"
+		                in Native/Interface/settings.json. Off turns every blur off
+		                right away and gives the game its own depth of field back.
+		  Library.SetAcrylic(enabled)   Same switch from a script, and it saves.
+		                                Library:SetAcrylic(false) works too.
+		  Library.GetAcrylic() → boolean
+		  Theme.SetBlur(enabled, root?) / Theme.GetBlur()  The same switch (older names).
+		  CreateWindow{ Acrylic = false } or { Blur = false }  This window never blurs.
+		                The watermark and popups still follow the global switch.
+		  Window:SetAcrylic(enabled) / Window:SetBlur(enabled)  Change it later for
+		                this window only.
+
+		Game depth of field: Roblox merges every enabled DepthOfFieldEffect into one,
+		so a game effect left on next to NativeAcrylic would blur the whole scene.
+		While anything is blurred, the other effects in Lighting and the camera are
+		kept off, checked every frame, so a game that switches its own back on (Fisch
+		does) cannot blur the screen. The moment nothing is blurred (window minimized
+		and watermark off or hidden, or Acrylic Off) NativeAcrylic turns off and the
+		game's effects come back.
+
+		A surface blurs only while it, every frame above it, and its ScreenGui are
+		visible. The window's blur fades with the window on minimize and restore.
+
 
 		TREE (Lua objects - PascalCase types, Create* methods)
 		----------------------------------------------------
@@ -131,13 +215,17 @@ return LPH_JIT_MAX(function()
 		Call: node:Destroy()
 
 		Steps:
+		  0. Return at once if the node was already destroyed (flag __Destroyed)
 		  1. node:CleanUp() if CleanUp exists
-		  2. Recurse first child list: Actions | Labels | SectionOptions |
-		     Sections | Tabs | Windows - each child CleanUp() then Destroy()
-		  3. Destroy every Instance in node.References
-		  4. Disconnect every entry in node.Signals
+		  2. Recurse every child list the node has: Actions, Labels, SectionOptions,
+		     Sections, Tabs, Windows - each child's Destroy() (which runs its CleanUp)
+		  3. Disconnect every entry in node.Signals (connections, and theme
+		     listeners added with ThemeListenFor)
+		  4. Destroy every Instance in node.References
 		  5. task.cancel threads in node.Threads (when coroutine status allows)
-		  6. table.clear References, Signals, Threads
+		  6. Root only: disconnect the connections this copy of the library made,
+		     stop keybind input, clear GlobalInstances
+		  7. table.clear References, Signals, Threads
 
 		Notifications call Destroy after Duration or action button click.
 
@@ -241,7 +329,36 @@ return LPH_JIT_MAX(function()
 
 		Fields: Tabs[], Notifications[], SearchSuggestPanel, SearchFilteredInstances
 
-		CONFIG CreateWindow: Parent?, BrandText?, VersionText?, OnSettingsClick? / SettingsCallback?
+		CONFIG CreateWindow: Parent?, BrandText?, VersionText?, OnSettingsClick? / SettingsCallback?,
+		                     OnCloseClick?, InlineDescriptions?, WindowScaleAnimation?,
+		                     HoverCursor?, Acrylic? / Blur?
+		  OnCloseClick(window)  The X in the top bar calls this when it is a function.
+		                        Without it, X minimizes like the minimize button (the
+		                        restore chip brings the window back). Nothing is destroyed.
+		  InlineDescriptions    Default true. Rows created after this window show their
+		                        Description as a second line under the title. false keeps
+		                        the older behaviour: Description is only a hover tip.
+		  WindowScaleAnimation  Default false. Minimize fades the window out while it
+		                        slides 8px down, and restore fades it in while it rises
+		                        10px. true brings back the zoom into and out of the
+		                        restore chip. The zoom tweens a UIScale, which re-lays
+		                        out every row each frame and stutters on big scripts.
+		                        Read or set it later as Window.ScaleAnimation.
+		  HoverCursor           Default false: the mouse keeps the arrow cursor over the
+		                        menu (text boxes keep the text cursor). true lets Roblox
+		                        show its hand cursor over buttons.
+		  Acrylic / Blur        Default true. false: this window never blurs the world
+		                        behind it. Window:SetAcrylic(bool) changes it later.
+		                        The player's Settings > Acrylic switch (Library.SetAcrylic)
+		                        turns it off for every window. See ACRYLIC.
+		Hover tips: a row or card tip hides when the mouse leaves it, and also when the
+		  row scrolls out of view, its card folds, its page hides, or the window minimizes.
+		METHOD Window:GetHoverTipOwner() - the GuiObject whose tip is showing, or nil.
+		METHOD Window.SetPageTitle(text) - top bar title. Tabs call it when selected;
+		  Settings sets "Settings". Call it after a tab switch to show something else.
+		FIELD Window.Skin - { TopBar, Title, Mark, SettingsGradient } instances of the
+		  Native chrome, for scripts that want to restyle them. May be nil on older builds.
+
 		METHOD Library.OnWindowVisibilityChanged - local signal; :Fire(window, visible) from Maximize/Minimize
 		METHOD Window:SetVisible(bool) - Maximize or Minimize wrapper
 		METHOD search keyboard - Up/Down highlight, Enter navigate, Escape dismiss suggest panel
@@ -264,6 +381,12 @@ return LPH_JIT_MAX(function()
 		================================================================
 		No methods. Children: SectionOptions[]
 
+		CONFIG: WrapOptions? - default true. Pills that do not fit on one line wrap onto
+		  more lines and the section grows to hold them. false keeps the old single
+		  line that scrolls sideways.
+		FIELD section.OptionsExtra - extra height in px the wrapped pill lines add (0
+		  when they fit on one line).
+
 		================================================================
 		SECTION OPTION (CreateSectionOption return)
 		================================================================
@@ -282,8 +405,16 @@ return LPH_JIT_MAX(function()
 		METHOD label:AddAction(instance) - track row for layout
 		METHOD label:RemoveAction(instance) - untrack (CleanUp)
 
-		CONFIG: Header?, Description?, LayoutOrder?
+		METHOD label:SetCollapsed(collapsed) - true folds the card to its header, false
+		  opens it. Clicking the header does the same. The chevron points up when open.
+		FIELD label.Collapsed - current fold state (boolean).
+
+		CONFIG: Header?, Description?, LayoutOrder?, Collapsed?
+		  Collapsed   true builds the card folded. Default false (open).
+		  The count badge beside Header is #label.Actions (every row, paragraph and
+		  separator added to the card). It updates as items are added.
 		Children: Actions[] (control objects)
+
 
 		================================================================
 		BUTTON (CreateButton return)
@@ -294,7 +425,13 @@ return LPH_JIT_MAX(function()
 		METHOD button:SetLocked / UpdateLockState - if lock attached
 		Optional keybind chip (AttachKeybind)
 
-		CONFIG: Text, Callback()?, LayoutOrder?, Locked?, LockReason?
+		METHOD button:SetButtonText(text) - label on the button face; nil or "" = "Click"
+		METHOD button:SetDescription(text) - see Shared row field Description
+
+		CONFIG: Text, Callback()?, LayoutOrder?, Locked?, LockReason?, ButtonText?, Description?
+		  ButtonText  Label on the button face, e.g. "Sell all". Default "Click".
+		              The face grows with the text up to 110 px, then cuts with "...".
+
 
 		================================================================
 		TOGGLE (CreateToggle return)
@@ -304,7 +441,7 @@ return LPH_JIT_MAX(function()
 		METHOD toggle:CleanUp()
 		METHOD toggle:SetLocked / UpdateLockState
 
-		CONFIG: Text, State?, Default?, Callback(state)?, LayoutOrder?, Locked?, LockReason?
+		CONFIG: Text, State?, Default?, Callback(state)?, LayoutOrder?, Locked?, LockReason?, Description?
 		Build: if Locked and State true → forced false + deferred Callback(false)
 
 		================================================================
@@ -370,10 +507,29 @@ return LPH_JIT_MAX(function()
 		METHOD dropdown:CreateDropdownOption(config) - alias Library.CreateDropdownOption
 		METHOD dropdown:SetSelected(optionName, fireCallback?) - checks that key
 		METHOD dropdown:SetLocked / UpdateLockState
+		METHOD dropdown:SetCollapsed(collapsed) - hide (true) or show (false) the option list
+		METHOD dropdown:IsCollapsed() -> boolean
 
 		CONFIG: Text, Options?, Suffixes?, State?, Callback(optionName, state, all)?,
 		        MultiSelect?, FitDropdownHeight?, MaxDropdownHeight?,
-		        Locked?, LockReason?, LayoutOrder?, StateKey?
+		        Locked?, LockReason?, LayoutOrder?, StateKey?, Collapsed?, Style?
+
+		State: the box left of the search field turns the dropdown on and off. It is
+		a mini (16px) version of the CreateToggle glass checkbox (accent fill, red
+		edge, soft glow, centered tick) with a 26px click area. The field around it
+		matches the CreateMiniDropdown chip (light glass, 34px, 10px corners);
+		Style = "Switch" (or Library.ToggleStyle = "Switch") keeps the sliding switch.
+		The callback still gets ("__toggle", state, all) when it is clicked.
+
+		Collapsed: the chevron at the right of the search field hides and shows
+		the option list (the section shrinks to the header row). Collapsed = true
+		starts it hidden. Clicking into the search field opens it again. The
+		collapsed state is not saved; options, State and the callback are unchanged.
+
+		Rows use the Soft list look (same as CreateMiniDropdown): the whole row
+		clicks, the chosen row gets an accent wash, outline and a check on the
+		right, names truncate with "...". The default panel height fits whole rows:
+		4 rows (single-select) or 3 rows above the Select All footer (MultiSelect).
 
 		Options is { [optionName] = boolean } only. optionName is the data name.
 		It is the callback's first argument, the ConfigOptions key, the search
@@ -466,6 +622,13 @@ return LPH_JIT_MAX(function()
 
 		Callback(optionName, enabled, allOptions). Single-select passes enabled true.
 
+		Look: a field with the current choice on the left and a chevron on the right
+		("None" is drawn quieter). The open list is a solid card. With 5 or more
+		options its header is a filter box: typing hides rows whose name and suffix
+		do not contain the text. The box clears when the list closes. Fewer options
+		show the dropdown name instead. The chosen row is accent tinted with a check.
+
+
 		================================================================
 		MODE (CreateMode return)
 		================================================================
@@ -491,6 +654,13 @@ return LPH_JIT_MAX(function()
 		CONFIG quick reference (Create* tables)
 		================================================================
 		See sections above for each type. Shared: Locked, LockReason, LayoutOrder.
+		Shared row field Description? (Button, Toggle, Slider, Input, ColorPicker, Mode,
+		MiniDropdown): one quiet line under the row title, cut with "..." when long.
+		The row grows from 58 to 74 px to fit it. Hover (or long press) shows the full
+		text only when the line is cut. object:SetDescription(text) changes it later;
+		nil or "" removes the line and the row shrinks back. CreateDropdown keeps
+		Description as a hover tip only (its header row already holds the list switch).
+
 		LockReason non-empty ⇒ Locked true at build (ApplyActionLock).
 		Dropdown Options values are booleans. Row decorations go in Suffixes on
 		the same CreateDropdown config, never in the option key.
@@ -820,6 +990,18 @@ return LPH_JIT_MAX(function()
 		Q: Reset script? → Settings puts every feature back to its default and writes both saves. Menu colors stay.
 		  Library.SetAutoSave(false) is the same switch as Settings. Library.SaveConfig() writes state.json now.
 		  A row keeps an explicit State or Value you passed in. Leave those nil, and set Default, when that row should come back from state.json.
+		Q: Row descriptions now show under the title. How do I get the old hover-only tips?
+		  → CreateWindow({ InlineDescriptions = false, ... }). Rows built after that keep
+		    Description as a hover tip only.
+		Q: The X button only hides the window? → That is the default (same as minimize).
+		  Pass OnCloseClick to CreateWindow to do something else, e.g. window:Destroy().
+		Q: Where did the footer (version, ping, sync) go? → It shows in Full mode only.
+		  The window mode uses the top bar instead.
+		Q: The window is see-through? → The Native theme is glass. Raise Opacity in
+		  Settings, or pick the Dark, Midnight, or Graphite theme.
+		Q: How do I turn the blur off? → Settings > Acrylic > Off, or Library.SetAcrylic(false)
+		  from the script. Both save. CreateWindow{ Acrylic = false } turns it off for one window.
+
 		Q: Dropdown label shows a price but buy/save uses the wrong name?
 		  → The price was put in the option key. Keep the key as the catalog name
 		    and pass Suffixes on the same CreateDropdown config. SelectedOption
@@ -898,6 +1080,39 @@ return LPH_JIT_MAX(function()
 		2026-12-14 - CreateReadout is a status line: title on the left, wrapping text on the right. It is not a text box.
 		2026-12-14 - Caller text is rich text: brand, version, tabs, section names, label titles and descriptions, row titles, paragraphs, readouts, option names, suffixes, mode names, lock reasons, toasts, search hits, and hover tips. Typed boxes stay plain.
 		2026-12-14 - CreateLabel title width uses the card width after the menu scale, so a long header fits instead of wrapping in a short box.
+		2026-12-15 - Native skin: Native theme is the default (glass window, accent glow, Nunito). Palette keys Popover and Faint. Dark, Midnight, Graphite kept.
+		2026-12-15 - Window chrome: brand mark, gradient tab pills, top bar with page title, search, minimize, close. Footer shows in Full mode only.
+		2026-12-15 - CreateWindow OnCloseClick(window) for the X button (default minimizes). Window.SetPageTitle(text). Window.Skin.
+		2026-12-15 - Section options are round pills. CreateLabel is a card with chevron, count badge, row hairlines. Header click folds it. CreateLabel Collapsed, label:SetCollapsed.
+		2026-12-15 - Rows are 58 px. Row Description shows as a second line under the title (row 74 px). CreateWindow InlineDescriptions = false keeps hover-only tips. object:SetDescription.
+		2026-12-15 - Switch, slider, mode, toast tile and bar use the accent-to-gold gradient. Switch off is a faint white track.
+		2026-12-15 - CreateButton is a gradient pill sized to ButtonText (default "Click"), no cursor icon. button:SetButtonText.
+		2026-12-15 - CreateMiniDropdown is a field with a chevron. List rows are 40 px with a check on the chosen one. 5+ options get a filter box.
+		2026-12-15 - CreateColorPicker shows the hex as quiet text and a 32 px swatch on the right. The hex is still editable.
+		2026-12-15 - Key chips are 28 px tall and sit beside the switch or button instead of over it.
+		2026-12-15 - Minimize and restore fade and slide instead of zooming, so big scripts do not stutter. CreateWindow WindowScaleAnimation = true keeps the zoom.
+		2026-12-15 - Hover tips clear when the row scrolls away, its card folds, its page hides, or the window minimizes. Window:GetHoverTipOwner.
+		2026-12-15 - Section option pills wrap onto more lines when they do not fit, so every pill can be seen and clicked. CreateSection WrapOptions = false keeps the sideways scroller.
+		2026-12-16 - Library body, CreateWindow and Theme.Mount keep their state in tables (see STRUCTURE), so the file compiles on executors that count every local. CreateWindow had 201 at the color picker. No API change.
+		2026-12-16 - Acrylic keeps the game's own depth of field off for every frame it blurs and gives it back as soon as nothing is blurred. A game effect switched back on (Fisch) used to merge with it and blur the whole scene, also with the window minimized.
+		2026-12-16 - A blurred surface stops blurring the frame it, a parent, or its ScreenGui hides. Closed lists and a hidden watermark no longer leave the blur up for a moment.
+		2026-12-16 - Settings > Acrylic (On / Off) switches every blur, saved as "Acrylic". Library.SetAcrylic / GetAcrylic, Window:SetAcrylic, CreateWindow Acrylic = false.
+		2026-12-16 - Acrylic replaces plates and its effect when a game destroys them (it used to error every frame with no blur), and places the plates after every other render step so a late camera move cannot drop the blur for a frame.
+		2026-12-15 - Dropdown rows scrolled out of view park their contents outside the window, so dragging, minimizing and reopening a big script stay smooth.
+		2026-12-15 - The window blur fades with the window on minimize and reopen. The glass tilts away from the sun and moon so it no longer shows a white glint.
+		2026-12-15 - Sections always take the full page width, one per row. A wide window no longer puts two side by side.
+		2026-12-15 - Removing a dropdown option no longer errors on the row's check-mark table, so player lists update when someone leaves.
+		2026-12-15 - Changing theme, accent, primary, opacity or blur (or leaving Full) after a grip resize keeps the window's content at the new size. It used to go back to the size from load and spill past the edge.
+		2026-12-15 - Theme listeners run one by one in pcall and leave with their control on Destroy, so a removed option no longer stops every later control from recoloring.
+		2026-12-15 - Settings Save and Library.SaveConfig write state.json when Auto Save is off. They used to say "Already saved" without writing.
+		2026-12-15 - root:Destroy() runs to the end, and Window:Destroy() reaches every group and control, so keybinds stop with the menu. A second Destroy does nothing.
+		2026-12-15 - Dropdown search matches plain text; ( [ % no longer error. Dropdowns without Options work. Single-select fires one callback per pick. Select All count no longer drifts.
+		2026-12-15 - Size slider follows the mouse while it rescales the menu and saves once on release. The hex box keeps what you type. Settings put the Full layout status bar back right on close.
+		2026-12-15 - Menu key pressed twice quickly reopens the menu. Dropping the window keeps it on screen. Grabbing it during the open slide no longer jitters. Minimize closes an open mini dropdown.
+		2026-12-15 - Toggle hotkeys save the new state. Mouse buttons can be bound. A destroyed toggle's keybind no longer comes back.
+		2026-12-15 - Clicks count when the control slides away under a still pointer (sub-tab pills during the page slide), so a quick second click is no longer dropped. A press may move 8 px and still click.
+		2026-12-15 - CreateLabel Collapsed hides its rows from the start. CreateInput works without a Callback. CreateSlider accepts Min above Max and Increment 0. SetButtonText resizes the button.
+
 	]=]
 
 	local RunService = game:GetService("RunService")
@@ -915,26 +1130,28 @@ return LPH_JIT_MAX(function()
 		Restore = "rbxassetid://105446948869784",
 	}
 
-	local StateStore = nil
+	-- Saved state: state.json records, Auto Save, settings.json writes.
+	local Persist = {}
+	Persist.StateStore = nil
 
-	local StateGet = function(state, key)
-		if not StateStore then
+	Persist.StateGet = function(state, key)
+		if not Persist.StateStore then
 			return nil
 		end
 
-		return StateStore:GetState(state, key)
+		return Persist.StateStore:GetState(state, key)
 	end
 
-	local StateSet = function(state, key, value)
-		if not StateStore then
+	Persist.StateSet = function(state, key, value)
+		if not Persist.StateStore then
 			return
 		end
 
-		StateStore:SetState(state, key, value)
+		Persist.StateStore:SetState(state, key, value)
 	end
 
 	local HttpService = cloneref(game:GetService("HttpService"))
-	local SaveRoot = "Native"
+	Persist.SaveRoot = "Native"
 
 	local Save = {
 		Ready = false,
@@ -944,11 +1161,11 @@ return LPH_JIT_MAX(function()
 		ResetListeners = {},
 	}
 
-	local SaveDirty = false
-	local SaveQueued = false
-	local SaveListeners = {}
+	Persist.SaveDirty = false
+	Persist.SaveQueued = false
+	Persist.SaveListeners = {}
 
-	local SaveKeys = {
+	Persist.SaveKeys = {
 		Theme = true,
 		Accent = true,
 		Opacity = true,
@@ -960,14 +1177,19 @@ return LPH_JIT_MAX(function()
 		AutoSave = true,
 		NoticeCorner = true,
 		FullMax = true,
+		Blur = true,
+		Watermark = true,
+		WatermarkCorner = true,
+		WindowW = true,
+		WindowH = true,
 	}
 
-	local WriteSave = function()
-		if Save.Dir == "" or not SaveDirty then
+	Persist.WriteSave = function()
+		if Save.Dir == "" or not Persist.SaveDirty then
 			return
 		end
 
-		SaveDirty = false
+		Persist.SaveDirty = false
 
 		local Ok, Encoded = pcall(function()
 			return HttpService:JSONEncode(Save.Values)
@@ -981,33 +1203,33 @@ return LPH_JIT_MAX(function()
 		pcall(writefile, Save.Dir .. "/settings.json", Encoded)
 	end
 
-	local QueueSave = function()
-		SaveDirty = true
+	Persist.QueueSave = function()
+		Persist.SaveDirty = true
 
-		if SaveQueued then
+		if Persist.SaveQueued then
 			return
 		end
 
-		SaveQueued = true
+		Persist.SaveQueued = true
 
 		task.defer(function()
-			if not SaveDirty then
-				SaveQueued = false
+			if not Persist.SaveDirty then
+				Persist.SaveQueued = false
 				return
 			end
 
-			SaveQueued = false
-			WriteSave()
+			Persist.SaveQueued = false
+			Persist.WriteSave()
 		end)
 	end
 
-	local NotifySave = function(key, value, previous)
-		for index = 1, #SaveListeners do
-			SaveListeners[index](key, value, previous)
+	Persist.NotifySave = function(key, value, previous)
+		for index = 1, #Persist.SaveListeners do
+			Persist.SaveListeners[index](key, value, previous)
 		end
 	end
 
-	local ApplySaveRecord = function(record)
+	Persist.ApplySaveRecord = function(record)
 		if type(record) ~= "table" then
 			return
 		end
@@ -1015,50 +1237,52 @@ return LPH_JIT_MAX(function()
 		for key, value in record do
 			local ValueType = type(value)
 
-			if SaveKeys[key] and (ValueType == "string" or ValueType == "number" or ValueType == "boolean") then
+			if Persist.SaveKeys[key] and (ValueType == "string" or ValueType == "number" or ValueType == "boolean") then
 				Save.Values[key] = value
 			end
 		end
 	end
 
-	local StripLegacyAppearance = function()
-		if type(StateStore) ~= "table" or type(StateStore.States) ~= "table" then
+	Persist.StripLegacyAppearance = function()
+		if type(Persist.StateStore) ~= "table" or type(Persist.StateStore.States) ~= "table" then
 			return
 		end
 
-		if StateStore.States.InterfaceSettings == nil then
+		if Persist.StateStore.States.InterfaceSettings == nil then
 			return
 		end
 
-		local Previous = StateStore.States.InterfaceSettings
-		StateStore.States.InterfaceSettings = nil
+		local Previous = Persist.StateStore.States.InterfaceSettings
+		Persist.StateStore.States.InterfaceSettings = nil
 
 		local Ok, Encoded = pcall(function()
-			return HttpService:JSONEncode(StateStore.States)
+			return HttpService:JSONEncode(Persist.StateStore.States)
 		end)
 
 		if not Ok then
-			StateStore.States.InterfaceSettings = Previous
+			Persist.StateStore.States.InterfaceSettings = Previous
 			return
 		end
 
-		StateStore.LastSave = Encoded
+		Persist.StateStore.LastSave = Encoded
 
-		if type(StateStore.Dir) == "string" and StateStore.Dir ~= "" then
-			pcall(writefile, StateStore.Dir .. "/config.json", Encoded)
+		if type(Persist.StateStore.Dir) == "string" and Persist.StateStore.Dir ~= "" then
+			pcall(writefile, Persist.StateStore.Dir .. "/config.json", Encoded)
 		end
 	end
 
-	local LoadRecords
-	local Remember
-	local Recall
-	local WriteRecords
-	local ControlId
-	local Notice
-	local AutoSaveOn = false
-	local NoticeWindow = nil
-	local AutoSaveNotice = nil
-	local RecordsRestored = false
+	Persist.LoadRecords = nil
+	Persist.Remember = nil
+	Persist.Recall = nil
+	Persist.WriteRecords = nil
+	Persist.ControlId = nil
+	Persist.Notice = nil
+	Persist.AutoSaveOn = false
+	Persist.NoticeWindow = nil
+	Persist.AutoSaveNotice = nil
+	Persist.RecordsRestored = false
+	-- declared up here: SaveFeatureConfig (above the Records block) reads it
+	Persist.RecordsDirty = false
 
 	Save.Init = function(self)
 		if self.Ready then
@@ -1071,18 +1295,18 @@ return LPH_JIT_MAX(function()
 			return
 		end
 
-		local Dir = SaveRoot .. "/Interface"
+		local Dir = Persist.SaveRoot .. "/Interface"
 		self.Dir = Dir
 
-		if not (isfile(SaveRoot) or isfolder(SaveRoot)) then
-			makefolder(SaveRoot)
+		if not (isfile(Persist.SaveRoot) or isfolder(Persist.SaveRoot)) then
+			makefolder(Persist.SaveRoot)
 		end
 
 		if not (isfile(Dir) or isfolder(Dir)) then
 			makefolder(Dir)
 		end
 
-		LoadRecords()
+		Persist.LoadRecords()
 
 		local Path = Dir .. "/settings.json"
 		local HadFile = isfile(Path)
@@ -1096,22 +1320,22 @@ return LPH_JIT_MAX(function()
 			DecodedOk = Ok
 
 			if Ok then
-				ApplySaveRecord(Decoded)
+				Persist.ApplySaveRecord(Decoded)
 			end
 		end
 
 		local Seeded = HadFile and DecodedOk and next(self.Values) ~= nil
 
-		if not Seeded and type(StateStore) == "table" then
-			if not StateStore.Initialized and type(StateStore.Init) == "function" then
-				StateStore:Init()
+		if not Seeded and type(Persist.StateStore) == "table" then
+			if not Persist.StateStore.Initialized and type(Persist.StateStore.Init) == "function" then
+				Persist.StateStore:Init()
 			end
 
-			local Legacy = StateStore.States and StateStore.States.InterfaceSettings
-			ApplySaveRecord(Legacy)
+			local Legacy = Persist.StateStore.States and Persist.StateStore.States.InterfaceSettings
+			Persist.ApplySaveRecord(Legacy)
 		end
 
-		StripLegacyAppearance()
+		Persist.StripLegacyAppearance()
 
 		local EncodedOk, Encoded = pcall(function()
 			return HttpService:JSONEncode(self.Values)
@@ -1137,7 +1361,7 @@ return LPH_JIT_MAX(function()
 	Save.Set = function(self, key, value)
 		self:Init()
 
-		if not SaveKeys[key] then
+		if not Persist.SaveKeys[key] then
 			return
 		end
 
@@ -1148,8 +1372,8 @@ return LPH_JIT_MAX(function()
 		end
 
 		self.Values[key] = value
-		QueueSave()
-		NotifySave(key, value, Previous)
+		Persist.QueueSave()
+		Persist.NotifySave(key, value, Previous)
 	end
 
 	Save.Export = function(self)
@@ -1158,7 +1382,7 @@ return LPH_JIT_MAX(function()
 		local Copy = {}
 
 		for key, value in self.Values do
-			if SaveKeys[key] then
+			if Persist.SaveKeys[key] then
 				Copy[key] = value
 			end
 		end
@@ -1167,100 +1391,99 @@ return LPH_JIT_MAX(function()
 	end
 
 	Save.Listen = function(self, callback)
-		SaveListeners[#SaveListeners + 1] = callback
+		Persist.SaveListeners[#Persist.SaveListeners + 1] = callback
 
 		return function()
-			for index = 1, #SaveListeners do
-				if SaveListeners[index] == callback then
-					table.remove(SaveListeners, index)
+			for index = 1, #Persist.SaveListeners do
+				if Persist.SaveListeners[index] == callback then
+					table.remove(Persist.SaveListeners, index)
 					return
 				end
 			end
 		end
 	end
 
-	local AutoSaveLoaded = false
-	local AutoSaveListeners = {}
+	Persist.AutoSaveLoaded = false
+	Persist.AutoSaveListeners = {}
 
-	local LoadAutoSave = function()
-		if AutoSaveLoaded then
+	Persist.LoadAutoSave = function()
+		if Persist.AutoSaveLoaded then
 			return
 		end
 
-		AutoSaveLoaded = true
+		Persist.AutoSaveLoaded = true
 
 		local Saved = Save:Get("AutoSave")
 
 		if type(Saved) == "boolean" then
-			AutoSaveOn = Saved
+			Persist.AutoSaveOn = Saved
 		end
 	end
 
-	local ApplyAutoSave = function(enabled)
-		if not StateStore or type(StateStore.SetAutoSave) ~= "function" then
+	Persist.ApplyAutoSave = function(enabled)
+		if not Persist.StateStore or type(Persist.StateStore.SetAutoSave) ~= "function" then
 			return
 		end
 
-		StateStore:SetAutoSave(enabled)
+		Persist.StateStore:SetAutoSave(enabled)
 	end
 
-	local NotifyAutoSave = function(enabled)
-		for index = 1, #AutoSaveListeners do
-			AutoSaveListeners[index](enabled)
+	Persist.NotifyAutoSave = function(enabled)
+		for index = 1, #Persist.AutoSaveListeners do
+			Persist.AutoSaveListeners[index](enabled)
 		end
 	end
 
-	local SetAutoSave = function(enabled)
-		LoadAutoSave()
+	Persist.SetAutoSave = function(enabled)
+		Persist.LoadAutoSave()
 
 		local On = enabled == true
 
-		if AutoSaveOn == On then
-			ApplyAutoSave(On)
+		if Persist.AutoSaveOn == On then
+			Persist.ApplyAutoSave(On)
 			return
 		end
 
-		AutoSaveOn = On
+		Persist.AutoSaveOn = On
 		Save:Set("AutoSave", On)
-		ApplyAutoSave(On)
-		NotifyAutoSave(On)
+		Persist.ApplyAutoSave(On)
+		Persist.NotifyAutoSave(On)
 
 		if On then
-			WriteRecords()
+			Persist.WriteRecords()
 		end
 
-		if NoticeWindow then
-			Notice("Auto Save", On and "On" or "Off")
+		if Persist.NoticeWindow then
+			Persist.Notice("Auto Save", On and "On" or "Off")
 		end
 	end
 
-	local IsAutoSaveEnabled = function()
-		LoadAutoSave()
+	Persist.IsAutoSaveEnabled = function()
+		Persist.LoadAutoSave()
 
-		return AutoSaveOn
+		return Persist.AutoSaveOn
 	end
 
-	local SaveFeatureConfig = function()
-		LoadAutoSave()
+	Persist.SaveFeatureConfig = function()
+		Persist.LoadAutoSave()
 
-		if RecordsDirty then
-			WriteRecords(true)
+		if Persist.RecordsDirty then
+			Persist.WriteRecords(true)
 		else
-			Notice("Auto Save", "Already saved")
+			Persist.Notice("Auto Save", "Already saved")
 		end
 
-		if StateStore and type(StateStore.Flush) == "function" then
-			StateStore:Flush(true)
+		if Persist.StateStore and type(Persist.StateStore.Flush) == "function" then
+			Persist.StateStore:Flush(true)
 		end
 	end
 
-	local Records = {}
-	local RecordsDirty = false
-	local RecordsQueued = false
-	local RecordsLast = ""
-	local PendingNotices = {}
+	Persist.Records = {}
+	Persist.RecordsQueued = false
+	Persist.RecordsLast = ""
+	Persist.PendingNotices = {}
 
-	local CopyRecord = function(value)
+	Persist.CopyRecord = function(value)
 		if type(value) ~= "table" then
 			return value
 		end
@@ -1276,7 +1499,7 @@ return LPH_JIT_MAX(function()
 		return Copy
 	end
 
-	local SameRecord = function(left, right)
+	Persist.SameRecord = function(left, right)
 		if left == right then
 			return true
 		end
@@ -1296,7 +1519,7 @@ return LPH_JIT_MAX(function()
 		return LeftOk and RightOk and LeftEncoded == RightEncoded
 	end
 
-	ControlId = function(config)
+	Persist.ControlId = function(config)
 		if type(config) ~= "table" then
 			return nil
 		end
@@ -1316,15 +1539,15 @@ return LPH_JIT_MAX(function()
 		return nil
 	end
 
-	Recall = function(id)
+	Persist.Recall = function(id)
 		if type(id) ~= "string" then
 			return nil
 		end
 
-		return Records[id]
+		return Persist.Records[id]
 	end
 
-	Notice = function(title, description)
+	Persist.Notice = function(title, description)
 		local Payload = {
 			Title = title,
 			Description = description,
@@ -1338,65 +1561,65 @@ return LPH_JIT_MAX(function()
 		if title == "Auto Save" then
 			local Kept = {}
 
-			for index = 1, #PendingNotices do
-				local Waiting = PendingNotices[index]
+			for index = 1, #Persist.PendingNotices do
+				local Waiting = Persist.PendingNotices[index]
 
 				if Waiting.Title ~= "Auto Save" then
 					Kept[#Kept + 1] = Waiting
 				end
 			end
 
-			PendingNotices = Kept
+			Persist.PendingNotices = Kept
 
-			if AutoSaveNotice and type(AutoSaveNotice.Destroy) == "function" then
-				local Previous = AutoSaveNotice
-				AutoSaveNotice = nil
+			if Persist.AutoSaveNotice and type(Persist.AutoSaveNotice.Destroy) == "function" then
+				local Previous = Persist.AutoSaveNotice
+				Persist.AutoSaveNotice = nil
 				pcall(function()
 					Previous:Destroy()
 				end)
 			end
 		end
 
-		if not NoticeWindow or type(NoticeWindow.CreateNotification) ~= "function" then
-			PendingNotices[#PendingNotices + 1] = Payload
+		if not Persist.NoticeWindow or type(Persist.NoticeWindow.CreateNotification) ~= "function" then
+			Persist.PendingNotices[#Persist.PendingNotices + 1] = Payload
 			return
 		end
 
-		local Toast = NoticeWindow:CreateNotification(Payload)
+		local Toast = Persist.NoticeWindow:CreateNotification(Payload)
 
 		if title == "Auto Save" then
-			AutoSaveNotice = Toast
+			Persist.AutoSaveNotice = Toast
 		end
 	end
 
-	local FlushNotices = function()
-		local Waiting = PendingNotices
-		PendingNotices = {}
+	Persist.FlushNotices = function()
+		local Waiting = Persist.PendingNotices
+		Persist.PendingNotices = {}
 
 		for index = 1, #Waiting do
 			local Payload = Waiting[index]
 
-			if NoticeWindow and type(NoticeWindow.CreateNotification) == "function" then
-				local Toast = NoticeWindow:CreateNotification(Payload)
+			if Persist.NoticeWindow and type(Persist.NoticeWindow.CreateNotification) == "function" then
+				local Toast = Persist.NoticeWindow:CreateNotification(Payload)
 
 				if Payload.Title == "Auto Save" then
-					AutoSaveNotice = Toast
+					Persist.AutoSaveNotice = Toast
 				end
 			end
 		end
 	end
 
-	WriteRecords = function(force, replace)
-		if not RecordsDirty then
+	Persist.WriteRecords = function(force, replace)
+		if not Persist.RecordsDirty then
 			return false
 		end
 
-		if force ~= true and AutoSaveOn ~= true then
+		if force ~= true and Persist.AutoSaveOn ~= true then
 			return false
 		end
 
 		if Save.Dir == "" then
-			Notice("Auto Save", "Could not save")
+			Persist.Notice("Auto Save", "Could not save")
 			return false
 		end
 
@@ -1412,8 +1635,8 @@ return LPH_JIT_MAX(function()
 
 				if DecodedOk and type(Decoded) == "table" then
 					for key, value in Decoded do
-						if type(key) == "string" and Records[key] == nil then
-							Records[key] = value
+						if type(key) == "string" and Persist.Records[key] == nil then
+							Persist.Records[key] = value
 						end
 					end
 				end
@@ -1421,72 +1644,72 @@ return LPH_JIT_MAX(function()
 		end
 
 		local Ok, Encoded = pcall(function()
-			return HttpService:JSONEncode(Records)
+			return HttpService:JSONEncode(Persist.Records)
 		end)
 
 		if not Ok then
-			Notice("Auto Save", "Could not save")
+			Persist.Notice("Auto Save", "Could not save")
 			return false
 		end
 
-		if Encoded == RecordsLast then
-			RecordsDirty = false
+		if Encoded == Persist.RecordsLast then
+			Persist.RecordsDirty = false
 			return false
 		end
 
 		local Wrote = pcall(writefile, Path, Encoded)
 
 		if not Wrote then
-			Notice("Auto Save", "Could not save")
+			Persist.Notice("Auto Save", "Could not save")
 			return false
 		end
 
-		RecordsDirty = false
-		RecordsLast = Encoded
+		Persist.RecordsDirty = false
+		Persist.RecordsLast = Encoded
 
 		if replace ~= true then
-			Notice("Auto Save", "Saved")
+			Persist.Notice("Auto Save", "Saved")
 		end
 
 		return true
 	end
 
-	local QueueRecords = function()
-		RecordsDirty = true
+	Persist.QueueRecords = function()
+		Persist.RecordsDirty = true
 
-		if AutoSaveOn ~= true or RecordsQueued then
+		if Persist.AutoSaveOn ~= true or Persist.RecordsQueued then
 			return
 		end
 
-		RecordsQueued = true
+		Persist.RecordsQueued = true
 
 		task.defer(function()
-			if AutoSaveOn ~= true or not RecordsDirty then
-				RecordsQueued = false
+			if Persist.AutoSaveOn ~= true or not Persist.RecordsDirty then
+				Persist.RecordsQueued = false
 				return
 			end
 
-			RecordsQueued = false
-			WriteRecords()
+			Persist.RecordsQueued = false
+			Persist.WriteRecords()
 		end)
 	end
 
-	Remember = function(id, value)
+	Persist.Remember = function(id, value)
 		if type(id) ~= "string" or id == "" then
 			return
 		end
 
-		local Stored = CopyRecord(value)
+		local Stored = Persist.CopyRecord(value)
 
-		if SameRecord(Records[id], Stored) then
+		if Persist.SameRecord(Persist.Records[id], Stored) then
 			return
 		end
 
-		Records[id] = Stored
-		QueueRecords()
+		Persist.Records[id] = Stored
+		Persist.QueueRecords()
 	end
 
-	LoadRecords = function()
+	Persist.LoadRecords = function()
 		if Save.Dir == "" or type(isfile) ~= "function" or type(readfile) ~= "function" then
 			return
 		end
@@ -1507,23 +1730,23 @@ return LPH_JIT_MAX(function()
 
 		for key, value in Decoded do
 			if type(key) == "string" then
-				Records[key] = value
+				Persist.Records[key] = value
 			end
 		end
 
 		local EncodedOk, Encoded = pcall(function()
-			return HttpService:JSONEncode(Records)
+			return HttpService:JSONEncode(Persist.Records)
 		end)
 
 		if EncodedOk then
-			RecordsLast = Encoded
+			Persist.RecordsLast = Encoded
 		end
 
-		RecordsRestored = next(Records) ~= nil
+		Persist.RecordsRestored = next(Persist.Records) ~= nil
 	end
 
-	local ApplySavedChoice = function(config)
-		local Saved = Recall(ControlId(config))
+	Persist.ApplySavedChoice = function(config)
+		local Saved = Persist.Recall(Persist.ControlId(config))
 
 		if type(config.Options) ~= "table" or Saved == nil then
 			return
@@ -1546,7 +1769,7 @@ return LPH_JIT_MAX(function()
 		end
 	end
 
-	local ChoiceValue = function(config, options)
+	Persist.ChoiceValue = function(config, options)
 		if type(options) ~= "table" then
 			return nil
 		end
@@ -1572,9 +1795,9 @@ return LPH_JIT_MAX(function()
 		return false
 	end
 
-	local ColorRgb = {}
+	Persist.ColorRgb = {}
 
-	ColorRgb.ClampChannel = function(value)
+	Persist.ColorRgb.ClampChannel = function(value)
 		if type(value) ~= "number" then
 			return 0
 		end
@@ -1582,19 +1805,19 @@ return LPH_JIT_MAX(function()
 		return math.clamp(math.round(value), 0, 255)
 	end
 
-	ColorRgb.PackRgb = function(color)
+	Persist.ColorRgb.PackRgb = function(color)
 		if typeof(color) ~= "Color3" then
 			return { R = 235, G = 94, B = 94 }
 		end
 
 		return {
-			R = ColorRgb.ClampChannel(color.R * 255),
-			G = ColorRgb.ClampChannel(color.G * 255),
-			B = ColorRgb.ClampChannel(color.B * 255),
+			R = Persist.ColorRgb.ClampChannel(color.R * 255),
+			G = Persist.ColorRgb.ClampChannel(color.G * 255),
+			B = Persist.ColorRgb.ClampChannel(color.B * 255),
 		}
 	end
 
-	ColorRgb.UnpackRgb = function(source, fallback)
+	Persist.ColorRgb.UnpackRgb = function(source, fallback)
 		fallback = fallback or Color3.fromRGB(235, 94, 94)
 
 		if typeof(source) == "Color3" then
@@ -1607,25 +1830,26 @@ return LPH_JIT_MAX(function()
 			local B = source.B or source.b
 
 			if type(R) == "number" and type(G) == "number" and type(B) == "number" then
-				return Color3.fromRGB(ColorRgb.ClampChannel(R), ColorRgb.ClampChannel(G), ColorRgb.ClampChannel(B))
+				return Color3.fromRGB(Persist.ColorRgb.ClampChannel(R), Persist.ColorRgb.ClampChannel(G), Persist.ColorRgb.ClampChannel(B))
 			end
 		end
 
 		return fallback
 	end
 
-	ColorRgb.FormatHex = function(color)
-		local Packed = ColorRgb.PackRgb(color)
+	Persist.ColorRgb.FormatHex = function(color)
+		local Packed = Persist.ColorRgb.PackRgb(color)
 
 		return string.format("#%02X%02X%02X", Packed.R, Packed.G, Packed.B)
 	end
 
-	ColorRgb.ParseHex = function(text)
+	Persist.ColorRgb.ParseHex = function(text)
 		if type(text) ~= "string" then
 			return nil
 		end
 
-		local Hex = text:gsub("^#", ""):gsub("%s", ""):upper()
+		-- whitespace first, so a pasted " #EB5E5E" still loses its "#"
+		local Hex = text:gsub("%s", ""):gsub("^#", ""):upper()
 
 		if #Hex ~= 6 or not Hex:match("^[%dA-F]+$") then
 			return nil
@@ -1642,15 +1866,17 @@ return LPH_JIT_MAX(function()
 		return Color3.fromRGB(R, G, B)
 	end
 
-	local KeybindInputGuard = {}
+	-- Connections the library owns, sandbox helpers, keybind input guard.
+	local Runtime = {}
+	Runtime.KeybindInputGuard = {}
 
-	KeybindInputGuard.IsSuppressed = function()
+	Runtime.KeybindInputGuard.IsSuppressed = function()
 		local UntilClock = getgenv().__NativeKeybindSuppressUntil
 
 		return type(UntilClock) == "number" and os.clock() < UntilClock
 	end
 
-	KeybindInputGuard.IsChatInputFocused = function()
+	Runtime.KeybindInputGuard.IsChatInputFocused = function()
 		local Ok, ChatFocused = pcall(function()
 			local Bar = game:GetService("TextChatService").ChatInputBarConfiguration
 
@@ -1660,17 +1886,17 @@ return LPH_JIT_MAX(function()
 		return Ok and ChatFocused == true
 	end
 
-	local InterfaceConnections = getgenv().__NativeInterfaceConnections
+	Runtime.InterfaceConnections = getgenv().__NativeInterfaceConnections
 
-	if type(InterfaceConnections) ~= "table" then
-		InterfaceConnections = {}
-		getgenv().__NativeInterfaceConnections = InterfaceConnections
+	if type(Runtime.InterfaceConnections) ~= "table" then
+		Runtime.InterfaceConnections = {}
+		getgenv().__NativeInterfaceConnections = Runtime.InterfaceConnections
 	end
 
-	local DisconnectInterfaceConnections = function()
-		for Index = #InterfaceConnections, 1, -1 do
-			local Connection = InterfaceConnections[Index]
-			InterfaceConnections[Index] = nil
+	Runtime.DisconnectInterfaceConnections = function()
+		for Index = #Runtime.InterfaceConnections, 1, -1 do
+			local Connection = Runtime.InterfaceConnections[Index]
+			Runtime.InterfaceConnections[Index] = nil
 
 			if Connection and type(Connection.Disconnect) == "function" then
 				pcall(Connection.Disconnect, Connection)
@@ -1678,17 +1904,34 @@ return LPH_JIT_MAX(function()
 		end
 	end
 
-	DisconnectInterfaceConnections()
+	Runtime.DisconnectInterfaceConnections()
 
-	local TrackInterfaceConnection = function(Connection)
+	-- Connections made by this copy of the library only. The shared list above is cleared when a new
+	-- copy loads; root:Destroy() clears this one, so destroying an old root after a newer copy has
+	-- loaded can't cut the newer copy's connections.
+	Runtime.OwnInterfaceConnections = {}
+
+	Runtime.DisconnectOwnInterfaceConnections = function()
+		for Index = #Runtime.OwnInterfaceConnections, 1, -1 do
+			local Connection = Runtime.OwnInterfaceConnections[Index]
+			Runtime.OwnInterfaceConnections[Index] = nil
+
+			if Connection and type(Connection.Disconnect) == "function" then
+				pcall(Connection.Disconnect, Connection)
+			end
+		end
+	end
+
+	Runtime.TrackInterfaceConnection = function(Connection)
 		if Connection ~= nil then
-			InterfaceConnections[#InterfaceConnections + 1] = Connection
+			Runtime.InterfaceConnections[#Runtime.InterfaceConnections + 1] = Connection
+			Runtime.OwnInterfaceConnections[#Runtime.OwnInterfaceConnections + 1] = Connection
 		end
 
 		return Connection
 	end
 	
-	local flatten = function(args, start, len)
+	Runtime.flatten = function(args, start, len)
 		start = start or 1
 		len = len or #args
 	
@@ -1712,7 +1955,7 @@ return LPH_JIT_MAX(function()
 		return
 	end
 	
-	local sandboxcall = function(func, ...)
+	Runtime.sandboxcall = function(func, ...)
 		local Results = {}
 		local ResultsLen = 0
 		local CallbackError
@@ -1741,10 +1984,10 @@ return LPH_JIT_MAX(function()
 			error(CallbackError, 0)
 		end
 
-		return flatten(Results, 1, ResultsLen)
+		return Runtime.flatten(Results, 1, ResultsLen)
 	end
 	
-	local GlobalInstances = {}
+	Runtime.GlobalInstances = {}
 	
 	local References = {
 		ScreenGui = Instance.new("ScreenGui"); -- StarterGui.ScreenGui
@@ -1998,7 +2241,7 @@ return LPH_JIT_MAX(function()
 				end
 	
 				if value then
-					GlobalInstances[#GlobalInstances + 1] = value
+					Runtime.GlobalInstances[#Runtime.GlobalInstances + 1] = value
 				end
 	
 				return value
@@ -2009,14 +2252,16 @@ return LPH_JIT_MAX(function()
 		})
 	end
 	
-	local IsInside = function(instance, position)
+	-- Shared helpers: hover tips, input events, tweens, glows.
+	local Helpers = {}
+	Helpers.IsInside = function(instance, position)
 		local absolutePosition = instance.AbsolutePosition
 		local absoluteSize = instance.AbsoluteSize
 	
 		return position.X >= absolutePosition.X and position.X <= absolutePosition.X + absoluteSize.X and position.Y >= absolutePosition.Y and position.Y <= absolutePosition.Y + absoluteSize.Y
 	end
 
-	local GetWindowFromNode = function(node)
+	Helpers.GetWindowFromNode = function(node)
 		while node do
 			if node.Tabs then
 				return node
@@ -2028,7 +2273,7 @@ return LPH_JIT_MAX(function()
 		return nil
 	end
 
-	local PageColumnMetrics = function(pageScroll)
+	Helpers.PageColumnMetrics = function(pageScroll)
 		local Width = 0
 
 		if pageScroll then
@@ -2046,7 +2291,7 @@ return LPH_JIT_MAX(function()
 		return 1, 0
 	end
 
-	local BindHoverDescription = function(window, root, getText)
+	Helpers.BindHoverDescription = function(window, root, getText)
 		if not window or not root or not root:IsA("GuiObject") then
 			return
 		end
@@ -2062,6 +2307,12 @@ return LPH_JIT_MAX(function()
 		local Show = function()
 			if UserInputService:GetLastInputType() == Enum.UserInputType.Touch then
 				return
+			end
+
+			-- A MouseLeave that never came (row scrolled away, page hid) leaves the count high, and the
+			-- tip would then never clear on leave. Start over when this root does not own the tip.
+			if window.GetHoverTipOwner and window:GetHoverTipOwner() ~= root then
+				HoverCount = 0
 			end
 
 			HoverCount += 1
@@ -2091,12 +2342,16 @@ return LPH_JIT_MAX(function()
 		end
 
 		local TouchToken = 0
+		-- A part that leaves and comes back (option rows park off-screen parts) fires
+		-- DescendantAdded again; bind it once.
+		local BoundTargets = setmetatable({}, { __mode = "k" })
 
 		local BindTarget = function(gui)
-			if not gui:IsA("GuiObject") then
+			if not gui:IsA("GuiObject") or BoundTargets[gui] then
 				return
 			end
 
+			BoundTargets[gui] = true
 			gui.MouseEnter:Connect(Show)
 			gui.MouseLeave:Connect(Hide)
 
@@ -2150,38 +2405,47 @@ return LPH_JIT_MAX(function()
 		end)
 	end
 
-	local BindOwnHoverDescription = function(parent, gui, itemConfig)
+	Helpers.BindOwnHoverDescription = function(parent, gui, itemConfig)
 		if type(itemConfig) ~= "table" then
 			return
 		end
 
 		if type(itemConfig.Description) ~= "string" or itemConfig.Description == "" then
-			return
+			if typeof(gui) ~= "Instance" or not gui:FindFirstChild("RowDescription") then
+				return
+			end
 		end
 
 		if typeof(gui) ~= "Instance" or not gui:IsA("GuiObject") then
 			return
 		end
 
-		local Window = GetWindowFromNode(parent)
+		local Window = Helpers.GetWindowFromNode(parent)
 
 		if not Window then
 			return
 		end
 
-		BindHoverDescription(Window, gui, function()
+		Helpers.BindHoverDescription(Window, gui, function()
+			local Inline = gui:FindFirstChild("RowDescription")
+
+			if Inline and Inline.Visible and Inline.TextFits then
+				return nil
+			end
+
 			return itemConfig.Description
 		end)
+
 	end
 
-	local ColorPickerPopoverWidth = 268
-	local ColorPickerPopoverHeight = 308
-	local ColorPickerRootPadding = 14
-	local ColorPickerSvSize = 180
-	local ColorPickerHueWidth = 14
-	local ColorPickerPanelGap = 8
-	local ColorPickerFieldFill = Color3.fromRGB(58, 66, 85)
-	local ColorPickerMuted = Color3.fromRGB(106, 114, 128)
+	Helpers.ColorPickerPopoverWidth = 226
+	Helpers.ColorPickerPopoverHeight = 248
+	Helpers.ColorPickerRootPadding = 14
+	Helpers.ColorPickerSvSize = 180
+	Helpers.ColorPickerHueWidth = 14
+	Helpers.ColorPickerPanelGap = 8
+	Helpers.ColorPickerFieldFill = Color3.fromRGB(58, 66, 85)
+	Helpers.ColorPickerMuted = Color3.fromRGB(106, 114, 128)
 	
 	local HoverEvent = function(instance, callback, state)
 		state = state or {}
@@ -2217,7 +2481,7 @@ return LPH_JIT_MAX(function()
 			callback(state.Hovering, inputObject.Position.X, inputObject.Position.Y)
 			
 			Signals[Identifier] = inputObject.Changed:Connect(function()
-				local IsHovering = IsInside(instance, inputObject.Position)
+				local IsHovering = Helpers.IsInside(instance, inputObject.Position)
 	
 				if IsHovering == state.Hovering then
 					return
@@ -2265,7 +2529,7 @@ return LPH_JIT_MAX(function()
 					end
 				end
 	
-				local IsHovering = IsInside(instance, inputObject.Position)
+				local IsHovering = Helpers.IsInside(instance, inputObject.Position)
 	
 				if IsHovering == state.Hovering then
 					return
@@ -2278,54 +2542,77 @@ return LPH_JIT_MAX(function()
 		end)
 	end
 	
+	-- How far (px) the pointer may travel between press and release and still count as a click,
+	-- even when the control is no longer under it.
+	Helpers.ClickSlop = 8
+
+	-- A click is a press that began on the control and was released either on the control or
+	-- close to where it was pressed. The release is watched globally: a control that slides away
+	-- under a still pointer (a pill during the page slide after a sub-tab switch) never sees its
+	-- own InputEnded, so a quick second click used to be dropped. Returns two disconnectables.
 	local ClickEvent = function(instance, callback, state)
 		state = state or {}
-	
-		local LastState = Enum.UserInputState.End
-	
-		return instance.InputBegan:Connect(function(inputObject, processed)
-			if processed then
-				return
+
+		local Pending = nil
+
+		local DropPending = function()
+			local Press = Pending
+			Pending = nil
+
+			if Press and Press.Conn then
+				Press.Conn:Disconnect()
 			end
-	
+		end
+
+		local Began = instance.InputBegan:Connect(function(inputObject)
 			if inputObject.UserInputState ~= Enum.UserInputState.Begin then
 				return
 			end
-	
-			task.defer(function()
-				LastState = Enum.UserInputState.Begin
+
+			local Type = inputObject.UserInputType
+
+			if Type ~= Enum.UserInputType.MouseButton1 and Type ~= Enum.UserInputType.Touch then
+				return
+			end
+
+			DropPending()
+
+			local Press = {
+				Start = Vector2.new(inputObject.Position.X, inputObject.Position.Y),
+			}
+
+			Pending = Press
+
+			Press.Conn = UserInputService.InputEnded:Connect(function(endInput)
+				if endInput.UserInputType ~= Type then
+					return
+				end
+
+				-- each finger is its own InputObject; the mouse button is one stream
+				if Type == Enum.UserInputType.Touch and endInput ~= inputObject then
+					return
+				end
+
+				if Pending ~= Press then
+					Press.Conn:Disconnect()
+					return
+				end
+
+				DropPending()
+
+				if not instance.Parent then
+					return
+				end
+
+				local Position = Vector2.new(endInput.Position.X, endInput.Position.Y)
+
+				if Helpers.IsInside(instance, Position) or (Position - Press.Start).Magnitude <= Helpers.ClickSlop then
+					callback()
+				end
 			end)
-	
-			if inputObject.UserInputType ~= Enum.UserInputType.MouseButton1 and inputObject.UserInputType ~= Enum.UserInputType.Touch then
-				return
-			end
-		end), instance.InputEnded:Connect(function(inputObject, processed)
-			if processed then
-				return
-			end
-	
-			if inputObject.UserInputState ~= Enum.UserInputState.End then
-				return
-			end
-	
-			task.defer(function()
-				LastState = Enum.UserInputState.End
-			end)
-	
-			if inputObject.UserInputType ~= Enum.UserInputType.MouseButton1 and inputObject.UserInputType ~= Enum.UserInputType.Touch then
-				return
-			end
-	
-			if LastState ~= Enum.UserInputState.Begin then
-				return
-			end
-	
-			if not IsInside(instance, inputObject.Position) then
-				return
-			end
-	
-			callback()
 		end)
+
+		return Began, { Disconnect = DropPending }
 	end
 	
 	local DragEvent = function(instance, callback, state)
@@ -2377,7 +2664,7 @@ return LPH_JIT_MAX(function()
 	
 				callback(true, inputObject.Position.X, inputObject.Position.Y)
 			end)
-		end), TrackInterfaceConnection(UserInputService.InputChanged:Connect(function(inputObject, processed)
+		end), Runtime.TrackInterfaceConnection(UserInputService.InputChanged:Connect(function(inputObject, processed)
 			if inputObject.UserInputState ~= Enum.UserInputState.Change then
 				return
 			end
@@ -2408,11 +2695,50 @@ return LPH_JIT_MAX(function()
 		end))
 	end
 	
+	Helpers.ActiveSmoothTweens = setmetatable({}, { __mode = "k" })
+	local EaseFast = TweenInfo.new(0.14, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+	-- Stand-in for controls made without a Callback, so task.spawn never gets nil.
+	local NoCallback = function() end
+	local EaseSmooth = TweenInfo.new(0.22, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
+	Helpers.EaseSlow = TweenInfo.new(0.32, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
+	Helpers.EaseSlider = TweenInfo.new(0.08, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+
+	local SmoothTween = function(instance, info, properties)
+		if not instance then
+			return nil
+		end
+
+		-- One running tween per property. A new tween only cancels tweens that move the same
+		-- properties, so a fade and a slide on the same frame no longer cut each other off.
+		local Slots = Helpers.ActiveSmoothTweens[instance]
+
+		if not Slots then
+			Slots = {}
+			Helpers.ActiveSmoothTweens[instance] = Slots
+		end
+
+		local Tw = TweenService:Create(instance, info or EaseSmooth, properties)
+
+		for property in properties do
+			local Prev = Slots[property]
+
+			if Prev and Prev ~= Tw then
+				Prev:Cancel()
+			end
+
+			Slots[property] = Tw
+		end
+
+		Tw:Play()
+
+		return Tw
+	end
+
 	local CreateTween = function(instance)
 		local OldProperties = {}
 		local ActiveTween = nil
 	
-		local LocalTweenInfo = TweenInfo.new(0.15, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+		local LocalTweenInfo = TweenInfo.new(0.18, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
 	
 		local Object = {}
 
@@ -2461,7 +2787,7 @@ return LPH_JIT_MAX(function()
 		return Object
 	end
 	
-	local SanitizeNumberInput = function(text, integerOnly)
+	Helpers.SanitizeNumberInput = function(text, integerOnly)
 		if text == "" then
 			return text
 		end
@@ -2491,7 +2817,7 @@ return LPH_JIT_MAX(function()
 		return sanitized
 	end
 	
-	local SetGuiLocked = function(instance, locked)
+	Helpers.SetGuiLocked = function(instance, locked)
 		if instance:IsA("TextBox") then
 			instance.Interactable = not locked
 	
@@ -2507,69 +2833,127 @@ return LPH_JIT_MAX(function()
 		end
 	end
 	
-	local FadeInfo = TweenInfo.new(0.16, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
-	local BodyFace = Font.new("rbxasset://fonts/families/SourceSansPro.json", Enum.FontWeight.Regular, Enum.FontStyle.Normal)
-	local TitleFace = Font.new("rbxasset://fonts/families/SourceSansPro.json", Enum.FontWeight.Bold, Enum.FontStyle.Normal)
+	Helpers.FadeInfo = TweenInfo.new(0.16, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+	local BodyFace = Font.new("rbxasset://fonts/families/Nunito.json", Enum.FontWeight.SemiBold, Enum.FontStyle.Normal)
+	local TitleFace = Font.new("rbxasset://fonts/families/Nunito.json", Enum.FontWeight.ExtraBold, Enum.FontStyle.Normal)
 
 	local Theme = {}
 
-	local Themes = {
+	-- Theme tables and state behind Theme.*.
+	local ThemeData = {}
+	ThemeData.Themes = {
+		Native = {
+			Glass = true,
+			Window = Color3.fromRGB(28, 24, 31),
+			WindowTransparency = 0.06,
+			BlurTransparency = 0.2,
+			Backdrop1 = Color3.fromRGB(52, 46, 54),
+			Backdrop2 = Color3.fromRGB(43, 39, 46),
+			Backdrop3 = Color3.fromRGB(32, 34, 43),
+			Backdrop4 = Color3.fromRGB(26, 32, 42),
+			GlowAlpha = 0.5,
+			GlowSecondAlpha = 0.16,
+			Navigation = Color3.fromRGB(28, 24, 31),
+			NavigationTransparency = 1,
+			Page = Color3.fromRGB(28, 24, 31),
+			PageTransparency = 1,
+			Section = Color3.fromRGB(255, 255, 255),
+			SectionTransparency = 0.955,
+			SectionStroke = Color3.fromRGB(64, 58, 66),
+			Control = Color3.fromRGB(54, 48, 56),
+			Chip = Color3.fromRGB(36, 30, 36),
+			Popover = Color3.fromRGB(27, 21, 27),
+			Text = Color3.fromRGB(255, 245, 245),
+			Muted = Color3.fromRGB(178, 166, 170),
+			Faint = Color3.fromRGB(122, 112, 117),
+		},
 		Dark = {
-			Window = Color3.fromRGB(12, 12, 12),
-			WindowTransparency = 0.125,
-			Navigation = Color3.fromRGB(33, 38, 48),
-			NavigationTransparency = 0.25,
-			Page = Color3.fromRGB(41, 46, 60),
-			PageTransparency = 0.25,
-			Section = Color3.fromRGB(30, 30, 30),
-			SectionTransparency = 0.28,
-			SectionStroke = Color3.fromRGB(45, 45, 45),
-			Control = Color3.fromRGB(58, 66, 85),
-			Chip = Color3.fromRGB(22, 24, 28),
+			Glass = true,
+			Window = Color3.fromRGB(20, 20, 23),
+			WindowTransparency = 0.05,
+			BlurTransparency = 0.18,
+			Backdrop1 = Color3.fromRGB(44, 44, 49),
+			Backdrop2 = Color3.fromRGB(35, 35, 40),
+			Backdrop3 = Color3.fromRGB(27, 27, 31),
+			Backdrop4 = Color3.fromRGB(21, 21, 25),
+			GlowAlpha = 0.34,
+			GlowSecondAlpha = 0.1,
+			Navigation = Color3.fromRGB(20, 20, 23),
+			NavigationTransparency = 1,
+			Page = Color3.fromRGB(20, 20, 23),
+			PageTransparency = 1,
+			Section = Color3.fromRGB(255, 255, 255),
+			SectionTransparency = 0.955,
+			SectionStroke = Color3.fromRGB(58, 58, 64),
+			Control = Color3.fromRGB(52, 52, 58),
+			Chip = Color3.fromRGB(30, 30, 34),
+			Popover = Color3.fromRGB(23, 23, 27),
 			Text = Color3.fromRGB(243, 245, 247),
-			Muted = Color3.fromRGB(154, 164, 178),
+			Muted = Color3.fromRGB(160, 164, 172),
+			Faint = Color3.fromRGB(112, 116, 124),
 		},
 		Midnight = {
-			Window = Color3.fromRGB(7, 9, 16),
-			WindowTransparency = 0.08,
-			Navigation = Color3.fromRGB(12, 16, 30),
-			NavigationTransparency = 0.12,
-			Page = Color3.fromRGB(14, 20, 38),
-			PageTransparency = 0.12,
-			Section = Color3.fromRGB(16, 26, 48),
-			SectionTransparency = 0.18,
-			SectionStroke = Color3.fromRGB(36, 48, 78),
+			Glass = true,
+			Window = Color3.fromRGB(10, 14, 26),
+			WindowTransparency = 0.05,
+			BlurTransparency = 0.18,
+			Backdrop1 = Color3.fromRGB(36, 46, 80),
+			Backdrop2 = Color3.fromRGB(25, 33, 60),
+			Backdrop3 = Color3.fromRGB(16, 22, 43),
+			Backdrop4 = Color3.fromRGB(10, 14, 30),
+			GlowAlpha = 0.4,
+			GlowSecondAlpha = 0.14,
+			Navigation = Color3.fromRGB(10, 14, 26),
+			NavigationTransparency = 1,
+			Page = Color3.fromRGB(10, 14, 26),
+			PageTransparency = 1,
+			Section = Color3.fromRGB(255, 255, 255),
+			SectionTransparency = 0.955,
+			SectionStroke = Color3.fromRGB(40, 52, 84),
 			Control = Color3.fromRGB(36, 50, 78),
-			Chip = Color3.fromRGB(10, 14, 26),
+			Chip = Color3.fromRGB(12, 16, 30),
+			Popover = Color3.fromRGB(13, 18, 34),
 			Text = Color3.fromRGB(236, 240, 248),
 			Muted = Color3.fromRGB(140, 156, 186),
+			Faint = Color3.fromRGB(96, 110, 140),
 		},
 		Graphite = {
-			Window = Color3.fromRGB(24, 24, 26),
+			Glass = true,
+			Window = Color3.fromRGB(40, 40, 44),
 			WindowTransparency = 0.05,
-			Navigation = Color3.fromRGB(36, 36, 40),
-			NavigationTransparency = 0.08,
-			Page = Color3.fromRGB(46, 46, 50),
-			PageTransparency = 0.08,
-			Section = Color3.fromRGB(40, 40, 44),
-			SectionTransparency = 0.12,
-			SectionStroke = Color3.fromRGB(68, 68, 74),
-			Control = Color3.fromRGB(62, 62, 68),
-			Chip = Color3.fromRGB(32, 32, 36),
+			BlurTransparency = 0.22,
+			Backdrop1 = Color3.fromRGB(76, 76, 82),
+			Backdrop2 = Color3.fromRGB(63, 63, 69),
+			Backdrop3 = Color3.fromRGB(51, 51, 57),
+			Backdrop4 = Color3.fromRGB(43, 43, 49),
+			GlowAlpha = 0.28,
+			GlowSecondAlpha = 0.1,
+			Navigation = Color3.fromRGB(40, 40, 44),
+			NavigationTransparency = 1,
+			Page = Color3.fromRGB(40, 40, 44),
+			PageTransparency = 1,
+			Section = Color3.fromRGB(255, 255, 255),
+			SectionTransparency = 0.95,
+			SectionStroke = Color3.fromRGB(84, 84, 90),
+			Control = Color3.fromRGB(72, 72, 78),
+			Chip = Color3.fromRGB(44, 44, 48),
+			Popover = Color3.fromRGB(44, 44, 49),
 			Text = Color3.fromRGB(245, 245, 246),
-			Muted = Color3.fromRGB(168, 168, 174),
+			Muted = Color3.fromRGB(176, 176, 182),
+			Faint = Color3.fromRGB(126, 126, 132),
 		},
 	}
 
-	local Accents = {
-		Rose = Color3.fromRGB(235, 94, 94),
-		Blue = Color3.fromRGB(88, 148, 255),
-		Violet = Color3.fromRGB(168, 120, 255),
-		Green = Color3.fromRGB(72, 196, 140),
-		Amber = Color3.fromRGB(198, 152, 96),
+	ThemeData.Accents = {
+		Rose = Color3.fromRGB(255, 93, 108),
+		Pink = Color3.fromRGB(255, 122, 198),
+		Blue = Color3.fromRGB(111, 139, 255),
+		Violet = Color3.fromRGB(167, 123, 255),
+		Green = Color3.fromRGB(54, 211, 154),
+		Amber = Color3.fromRGB(255, 181, 71),
 	}
 
-	local PrimaryHues = {
+	ThemeData.PrimaryHues = {
 		Rose = Color3.fromRGB(186, 104, 110),
 		Blue = Color3.fromRGB(98, 140, 196),
 		Violet = Color3.fromRGB(142, 116, 186),
@@ -2577,8 +2961,8 @@ return LPH_JIT_MAX(function()
 		Amber = Color3.fromRGB(186, 146, 92),
 	}
 
-	local PrimaryOrder = { "Slate", "Rose", "Blue", "Violet", "Green", "Amber" }
-	local SurfaceKeys = {
+	ThemeData.PrimaryOrder = { "Slate", "Rose", "Blue", "Violet", "Green", "Amber" }
+	ThemeData.SurfaceKeys = {
 		Window = true,
 		Navigation = true,
 		Page = true,
@@ -2587,23 +2971,28 @@ return LPH_JIT_MAX(function()
 		Chip = true,
 		Control = true,
 		Muted = true,
+		Popover = true,
+		Backdrop1 = true,
+		Backdrop2 = true,
+		Backdrop3 = true,
+		Backdrop4 = true,
 	}
 
-	local AccentOrder = { "Rose", "Blue", "Violet", "Green", "Amber" }
-	local ThemeOrder = { "Dark", "Midnight", "Graphite" }
-	local OpacityOrder = { "Solid", "Soft", "Glass" }
+	ThemeData.AccentOrder = { "Rose", "Pink", "Blue", "Violet", "Green", "Amber" }
+	ThemeData.ThemeOrder = { "Native", "Dark", "Midnight", "Graphite" }
+	ThemeData.OpacityOrder = { "Solid", "Soft", "Glass" }
 
-	local OpacityExtra = {
+	ThemeData.OpacityExtra = {
 		Solid = 0,
 		Soft = 0.12,
 		Glass = 0.28,
 	}
 
-	local ScaleMin = 0.25
-	local ScaleMax = 1.5
+	ThemeData.ScaleMin = 0.25
+	ThemeData.ScaleMax = 1.5
 
-	local Current = {
-		Theme = "Dark",
+	ThemeData.Current = {
+		Theme = "Native",
 		Accent = "Rose",
 		Custom = nil,
 		Primary = "Slate",
@@ -2611,17 +3000,20 @@ return LPH_JIT_MAX(function()
 		Scale = 1,
 		NoticeCorner = "TopRight",
 		FullMax = false,
+		Blur = true,
+		Watermark = true,
+		WatermarkCorner = "TopRight",
 	}
 
-	local PaletteCache = nil
+	ThemeData.PaletteCache = nil
 
-	local Loaded = false
-	local Listeners = {}
-	local Binds = {}
-	local Notes = {}
-	local ScaleTargets = {}
-	local ScaleListeners = {}
-	local PreviousAccent = Accents.Rose
+	ThemeData.Loaded = false
+	ThemeData.Listeners = {}
+	ThemeData.Binds = {}
+	ThemeData.Notes = {}
+	ThemeData.ScaleTargets = {}
+	ThemeData.ScaleListeners = {}
+	ThemeData.PreviousAccent = ThemeData.Accents.Rose
 
 	Theme.NoticeCorners = {
 		TopLeft = {
@@ -2646,7 +3038,7 @@ return LPH_JIT_MAX(function()
 		},
 	}
 
-	local ColorsClose = function(a, b)
+	ThemeData.ColorsClose = function(a, b)
 		if typeof(a) ~= "Color3" or typeof(b) ~= "Color3" then
 			return false
 		end
@@ -2654,39 +3046,39 @@ return LPH_JIT_MAX(function()
 		return math.abs(a.R - b.R) < 0.02 and math.abs(a.G - b.G) < 0.02 and math.abs(a.B - b.B) < 0.02
 	end
 
-	local Load = function()
-		if Loaded then
+	ThemeData.Load = function()
+		if ThemeData.Loaded then
 			return
 		end
 
-		Loaded = true
+		ThemeData.Loaded = true
 
 		local ThemeName = Save:Get("Theme")
 		local AccentName = Save:Get("Accent")
 		local OpacityName = Save:Get("Opacity")
 		local PrimaryName = Save:Get("Primary")
 
-		if Themes[ThemeName] then
-			Current.Theme = ThemeName
+		if ThemeData.Themes[ThemeName] then
+			ThemeData.Current.Theme = ThemeName
 		end
 
-		if Accents[AccentName] or AccentName == "Custom" then
-			Current.Accent = AccentName
+		if ThemeData.Accents[AccentName] or AccentName == "Custom" then
+			ThemeData.Current.Accent = AccentName
 		end
 
-		if OpacityExtra[OpacityName] ~= nil then
-			Current.Opacity = OpacityName
+		if ThemeData.OpacityExtra[OpacityName] ~= nil then
+			ThemeData.Current.Opacity = OpacityName
 		end
 
-		if PrimaryName == "Slate" or PrimaryHues[PrimaryName] then
-			Current.Primary = PrimaryName
+		if PrimaryName == "Slate" or ThemeData.PrimaryHues[PrimaryName] then
+			ThemeData.Current.Primary = PrimaryName
 		end
 
 		local ScalePercent = Save:Get("Scale")
 
 		if type(ScalePercent) == "number" then
-			local Percent = math.clamp(math.floor(ScalePercent + 0.5), ScaleMin * 100, ScaleMax * 100)
-			Current.Scale = Percent / 100
+			local Percent = math.clamp(math.floor(ScalePercent + 0.5), ThemeData.ScaleMin * 100, ThemeData.ScaleMax * 100)
+			ThemeData.Current.Scale = Percent / 100
 
 			if Percent ~= ScalePercent then
 				Save:Set("Scale", Percent)
@@ -2696,33 +3088,59 @@ return LPH_JIT_MAX(function()
 		local NoticeName = Save:Get("NoticeCorner")
 
 		if type(NoticeName) == "string" and Theme.NoticeCorners[NoticeName] then
-			Current.NoticeCorner = NoticeName
+			ThemeData.Current.NoticeCorner = NoticeName
 		end
 
-		Current.FullMax = Save:Get("FullMax") == true
+		ThemeData.Current.FullMax = Save:Get("FullMax") == true
 
-		if Current.Accent == "Custom" then
-			Current.Custom = ColorRgb.UnpackRgb({
+		local WatermarkSaved = Save:Get("Watermark")
+		local WatermarkCornerSaved = Save:Get("WatermarkCorner")
+
+		if type(WatermarkSaved) == "boolean" then
+			ThemeData.Current.Watermark = WatermarkSaved
+		end
+
+		if type(WatermarkCornerSaved) == "string" and Theme.WatermarkCorners and Theme.WatermarkCorners[WatermarkCornerSaved] then
+			ThemeData.Current.WatermarkCorner = WatermarkCornerSaved
+		end
+
+		-- The menu is always glass; Settings no longer has a Window card. Theme.SetOpacity still
+		-- works for scripts that call it. Acrylic (the world blur) is on unless the player turned it
+		-- off in Settings > Acrylic. It saves as "Acrylic": the older "Blur" key is not read, because
+		-- builds without the switch forced the blur on anyway.
+		ThemeData.Current.Opacity = "Glass"
+		ThemeData.Current.Blur = Save:Get("Acrylic") ~= false
+
+		local WindowWSaved = Save:Get("WindowW")
+		local WindowHSaved = Save:Get("WindowH")
+
+		if type(WindowWSaved) == "number" and type(WindowHSaved) == "number" then
+			ThemeData.Current.WindowW = math.max(Theme.WindowMinWidth or 640, math.floor(WindowWSaved))
+			ThemeData.Current.WindowH = math.max(Theme.WindowMinHeight or 420, math.floor(WindowHSaved))
+		end
+
+		if ThemeData.Current.Accent == "Custom" then
+			ThemeData.Current.Custom = Persist.ColorRgb.UnpackRgb({
 				R = Save:Get("AccentR"),
 				G = Save:Get("AccentG"),
 				B = Save:Get("AccentB"),
-			}, Accents.Rose)
+			}, ThemeData.Accents.Rose)
 		end
 
-		PreviousAccent = Theme.GetAccent()
+		ThemeData.PreviousAccent = Theme.GetAccent()
 	end
 
 	Theme.GetAccent = function()
-		Load()
+		ThemeData.Load()
 
-		if Current.Accent == "Custom" and Current.Custom then
-			return Current.Custom
+		if ThemeData.Current.Accent == "Custom" and ThemeData.Current.Custom then
+			return ThemeData.Current.Custom
 		end
 
-		return Accents[Current.Accent] or Accents.Rose
+		return ThemeData.Accents[ThemeData.Current.Accent] or ThemeData.Accents.Rose
 	end
 
-	local TintSurface = function(base, primary)
+	ThemeData.TintSurface = function(base, primary)
 		local Hue = select(1, primary:ToHSV())
 		local _, Saturation, Value = base:ToHSV()
 		local NextSaturation = math.clamp(Saturation * 0.4 + 0.16, 0.12, 0.36)
@@ -2731,56 +3149,56 @@ return LPH_JIT_MAX(function()
 	end
 
 	Theme.GetPalette = function()
-		Load()
+		ThemeData.Load()
 
-		if PaletteCache then
-			return PaletteCache
+		if ThemeData.PaletteCache then
+			return ThemeData.PaletteCache
 		end
 
-		local Base = Themes[Current.Theme] or Themes.Dark
-		local Primary = PrimaryHues[Current.Primary]
+		local Base = ThemeData.Themes[ThemeData.Current.Theme] or ThemeData.Themes.Dark
+		local Primary = ThemeData.PrimaryHues[ThemeData.Current.Primary]
 
 		if not Primary then
-			PaletteCache = Base
+			ThemeData.PaletteCache = Base
 			return Base
 		end
 
 		local Tinted = {}
 
 		for key, value in Base do
-			if SurfaceKeys[key] and typeof(value) == "Color3" then
-				Tinted[key] = TintSurface(value, Primary)
+			if ThemeData.SurfaceKeys[key] and typeof(value) == "Color3" then
+				Tinted[key] = ThemeData.TintSurface(value, Primary)
 			else
 				Tinted[key] = value
 			end
 		end
 
-		PaletteCache = Tinted
+		ThemeData.PaletteCache = Tinted
 		return Tinted
 	end
 
 	Theme.GetOpacity = function()
-		Load()
+		ThemeData.Load()
 
-		return Current.Opacity
+		return ThemeData.Current.Opacity
 	end
 
 	Theme.IsFullMax = function()
-		Load()
+		ThemeData.Load()
 
-		return Current.FullMax
+		return ThemeData.Current.FullMax
 	end
 
 	Theme.SetFullMax = function(enabled, root)
-		Load()
+		ThemeData.Load()
 
 		local Next = enabled and true or false
 
-		if Current.FullMax == Next then
+		if ThemeData.Current.FullMax == Next then
 			return
 		end
 
-		Current.FullMax = Next
+		ThemeData.Current.FullMax = Next
 		Save:Set("FullMax", Next)
 
 		if Theme.ApplyScale then
@@ -2790,19 +3208,126 @@ return LPH_JIT_MAX(function()
 		Theme.Apply(root)
 	end
 
-	Theme.Transparency = function(base)
-		Load()
+	-- Every built-in theme is a glass theme: blurred, see-through fill, accent glow, white hairlines.
+	Theme.IsGlass = function()
+		ThemeData.Load()
 
-		return math.clamp(base + (OpacityExtra[Current.Opacity] or 0), 0, 0.85)
+		local Base = ThemeData.Themes[ThemeData.Current.Theme]
+
+		return Base ~= nil and Base.Glass == true
+	end
+
+	-- Acrylic: the blurred world behind windows, popups and the watermark (Settings > Acrylic).
+	-- On by default. Library.SetAcrylic / GetAcrylic are the same switch.
+	Theme.GetBlur = function()
+		ThemeData.Load()
+
+		return ThemeData.Current.Blur ~= false
+	end
+
+	Theme.SetBlur = function(enabled, root)
+		ThemeData.Load()
+
+		local Next = enabled ~= false
+
+		if ThemeData.Current.Blur == Next then
+			return
+		end
+
+		ThemeData.Current.Blur = Next
+		Save:Set("Acrylic", Next)
+		Theme.Apply(root)
+	end
+
+	-- Watermark (Settings > Watermark). On by default, in the top right of Roblox's top bar row.
+	-- Center is the top middle. The choice saves like the other menu settings.
+	Theme.WatermarkCorners = {
+		TopLeft = true,
+		Center = true,
+		TopRight = true,
+		BottomLeft = true,
+		BottomRight = true,
+	}
+	Theme.WatermarkHeight = 34
+	Theme.WatermarkListeners = {}
+
+	Theme.GetWatermark = function()
+		ThemeData.Load()
+
+		return ThemeData.Current.Watermark ~= false, ThemeData.Current.WatermarkCorner or "TopRight"
+	end
+
+	Theme.SetWatermark = function(enabled, corner)
+		ThemeData.Load()
+
+		local NextOn = enabled ~= false
+		local NextCorner = ThemeData.Current.WatermarkCorner or "TopRight"
+
+		if type(corner) == "string" and Theme.WatermarkCorners[corner] then
+			NextCorner = corner
+		end
+
+		if ThemeData.Current.Watermark == NextOn and ThemeData.Current.WatermarkCorner == NextCorner then
+			return
+		end
+
+		ThemeData.Current.Watermark = NextOn
+		ThemeData.Current.WatermarkCorner = NextCorner
+		Save:Set("Watermark", NextOn)
+		Save:Set("WatermarkCorner", NextCorner)
+
+		local Listening = table.clone(Theme.WatermarkListeners)
+
+		for index = 1, #Listening do
+			task.spawn(Listening[index], NextOn, NextCorner)
+		end
+	end
+
+	-- A script's starting spot (CreateWindow{ Watermark = "BottomLeft" }). The player's saved pick wins.
+	Theme.SetWatermarkDefault = function(corner)
+		ThemeData.Load()
+
+		if type(corner) == "string" and Theme.WatermarkCorners[corner] and Save:Get("WatermarkCorner") == nil then
+			ThemeData.Current.WatermarkCorner = corner
+		end
+	end
+
+	Theme.ListenWatermark = function(callback)
+		local Listening = Theme.WatermarkListeners
+
+		Listening[#Listening + 1] = callback
+
+		return function()
+			for index = 1, #Listening do
+				if Listening[index] == callback then
+					table.remove(Listening, index)
+					break
+				end
+			end
+		end
+	end
+
+	Theme.Transparency = function(base)
+		ThemeData.Load()
+
+		if base >= 1 then
+			return 1
+		end
+
+		if base > 0.85 then
+			return math.clamp(base, 0, 0.99)
+		end
+
+		return math.clamp(base + (ThemeData.OpacityExtra[ThemeData.Current.Opacity] or 0), 0, 0.85)
 	end
 
 	Theme.Listen = function(callback)
-		Listeners[#Listeners + 1] = callback
+		ThemeData.Listeners[#ThemeData.Listeners + 1] = callback
 
 		return function()
-			for index = 1, #Listeners do
-				if Listeners[index] == callback then
-					table.remove(Listeners, index)
+			for index = 1, #ThemeData.Listeners do
+				if ThemeData.Listeners[index] == callback then
+					table.remove(ThemeData.Listeners, index)
 					break
 				end
 			end
@@ -2810,9 +3335,9 @@ return LPH_JIT_MAX(function()
 	end
 
 	Theme.Bind = function(instance, role)
-		Load()
+		ThemeData.Load()
 
-		Binds[#Binds + 1] = {
+		ThemeData.Binds[#ThemeData.Binds + 1] = {
 			Instance = instance,
 			Role = role,
 		}
@@ -2832,9 +3357,9 @@ return LPH_JIT_MAX(function()
 	end
 
 	Theme.BindStroke = function(instance)
-		Load()
+		ThemeData.Load()
 
-		Binds[#Binds + 1] = {
+		ThemeData.Binds[#ThemeData.Binds + 1] = {
 			Instance = instance,
 			Role = "SectionStroke",
 			Stroke = true,
@@ -2844,17 +3369,17 @@ return LPH_JIT_MAX(function()
 	end
 
 	Theme.Note = function(instance, tween)
-		Notes[#Notes + 1] = {
+		ThemeData.Notes[#ThemeData.Notes + 1] = {
 			Instance = instance,
 			Tween = tween,
 		}
 	end
 
-	local ApplyBinds = function()
+	ThemeData.ApplyBinds = function()
 		local Palette = Theme.GetPalette()
 
-		for index = 1, #Binds do
-			local Bind = Binds[index]
+		for index = 1, #ThemeData.Binds do
+			local Bind = ThemeData.Binds[index]
 			local Instance = Bind.Instance
 
 			if not Instance or not Instance.Parent then
@@ -2880,8 +3405,8 @@ return LPH_JIT_MAX(function()
 		end
 	end
 
-	local Retint = function(root, oldColor, newColor)
-		if not root or ColorsClose(oldColor, newColor) then
+	ThemeData.Retint = function(root, oldColor, newColor)
+		if not root or ThemeData.ColorsClose(oldColor, newColor) then
 			return
 		end
 
@@ -2894,22 +3419,30 @@ return LPH_JIT_MAX(function()
 				continue
 			end
 
-			if Item:IsA("GuiObject") and ColorsClose(Item.BackgroundColor3, oldColor) then
+			if Item:IsA("GuiObject") and ThemeData.ColorsClose(Item.BackgroundColor3, oldColor) then
 				Item.BackgroundColor3 = newColor
 			end
 
-			if (Item:IsA("ImageLabel") or Item:IsA("ImageButton")) and ColorsClose(Item.ImageColor3, oldColor) then
+			if (Item:IsA("ImageLabel") or Item:IsA("ImageButton")) and ThemeData.ColorsClose(Item.ImageColor3, oldColor) then
 				Item.ImageColor3 = newColor
+			end
+
+			if Item:IsA("UIStroke") and ThemeData.ColorsClose(Item.Color, oldColor) then
+				Item.Color = newColor
+			end
+
+			if (Item:IsA("TextLabel") or Item:IsA("TextButton") or Item:IsA("TextBox")) and ThemeData.ColorsClose(Item.TextColor3, oldColor) then
+				Item.TextColor3 = newColor
 			end
 		end
 	end
 
-	local SyncTweens = function(newColor)
-		for index = 1, #Notes do
-			local Note = Notes[index]
+	ThemeData.SyncTweens = function(newColor)
+		for index = 1, #ThemeData.Notes do
+			local Note = ThemeData.Notes[index]
 			local Instance = Note.Instance
 
-			if Instance and Instance.Parent and ColorsClose(Instance.BackgroundColor3, newColor) and Note.Tween then
+			if Instance and Instance.Parent and ThemeData.ColorsClose(Instance.BackgroundColor3, newColor) and Note.Tween then
 				Note.Tween.SetProperty({
 					BackgroundColor3 = newColor,
 				})
@@ -2918,49 +3451,57 @@ return LPH_JIT_MAX(function()
 	end
 
 	Theme.Apply = function(root)
-		Load()
+		ThemeData.Load()
 
 		local NextAccent = Theme.GetAccent()
 
-		ApplyBinds()
-		Retint(root, PreviousAccent, NextAccent)
-		SyncTweens(NextAccent)
-		PreviousAccent = NextAccent
+		ThemeData.ApplyBinds()
+		ThemeData.Retint(root, ThemeData.PreviousAccent, NextAccent)
+		ThemeData.SyncTweens(NextAccent)
+		ThemeData.PreviousAccent = NextAccent
 
-		for index = 1, #Listeners do
-			Listeners[index]()
+		-- a copy, so a listener that unsubscribes mid-loop doesn't skip the next one; each runs in
+		-- its own pcall, so one failing control can't leave every later control on the old colors
+		local Snapshot = table.clone(ThemeData.Listeners)
+
+		for index = 1, #Snapshot do
+			local Ok, Error = pcall(Snapshot[index])
+
+			if not Ok then
+				warn("[NativeUI] theme listener failed:", Error)
+			end
 		end
 	end
 
 	Theme.SetTheme = function(name, root)
-		Load()
+		ThemeData.Load()
 
-		if not Themes[name] then
+		if not ThemeData.Themes[name] then
 			return
 		end
 
-		Current.Theme = name
-		PaletteCache = nil
+		ThemeData.Current.Theme = name
+		ThemeData.PaletteCache = nil
 		Save:Set("Theme", name)
 		Theme.Apply(root)
 	end
 
 	Theme.SetPrimary = function(name, root)
-		Load()
+		ThemeData.Load()
 
-		if name ~= "Slate" and not PrimaryHues[name] then
+		if name ~= "Slate" and not ThemeData.PrimaryHues[name] then
 			return
 		end
 
-		Current.Primary = name
-		PaletteCache = nil
+		ThemeData.Current.Primary = name
+		ThemeData.PaletteCache = nil
 		Save:Set("Primary", name)
 		Theme.Apply(root)
 	end
 
 	do
-		local Width = 968
-		local Height = 568
+		local Width = 773
+		local Height = 483
 		local Edge = 8
 		local Root = nil
 		local Hooked = false
@@ -2970,6 +3511,17 @@ return LPH_JIT_MAX(function()
 
 		Theme.DesignWidth = Width
 		Theme.DesignHeight = Height
+		Theme.WindowMinWidth = 640
+		Theme.WindowMinHeight = 420
+
+		-- The window's size in design pixels (before the menu scale). Default 773 x 483.
+		local WindowW = function()
+			return ThemeData.Current.WindowW or Width
+		end
+
+		local WindowH = function()
+			return ThemeData.Current.WindowH or Height
+		end
 
 		local InsetPadding = function()
 			local TopLeft, BottomRight = GuiService:GetGuiInset()
@@ -3036,12 +3588,12 @@ return LPH_JIT_MAX(function()
 			local Viewport = AvailableSize()
 
 			if not Viewport then
-				return Current.Scale
+				return ThemeData.Current.Scale
 			end
 
-			local Fit = math.min(Viewport.X / Width, Viewport.Y / Height)
+			local Fit = math.min(Viewport.X / WindowW(), Viewport.Y / WindowH())
 
-			return math.min(Current.Scale, Fit)
+			return math.min(ThemeData.Current.Scale, Fit)
 		end
 
 		local KeepOnScreen = function(window, pixelW, pixelH)
@@ -3089,7 +3641,7 @@ return LPH_JIT_MAX(function()
 				return
 			end
 
-			CameraConn = TrackInterfaceConnection(camera:GetPropertyChangedSignal("ViewportSize"):Connect(function()
+			CameraConn = Runtime.TrackInterfaceConnection(camera:GetPropertyChangedSignal("ViewportSize"):Connect(function()
 				Apply()
 			end))
 		end
@@ -3101,7 +3653,7 @@ return LPH_JIT_MAX(function()
 
 			Hooked = true
 			HookCamera(workspace.CurrentCamera)
-			TrackInterfaceConnection(workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(function()
+			Runtime.TrackInterfaceConnection(workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(function()
 				HookCamera(workspace.CurrentCamera)
 				Apply()
 			end))
@@ -3113,10 +3665,10 @@ return LPH_JIT_MAX(function()
 
 		Apply = function()
 			local Scale = Applied()
-			local Full = Current.FullMax
+			local Full = ThemeData.Current.FullMax
 
-			for index = 1, #ScaleTargets do
-				local Target = ScaleTargets[index]
+			for index = 1, #ThemeData.ScaleTargets do
+				local Target = ThemeData.ScaleTargets[index]
 
 				if Target.Parent then
 					if Full and Target.Parent.Name == "DesignHost" then
@@ -3169,8 +3721,13 @@ return LPH_JIT_MAX(function()
 				Limit.MaxSize = Vector2.new(2048, 2048)
 			end
 
-			local PixelW = math.max(1, math.floor(Width * Scale + 0.5))
-			local PixelH = math.max(1, math.floor(Height * Scale + 0.5))
+			local PixelW = math.max(1, math.floor(WindowW() * Scale + 0.5))
+			local PixelH = math.max(1, math.floor(WindowH() * Scale + 0.5))
+			local Host = FitWindow:FindFirstChild("DesignHost")
+
+			if Host then
+				Host.Size = UDim2.fromOffset(WindowW(), WindowH())
+			end
 
 			FitWindow.Size = UDim2.fromOffset(PixelW, PixelH)
 			KeepOnScreen(FitWindow, PixelW, PixelH)
@@ -3178,6 +3735,44 @@ return LPH_JIT_MAX(function()
 
 		Theme.ApplyScale = Apply
 		Theme.AppliedScale = Applied
+
+		Theme.GetWindowSize = function()
+			ThemeData.Load()
+
+			return WindowW(), WindowH()
+		end
+
+		-- Resize every window to width x height design pixels, kept between the minimum and
+		-- what fits on screen. save = false skips writing it (used while dragging).
+		Theme.SetWindowSize = function(width, height, save)
+			ThemeData.Load()
+
+			local Viewport = AvailableSize()
+			local Scale = math.max(ThemeData.Current.Scale, 0.01)
+			local MaxW = Viewport and math.max(Theme.WindowMinWidth, math.floor(Viewport.X / Scale)) or 2048
+			local MaxH = Viewport and math.max(Theme.WindowMinHeight, math.floor(Viewport.Y / Scale)) or 2048
+
+			ThemeData.Current.WindowW = math.clamp(math.floor(tonumber(width) or Width), Theme.WindowMinWidth, MaxW)
+			ThemeData.Current.WindowH = math.clamp(math.floor(tonumber(height) or Height), Theme.WindowMinHeight, MaxH)
+
+			if save ~= false then
+				Save:Set("WindowW", ThemeData.Current.WindowW)
+				Save:Set("WindowH", ThemeData.Current.WindowH)
+			end
+
+			Apply()
+
+			return ThemeData.Current.WindowW, ThemeData.Current.WindowH
+		end
+
+		Theme.ResetWindowSize = function()
+			ThemeData.Load()
+			ThemeData.Current.WindowW = nil
+			ThemeData.Current.WindowH = nil
+			Save:Set("WindowW", nil)
+			Save:Set("WindowH", nil)
+			Apply()
+		end
 		Theme.HookViewport = HookViewport
 
 		Theme.BindFitWindow = function(window)
@@ -3185,12 +3780,84 @@ return LPH_JIT_MAX(function()
 			Apply()
 		end
 
+		-- Cursor guard: Roblox shows its hover ("select") arrow over any Active GuiObject, so walking
+		-- around with the menu open keeps flipping the cursor. On mouse devices the library keeps
+		-- Active = false on everything in its guis. Inactive buttons still fire MouseButton1Click and
+		-- InputBegan and still stop clicks from reaching the world (tools, ClickDetectors); frames that
+		-- were Active only to block the world get an invisible, inactive "InputSink" button behind their
+		-- children instead. Text boxes keep their text cursor. CreateWindow{ HoverCursor = true } skips this.
+		Theme.GuardCursor = function(screenGui)
+			if not UserInputService.MouseEnabled then
+				return
+			end
+
+			local AddSink = function(host)
+				if not host.Parent or host:FindFirstChild("InputSink") or host:IsA("ScrollingFrame") or host:FindFirstChildWhichIsA("UIGridStyleLayout") then
+					return
+				end
+
+				local Sink = Instance.new("TextButton")
+				Sink.Name = "InputSink"
+				Sink.Active = false
+				Sink.Selectable = false
+				Sink.AutoButtonColor = false
+				Sink.BackgroundTransparency = 1
+				Sink.BorderSizePixel = 0
+				Sink.Text = ""
+				Sink.Size = UDim2.fromScale(1, 1)
+				Sink.ZIndex = -1000
+				Sink.Parent = host
+			end
+
+			local Settle = function(item)
+				if not item.Active then
+					return
+				end
+
+				item.Active = false
+
+				if not item:IsA("GuiButton") then
+					-- after the build finishes, so list layouts are in place before a sink goes in
+					task.defer(AddSink, item)
+				end
+			end
+
+			local Watch = function(item)
+				if item:IsA("UIGridStyleLayout") then
+					-- a sink must never become a list item
+					local Sink = item.Parent and item.Parent:FindFirstChild("InputSink")
+
+					if Sink and Sink:IsA("TextButton") then
+						Sink:Destroy()
+					end
+
+					return
+				end
+
+				if not item:IsA("GuiObject") or item:IsA("TextBox") then
+					return
+				end
+
+				Settle(item)
+
+				item:GetPropertyChangedSignal("Active"):Connect(function()
+					Settle(item)
+				end)
+			end
+
+			for _, item in screenGui:GetDescendants() do
+				Watch(item)
+			end
+
+			screenGui.DescendantAdded:Connect(Watch)
+		end
+
 		Theme.UseFitRoot = function(screenGui)
 			Root = screenGui
 			HookViewport()
 
 			if screenGui then
-				TrackInterfaceConnection(screenGui:GetPropertyChangedSignal("AbsoluteSize"):Connect(Apply))
+				Runtime.TrackInterfaceConnection(screenGui:GetPropertyChangedSignal("AbsoluteSize"):Connect(Apply))
 			end
 
 			Apply()
@@ -3200,32 +3867,36 @@ return LPH_JIT_MAX(function()
 	end
 
 	Theme.GetScale = function()
-		Load()
+		ThemeData.Load()
 
-		return Current.Scale
+		return ThemeData.Current.Scale
 	end
 
-	Theme.SetScale = function(scale)
-		Load()
+	-- save = false skips writing settings.json (used while the Size slider is dragged)
+	Theme.SetScale = function(scale, save)
+		ThemeData.Load()
 
-		local Percent = math.clamp(math.floor(scale * 100 + 0.5), ScaleMin * 100, ScaleMax * 100)
+		local Percent = math.clamp(math.floor(scale * 100 + 0.5), ThemeData.ScaleMin * 100, ThemeData.ScaleMax * 100)
 
-		Current.Scale = Percent / 100
-		Save:Set("Scale", Percent)
+		ThemeData.Current.Scale = Percent / 100
+
+		if save ~= false then
+			Save:Set("Scale", Percent)
+		end
 		Theme.ApplyScale()
 
-		for index = 1, #ScaleListeners do
-			ScaleListeners[index]()
+		for index = 1, #ThemeData.ScaleListeners do
+			ThemeData.ScaleListeners[index]()
 		end
 	end
 
 	Theme.ListenScale = function(callback)
-		ScaleListeners[#ScaleListeners + 1] = callback
+		ThemeData.ScaleListeners[#ThemeData.ScaleListeners + 1] = callback
 
 		return function()
-			for index = 1, #ScaleListeners do
-				if ScaleListeners[index] == callback then
-					table.remove(ScaleListeners, index)
+			for index = 1, #ThemeData.ScaleListeners do
+				if ThemeData.ScaleListeners[index] == callback then
+					table.remove(ThemeData.ScaleListeners, index)
 					break
 				end
 			end
@@ -3233,37 +3904,46 @@ return LPH_JIT_MAX(function()
 	end
 
 	Theme.AttachScale = function(gui)
-		Load()
+		ThemeData.Load()
 
 		local Scale = Instance.new("UIScale")
 		Scale.Name = "InterfaceScale"
 		Scale.Scale = Theme.AppliedScale()
 		Scale.Parent = gui
-		ScaleTargets[#ScaleTargets + 1] = Scale
+		ThemeData.ScaleTargets[#ThemeData.ScaleTargets + 1] = Scale
 		Theme.HookViewport()
 	end
 
 	Theme.GetNoticeCorner = function()
-		Load()
+		ThemeData.Load()
 
-		return Current.NoticeCorner or "TopRight"
+		return ThemeData.Current.NoticeCorner or "TopRight"
 	end
 
 	Theme.PlaceNoticeHost = function(host)
-		local Spec = Theme.NoticeCorners[Current.NoticeCorner or "TopRight"] or Theme.NoticeCorners.TopRight
+		local Name = ThemeData.Current.NoticeCorner or "TopRight"
+		local Spec = Theme.NoticeCorners[Name] or Theme.NoticeCorners.TopRight
 
 		host.AnchorPoint = Spec.Anchor
 		host.Position = Spec.Position
+
+		-- Make room for the watermark when it sits in the same corner. Top right needs none:
+		-- the watermark is in Roblox's top bar row there, above the notices.
+		if ThemeData.Current.Watermark ~= false and Name ~= "TopRight" and ThemeData.Current.WatermarkCorner == Name then
+			local Shift = (Theme.WatermarkHeight or 40) + 10
+
+			host.Position = Spec.Position + UDim2.fromOffset(0, Spec.Bottom and -Shift or Shift)
+		end
 	end
 
 	Theme.SetNoticeCorner = function(name, root)
-		Load()
+		ThemeData.Load()
 
 		if not Theme.NoticeCorners[name] then
 			return
 		end
 
-		Current.NoticeCorner = name
+		ThemeData.Current.NoticeCorner = name
 		Save:Set("NoticeCorner", name)
 
 		if root then
@@ -3280,37 +3960,37 @@ return LPH_JIT_MAX(function()
 	end
 
 	Theme.SetOpacity = function(name, root)
-		Load()
+		ThemeData.Load()
 
-		if OpacityExtra[name] == nil then
+		if ThemeData.OpacityExtra[name] == nil then
 			return
 		end
 
-		Current.Opacity = name
+		ThemeData.Current.Opacity = name
 		Save:Set("Opacity", name)
 		Theme.Apply(root)
 	end
 
 	Theme.SetAccent = function(name, root)
-		Load()
+		ThemeData.Load()
 
-		if not Accents[name] then
+		if not ThemeData.Accents[name] then
 			return
 		end
 
-		Current.Accent = name
-		Current.Custom = nil
+		ThemeData.Current.Accent = name
+		ThemeData.Current.Custom = nil
 		Save:Set("Accent", name)
 		Theme.Apply(root)
 	end
 
 	Theme.SetCustomAccent = function(color, root)
-		Load()
+		ThemeData.Load()
 
-		local Packed = ColorRgb.PackRgb(color)
+		local Packed = Persist.ColorRgb.PackRgb(color)
 
-		Current.Accent = "Custom"
-		Current.Custom = ColorRgb.UnpackRgb(Packed, Accents.Rose)
+		ThemeData.Current.Accent = "Custom"
+		ThemeData.Current.Custom = Persist.ColorRgb.UnpackRgb(Packed, ThemeData.Accents.Rose)
 		Save:Set("Accent", "Custom")
 		Save:Set("AccentR", Packed.R)
 		Save:Set("AccentG", Packed.G)
@@ -3319,7 +3999,7 @@ return LPH_JIT_MAX(function()
 	end
 
 	Theme.Mount = function(page, screenGui, window)
-		Load()
+		ThemeData.Load()
 
 		local Refresh
 		local VisibleChanged = nil
@@ -3332,116 +4012,141 @@ return LPH_JIT_MAX(function()
 		local FadeToken = 0
 		local ActiveTween = nil
 
-		local Panel = Instance.new("Frame")
-		Panel.Name = "Settings"
-		Panel.Visible = false
-		Panel.Active = true
-		Panel.BorderSizePixel = 0
-		Panel.BackgroundTransparency = 0
-		Panel.Size = UDim2.fromScale(1, 1)
-		Panel.ZIndex = 20
-		Panel.Parent = page
+		-- Settings page parts and helpers (kept in a table: Luau allows 200 locals per function).
+		local Parts = {}
+		Parts.Panel = Instance.new("Frame")
+		Parts.Panel.Name = "Settings"
+		Parts.Panel.Visible = false
+		Parts.Panel.Active = true
+		Parts.Panel.BorderSizePixel = 0
+		Parts.Panel.BackgroundTransparency = 0
+		Parts.Panel.Size = UDim2.fromScale(1, 1)
+		Parts.Panel.ZIndex = 20
+		Parts.Panel.Parent = page
 
-		local Content = Instance.new("CanvasGroup")
-		Content.Name = "Content"
-		Content.BackgroundTransparency = 1
-		Content.BorderSizePixel = 0
-		Content.Size = UDim2.fromScale(1, 1)
-		Content.GroupTransparency = 1
-		Content.ZIndex = 21
-		Content.Parent = Panel
+		Parts.Content = Instance.new("CanvasGroup")
+		Parts.Content.Name = "Content"
+		Parts.Content.BackgroundTransparency = 1
+		Parts.Content.BorderSizePixel = 0
+		Parts.Content.Size = UDim2.fromScale(1, 1)
+		Parts.Content.GroupTransparency = 1
+		Parts.Content.ZIndex = 21
+		Parts.Content.Parent = Parts.Panel
 
-		local Header = Instance.new("Frame")
-		Header.BackgroundTransparency = 1
-		Header.BorderSizePixel = 0
-		Header.Position = UDim2.fromOffset(20, 18)
-		Header.Size = UDim2.new(1, -40, 0, 46)
-		Header.ZIndex = 9
-		Header.Parent = Content
+		Parts.Header = Instance.new("Frame")
+		Parts.Header.BackgroundTransparency = 1
+		Parts.Header.BorderSizePixel = 0
+		Parts.Header.Position = UDim2.fromOffset(20, 18)
+		Parts.Header.Size = UDim2.new(1, -40, 0, 46)
+		Parts.Header.ZIndex = 9
+		Parts.Header.Parent = Parts.Content
 
-		local HeaderText = Instance.new("TextLabel")
-		HeaderText.BackgroundTransparency = 1
-		HeaderText.FontFace = TitleFace
-		HeaderText.Text = "Settings"
-		HeaderText.TextSize = 22
-		HeaderText.TextXAlignment = Enum.TextXAlignment.Left
-		HeaderText.Size = UDim2.new(1, -92, 0, 24)
-		HeaderText.ZIndex = 9
-		HeaderText.Parent = Header
+		Parts.HeaderText = Instance.new("TextLabel")
+		Parts.HeaderText.BackgroundTransparency = 1
+		Parts.HeaderText.FontFace = TitleFace
+		Parts.HeaderText.Text = "Settings"
+		Parts.HeaderText.TextSize = 22
+		Parts.HeaderText.TextXAlignment = Enum.TextXAlignment.Left
+		Parts.HeaderText.Size = UDim2.new(1, -92, 0, 24)
+		Parts.HeaderText.ZIndex = 9
+		Parts.HeaderText.Parent = Parts.Header
 
-		local HeaderHint = Instance.new("TextLabel")
-		HeaderHint.BackgroundTransparency = 1
-		HeaderHint.FontFace = BodyFace
-		HeaderHint.Text = "Theme, accent, window, layout, notices, shortcuts, saving, reset, and live sync."
-		HeaderHint.TextSize = 16
-		HeaderHint.TextXAlignment = Enum.TextXAlignment.Left
-		HeaderHint.Position = UDim2.fromOffset(0, 24)
-		HeaderHint.Size = UDim2.new(1, -92, 0, 18)
-		HeaderHint.ZIndex = 9
-		HeaderHint.Parent = Header
+		Parts.HeaderHint = Instance.new("TextLabel")
+		Parts.HeaderHint.BackgroundTransparency = 1
+		Parts.HeaderHint.FontFace = BodyFace
+		Parts.HeaderHint.Text = "Theme, accent, window, layout, notices, shortcuts, saving, reset, and live sync."
+		Parts.HeaderHint.TextSize = 16
+		Parts.HeaderHint.TextXAlignment = Enum.TextXAlignment.Left
+		Parts.HeaderHint.Position = UDim2.fromOffset(0, 24)
+		Parts.HeaderHint.Size = UDim2.new(1, -92, 0, 18)
+		Parts.HeaderHint.ZIndex = 9
+		Parts.HeaderHint.Parent = Parts.Header
 
-		local Close = Instance.new("TextButton")
-		Close.Text = "Close"
-		Close.FontFace = BodyFace
-		Close.TextSize = 16
-		Close.AutoButtonColor = false
-		Close.AnchorPoint = Vector2.new(1, 0.5)
-		Close.Position = UDim2.new(1, 0, 0.5, 0)
-		Close.Size = UDim2.fromOffset(76, 32)
-		Close.ZIndex = 9
-		Close.Parent = Header
+		Parts.Close = Instance.new("TextButton")
+		Parts.Close.Text = "Close"
+		Parts.Close.FontFace = BodyFace
+		Parts.Close.TextSize = 16
+		Parts.Close.AutoButtonColor = false
+		Parts.Close.AnchorPoint = Vector2.new(1, 0.5)
+		Parts.Close.Position = UDim2.new(1, 0, 0.5, 0)
+		Parts.Close.Size = UDim2.fromOffset(76, 32)
+		Parts.Close.ZIndex = 9
+		Parts.Close.Parent = Parts.Header
 
-		local CloseCorner = Instance.new("UICorner")
-		CloseCorner.CornerRadius = UDim.new(0, 8)
-		CloseCorner.Parent = Close
+		Parts.CloseCorner = Instance.new("UICorner")
+		Parts.CloseCorner.CornerRadius = UDim.new(0, 8)
+		Parts.CloseCorner.Parent = Parts.Close
 
-		local CloseStroke = Instance.new("UIStroke")
-		CloseStroke.Thickness = 1
-		CloseStroke.Parent = Close
+		Parts.CloseStroke = Instance.new("UIStroke")
+		Parts.CloseStroke.Thickness = 1
+		Parts.CloseStroke.Parent = Parts.Close
 
-		local Scroll = Instance.new("ScrollingFrame")
-		Scroll.Active = true
-		Scroll.BackgroundTransparency = 1
-		Scroll.BorderSizePixel = 0
-		Scroll.Position = UDim2.fromOffset(20, 78)
-		Scroll.Size = UDim2.new(1, -40, 1, -98)
-		Scroll.CanvasSize = UDim2.new()
-		Scroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
-		Scroll.ScrollBarThickness = 4
-		Scroll.ScrollingDirection = Enum.ScrollingDirection.Y
-		Scroll.ElasticBehavior = Enum.ElasticBehavior.Never
-		Scroll.ZIndex = 9
-		Scroll.Parent = Content
+		Parts.Scroll = Instance.new("ScrollingFrame")
+		Parts.Scroll.Active = true
+		Parts.Scroll.BackgroundTransparency = 1
+		Parts.Scroll.BorderSizePixel = 0
+		Parts.Scroll.Position = UDim2.fromOffset(20, 78)
+		Parts.Scroll.Size = UDim2.new(1, -40, 1, -98)
+		Parts.Scroll.CanvasSize = UDim2.new()
+		Parts.Scroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
+		Parts.Scroll.ScrollBarThickness = 4
+		Parts.Scroll.ScrollingDirection = Enum.ScrollingDirection.Y
+		Parts.Scroll.ElasticBehavior = Enum.ElasticBehavior.Never
+		Parts.Scroll.ZIndex = 9
+		Parts.Scroll.Parent = Parts.Content
 
-		local ScrollList = Instance.new("UIListLayout")
-		ScrollList.FillDirection = Enum.FillDirection.Vertical
-		ScrollList.SortOrder = Enum.SortOrder.LayoutOrder
-		ScrollList.Padding = UDim.new(0, 12)
-		ScrollList.Parent = Scroll
+		Parts.ScrollList = Instance.new("UIListLayout")
+		Parts.ScrollList.FillDirection = Enum.FillDirection.Vertical
+		Parts.ScrollList.SortOrder = Enum.SortOrder.LayoutOrder
+		Parts.ScrollList.Padding = UDim.new(0, 12)
+		Parts.ScrollList.Parent = Parts.Scroll
 
-		local ScrollPad = Instance.new("UIPadding")
-		ScrollPad.PaddingBottom = UDim.new(0, 8)
-		ScrollPad.PaddingRight = UDim.new(0, 4)
-		ScrollPad.Parent = Scroll
+		Parts.ScrollPad = Instance.new("UIPadding")
+		Parts.ScrollPad.PaddingBottom = UDim.new(0, 8)
+		Parts.ScrollPad.PaddingRight = UDim.new(0, 4)
+		Parts.ScrollPad.Parent = Parts.Scroll
 
-		local Columns = Instance.new("Frame")
-		Columns.Name = "Columns"
-		Columns.BackgroundTransparency = 1
-		Columns.BorderSizePixel = 0
-		Columns.Size = UDim2.new(1, 0, 0, 0)
-		Columns.AutomaticSize = Enum.AutomaticSize.Y
-		Columns.ZIndex = 9
-		Columns.Parent = Scroll
+		-- In window mode the window's own top bar already shows "Settings" and the close buttons,
+		-- so the panel starts under it and drops its own header. Full mode keeps the header.
+		Parts.LayoutPanel = function()
+			local Skin = window and window.Skin
+			local Windowed = Skin ~= nil and Skin.TopBar ~= nil and not Theme.IsFullMax()
 
-		local ColumnsLayout = Instance.new("UIListLayout")
-		ColumnsLayout.FillDirection = Enum.FillDirection.Horizontal
-		ColumnsLayout.HorizontalAlignment = Enum.HorizontalAlignment.Left
-		ColumnsLayout.VerticalAlignment = Enum.VerticalAlignment.Top
-		ColumnsLayout.SortOrder = Enum.SortOrder.LayoutOrder
-		ColumnsLayout.Padding = UDim.new(0, 12)
-		ColumnsLayout.Parent = Columns
+			if Windowed then
+				local Top = Skin.TopHeight or 50
 
-		local MakeColumn = function(order)
+				Parts.Panel.Position = UDim2.fromOffset(0, Top)
+				Parts.Panel.Size = UDim2.new(1, 0, 1, -Top)
+				Parts.Header.Visible = false
+				Parts.Scroll.Position = UDim2.fromOffset(23, 2)
+				Parts.Scroll.Size = UDim2.new(1, -38, 1, -16)
+			else
+				Parts.Panel.Position = UDim2.fromOffset(0, 0)
+				Parts.Panel.Size = UDim2.fromScale(1, 1)
+				Parts.Header.Visible = true
+				Parts.Scroll.Position = UDim2.fromOffset(20, 78)
+				Parts.Scroll.Size = UDim2.new(1, -40, 1, -98)
+			end
+		end
+
+		Parts.Columns = Instance.new("Frame")
+		Parts.Columns.Name = "Columns"
+		Parts.Columns.BackgroundTransparency = 1
+		Parts.Columns.BorderSizePixel = 0
+		Parts.Columns.Size = UDim2.new(1, 0, 0, 0)
+		Parts.Columns.AutomaticSize = Enum.AutomaticSize.Y
+		Parts.Columns.ZIndex = 9
+		Parts.Columns.Parent = Parts.Scroll
+
+		Parts.ColumnsLayout = Instance.new("UIListLayout")
+		Parts.ColumnsLayout.FillDirection = Enum.FillDirection.Horizontal
+		Parts.ColumnsLayout.HorizontalAlignment = Enum.HorizontalAlignment.Left
+		Parts.ColumnsLayout.VerticalAlignment = Enum.VerticalAlignment.Top
+		Parts.ColumnsLayout.SortOrder = Enum.SortOrder.LayoutOrder
+		Parts.ColumnsLayout.Padding = UDim.new(0, 12)
+		Parts.ColumnsLayout.Parent = Parts.Columns
+
+		Parts.MakeColumn = function(order)
 			local Column = Instance.new("Frame")
 			Column.BackgroundTransparency = 1
 			Column.BorderSizePixel = 0
@@ -3449,7 +4154,7 @@ return LPH_JIT_MAX(function()
 			Column.AutomaticSize = Enum.AutomaticSize.Y
 			Column.LayoutOrder = order
 			Column.ZIndex = 9
-			Column.Parent = Columns
+			Column.Parent = Parts.Columns
 
 			local Layout = Instance.new("UIListLayout")
 			Layout.FillDirection = Enum.FillDirection.Vertical
@@ -3460,17 +4165,17 @@ return LPH_JIT_MAX(function()
 			return Column
 		end
 
-		local LeftColumn = MakeColumn(1)
-		local RightColumn = MakeColumn(2)
+		Parts.LeftColumn = Parts.MakeColumn(1)
+		Parts.RightColumn = Parts.MakeColumn(2)
 
-		local Card = function(title, body, order)
+		Parts.Card = function(title, body, order)
 			local Frame = Instance.new("Frame")
 			Frame.BorderSizePixel = 0
 			Frame.Size = UDim2.new(1, 0, 0, 0)
 			Frame.AutomaticSize = Enum.AutomaticSize.Y
 			Frame.LayoutOrder = math.ceil(order / 2)
 			Frame.ZIndex = 9
-			Frame.Parent = order % 2 == 1 and LeftColumn or RightColumn
+			Frame.Parent = order % 2 == 1 and Parts.LeftColumn or Parts.RightColumn
 
 			local FrameCorner = Instance.new("UICorner")
 			FrameCorner.CornerRadius = UDim.new(0, 12)
@@ -3528,7 +4233,7 @@ return LPH_JIT_MAX(function()
 			return Frame
 		end
 
-		local Row = function(parent, order, height, wrap)
+		Parts.Row = function(parent, order, height, wrap)
 			local Holder = Instance.new("Frame")
 			Holder.BackgroundTransparency = 1
 			Holder.BorderSizePixel = 0
@@ -3555,38 +4260,39 @@ return LPH_JIT_MAX(function()
 			return Holder
 		end
 
-		local FlexFill = function(item)
+		Parts.FlexFill = function(item)
 			local Flex = Instance.new("UIFlexItem")
 			Flex.FlexMode = Enum.UIFlexMode.Fill
 			Flex.Parent = item
 		end
 
-		local HitTargets = {}
+		Parts.HitTargets = {}
 
-		local RegisterHit = function(gui, key)
-			HitTargets[#HitTargets + 1] = {
+		Parts.RegisterHit = function(gui, key)
+			Parts.HitTargets[#Parts.HitTargets + 1] = {
 				Gui = gui,
 				Key = key,
 			}
 		end
 
-		local ThemeCard = Card("Theme", "How dark the window, sidebar, and panels are.", 1)
-		local PrimaryCard = Card("Primary", "Tints the window, sidebar, and tab panels.", 2)
-		local AccentCard = Card("Accent", "Used by toggles, sliders, tabs, and buttons.", 3)
-		local OpacityCard = Card("Window", "How much of the game shows through the menu.", 4)
+		Parts.ThemeCard = Parts.Card("Theme", "How dark the window, sidebar, and panels are.", 1)
+		Parts.PrimaryCard = Parts.Card("Primary", "Tints the window, sidebar, and tab panels.", 2)
+		Parts.AccentCard = Parts.Card("Accent", "Used by toggles, sliders, tabs, and buttons.", 3)
+		Parts.OpacityCard = Parts.Card("Window", "How much of the game shows through the menu, and whether it is blurred.", 4)
+		Parts.OpacityCard.Visible = false -- always glass with blur
 
-		local ThemeRow = Row(ThemeCard, 3, 40, true)
-		local PrimaryRow = Row(PrimaryCard, 3, 40, true)
-		local AccentRow = Row(AccentCard, 3, 40, true)
-		local HexRow = Row(AccentCard, 4, 40)
-		local OpacityRow = Row(OpacityCard, 3, 40, true)
+		Parts.ThemeRow = Parts.Row(Parts.ThemeCard, 3, 40, true)
+		Parts.PrimaryRow = Parts.Row(Parts.PrimaryCard, 3, 40, true)
+		Parts.AccentRow = Parts.Row(Parts.AccentCard, 3, 40, true)
+		Parts.HexRow = Parts.Row(Parts.AccentCard, 4, 40)
+		Parts.OpacityRow = Parts.Row(Parts.OpacityCard, 3, 40, true)
 
-		local ThemeButtons = {}
-		local PrimaryButtons = {}
-		local AccentButtons = {}
-		local OpacityButtons = {}
+		Parts.ThemeButtons = {}
+		Parts.PrimaryButtons = {}
+		Parts.AccentButtons = {}
+		Parts.OpacityButtons = {}
 
-		local ChoiceButton = function(parent, text, order, key)
+		Parts.ChoiceButton = function(parent, text, order, key)
 			local Button = Instance.new("TextButton")
 			Button.AutoButtonColor = false
 			Button.ClipsDescendants = true
@@ -3606,17 +4312,17 @@ return LPH_JIT_MAX(function()
 			Stroke.Thickness = 1
 			Stroke.Parent = Button
 
-			FlexFill(Button)
-			RegisterHit(Button, key)
+			Parts.FlexFill(Button)
+			Parts.RegisterHit(Button, key)
 
 			return Button, Stroke
 		end
 
-		for index = 1, #ThemeOrder do
-			local Name = ThemeOrder[index]
-			local Button, Stroke = ChoiceButton(ThemeRow, Name, index, "theme:" .. Name)
+		for index = 1, #ThemeData.ThemeOrder do
+			local Name = ThemeData.ThemeOrder[index]
+			local Button, Stroke = Parts.ChoiceButton(Parts.ThemeRow, Name, index, "theme:" .. Name)
 
-			ThemeButtons[Name] = {
+			Parts.ThemeButtons[Name] = {
 				Button = Button,
 				Stroke = Stroke,
 			}
@@ -3626,15 +4332,15 @@ return LPH_JIT_MAX(function()
 			end)
 		end
 
-		for index = 1, #PrimaryOrder do
-			local Name = PrimaryOrder[index]
-			local Button, Stroke = ChoiceButton(PrimaryRow, "", index, "primary:" .. Name)
+		for index = 1, #ThemeData.PrimaryOrder do
+			local Name = ThemeData.PrimaryOrder[index]
+			local Button, Stroke = Parts.ChoiceButton(Parts.PrimaryRow, "", index, "primary:" .. Name)
 			Button.Text = ""
 
 			local Dot = Instance.new("Frame")
 			Dot.Active = false
 			Dot.BorderSizePixel = 0
-			Dot.BackgroundColor3 = PrimaryHues[Name] or Color3.fromRGB(148, 156, 168)
+			Dot.BackgroundColor3 = ThemeData.PrimaryHues[Name] or Color3.fromRGB(148, 156, 168)
 			Dot.AnchorPoint = Vector2.new(0, 0.5)
 			Dot.Position = UDim2.new(0, 12, 0.5, 0)
 			Dot.Size = UDim2.fromOffset(16, 16)
@@ -3659,7 +4365,7 @@ return LPH_JIT_MAX(function()
 			NameLabel.ZIndex = 11
 			NameLabel.Parent = Button
 
-			PrimaryButtons[Name] = {
+			Parts.PrimaryButtons[Name] = {
 				Button = Button,
 				Stroke = Stroke,
 				Label = NameLabel,
@@ -3670,15 +4376,15 @@ return LPH_JIT_MAX(function()
 			end)
 		end
 
-		for index = 1, #AccentOrder do
-			local Name = AccentOrder[index]
-			local Button, Stroke = ChoiceButton(AccentRow, "", index, "accent:" .. Name)
+		for index = 1, #ThemeData.AccentOrder do
+			local Name = ThemeData.AccentOrder[index]
+			local Button, Stroke = Parts.ChoiceButton(Parts.AccentRow, "", index, "accent:" .. Name)
 			Button.Text = ""
 
 			local Dot = Instance.new("Frame")
 			Dot.Active = false
 			Dot.BorderSizePixel = 0
-			Dot.BackgroundColor3 = Accents[Name]
+			Dot.BackgroundColor3 = ThemeData.Accents[Name]
 			Dot.AnchorPoint = Vector2.new(0, 0.5)
 			Dot.Position = UDim2.new(0, 12, 0.5, 0)
 			Dot.Size = UDim2.fromOffset(16, 16)
@@ -3703,7 +4409,7 @@ return LPH_JIT_MAX(function()
 			NameLabel.ZIndex = 11
 			NameLabel.Parent = Button
 
-			AccentButtons[Name] = {
+			Parts.AccentButtons[Name] = {
 				Button = Button,
 				Stroke = Stroke,
 				Label = NameLabel,
@@ -3714,55 +4420,55 @@ return LPH_JIT_MAX(function()
 			end)
 		end
 
-		local HexBox = Instance.new("TextBox")
-		HexBox.PlaceholderText = "#EB5E5E"
-		HexBox.Text = ""
-		HexBox.ClearTextOnFocus = false
-		HexBox.FontFace = BodyFace
-		HexBox.TextSize = 16
-		HexBox.TextXAlignment = Enum.TextXAlignment.Left
-		HexBox.Size = UDim2.new(0, 120, 1, 0)
-		HexBox.LayoutOrder = 1
-		HexBox.ZIndex = 10
-		HexBox:SetAttribute("ThemeFixed", true)
-		HexBox.Parent = HexRow
+		Parts.HexBox = Instance.new("TextBox")
+		Parts.HexBox.PlaceholderText = "#EB5E5E"
+		Parts.HexBox.Text = ""
+		Parts.HexBox.ClearTextOnFocus = false
+		Parts.HexBox.FontFace = BodyFace
+		Parts.HexBox.TextSize = 16
+		Parts.HexBox.TextXAlignment = Enum.TextXAlignment.Left
+		Parts.HexBox.Size = UDim2.new(0, 120, 1, 0)
+		Parts.HexBox.LayoutOrder = 1
+		Parts.HexBox.ZIndex = 10
+		Parts.HexBox:SetAttribute("ThemeFixed", true)
+		Parts.HexBox.Parent = Parts.HexRow
 
-		local HexPad = Instance.new("UIPadding")
-		HexPad.PaddingLeft = UDim.new(0, 12)
-		HexPad.Parent = HexBox
+		Parts.HexPad = Instance.new("UIPadding")
+		Parts.HexPad.PaddingLeft = UDim.new(0, 12)
+		Parts.HexPad.Parent = Parts.HexBox
 
-		local HexCorner = Instance.new("UICorner")
-		HexCorner.CornerRadius = UDim.new(0, 8)
-		HexCorner.Parent = HexBox
+		Parts.HexCorner = Instance.new("UICorner")
+		Parts.HexCorner.CornerRadius = UDim.new(0, 8)
+		Parts.HexCorner.Parent = Parts.HexBox
 
-		local HexStroke = Instance.new("UIStroke")
-		HexStroke.Thickness = 1
-		HexStroke.Parent = HexBox
+		Parts.HexStroke = Instance.new("UIStroke")
+		Parts.HexStroke.Thickness = 1
+		Parts.HexStroke.Parent = Parts.HexBox
 
-		FlexFill(HexBox)
+		Parts.FlexFill(Parts.HexBox)
 
-		local ApplyHex = Instance.new("TextButton")
-		ApplyHex.Text = "Apply"
-		ApplyHex.AutoButtonColor = false
-		ApplyHex.FontFace = BodyFace
-		ApplyHex.TextSize = 16
-		ApplyHex.Size = UDim2.fromOffset(88, 40)
-		ApplyHex.LayoutOrder = 2
-		ApplyHex.ZIndex = 10
-		ApplyHex.Parent = HexRow
+		Parts.ApplyHex = Instance.new("TextButton")
+		Parts.ApplyHex.Text = "Apply"
+		Parts.ApplyHex.AutoButtonColor = false
+		Parts.ApplyHex.FontFace = BodyFace
+		Parts.ApplyHex.TextSize = 16
+		Parts.ApplyHex.Size = UDim2.fromOffset(88, 40)
+		Parts.ApplyHex.LayoutOrder = 2
+		Parts.ApplyHex.ZIndex = 10
+		Parts.ApplyHex.Parent = Parts.HexRow
 
-		local ApplyCorner = Instance.new("UICorner")
-		ApplyCorner.CornerRadius = UDim.new(0, 8)
-		ApplyCorner.Parent = ApplyHex
+		Parts.ApplyCorner = Instance.new("UICorner")
+		Parts.ApplyCorner.CornerRadius = UDim.new(0, 8)
+		Parts.ApplyCorner.Parent = Parts.ApplyHex
 
-		RegisterHit(ApplyHex, "apply")
-		RegisterHit(Close, "close")
+		Parts.RegisterHit(Parts.ApplyHex, "apply")
+		Parts.RegisterHit(Parts.Close, "close")
 
-		for index = 1, #OpacityOrder do
-			local Name = OpacityOrder[index]
-			local Button, Stroke = ChoiceButton(OpacityRow, Name, index, "opacity:" .. Name)
+		for index = 1, #ThemeData.OpacityOrder do
+			local Name = ThemeData.OpacityOrder[index]
+			local Button, Stroke = Parts.ChoiceButton(Parts.OpacityRow, Name, index, "opacity:" .. Name)
 
-			OpacityButtons[Name] = {
+			Parts.OpacityButtons[Name] = {
 				Button = Button,
 				Stroke = Stroke,
 			}
@@ -3772,122 +4478,161 @@ return LPH_JIT_MAX(function()
 			end)
 		end
 
-		local ShortcutsCard = Card(
+		-- Acrylic gets its own card now that the Window card is hidden; the row and its "blur:"
+		-- hover keys are the same ones the Window card had.
+		Parts.AcrylicCard = Parts.Card("Acrylic", "Blurs the game behind the menu, its lists, and the watermark. Off keeps the glass look without the blur.", 11)
+		Parts.BlurRow = Parts.Row(Parts.AcrylicCard, 3, 40)
+		Parts.BlurButtons = {}
+
+		Parts.BlurLabel = Instance.new("TextLabel")
+		Parts.BlurLabel.BackgroundTransparency = 1
+		Parts.BlurLabel.FontFace = BodyFace
+		Parts.BlurLabel.Text = "Blur"
+		Parts.BlurLabel.TextSize = 16
+		Parts.BlurLabel.TextXAlignment = Enum.TextXAlignment.Left
+		Parts.BlurLabel.Size = UDim2.new(0, 60, 1, 0)
+		Parts.BlurLabel.LayoutOrder = 0
+		Parts.BlurLabel.ZIndex = 10
+		Parts.BlurLabel.Parent = Parts.BlurRow
+		Parts.FlexFill(Parts.BlurLabel)
+
+		for index, Name in { "On", "Off" } do
+			local Button, Stroke = Parts.ChoiceButton(Parts.BlurRow, Name, index, "blur:" .. Name)
+
+			Parts.BlurButtons[Name] = {
+				Button = Button,
+				Stroke = Stroke,
+			}
+
+			Button.MouseButton1Click:Connect(function()
+				Theme.SetBlur(Name == "On", screenGui)
+			end)
+		end
+
+		Parts.ShortcutsCard = Parts.Card(
 			"Shortcuts",
 			"Show or hide the menu. Same as the floating chip. Default: Right Control.",
 			5
 		)
 
-		local MenuToggleRow = Row(ShortcutsCard, 3, 44)
+		Parts.MenuToggleRow = Parts.Row(Parts.ShortcutsCard, 3, 44)
 
-		local MenuToggleRowLabel = Instance.new("TextLabel")
-		MenuToggleRowLabel.BackgroundTransparency = 1
-		MenuToggleRowLabel.FontFace = BodyFace
-		MenuToggleRowLabel.Text = "Menu toggle"
-		MenuToggleRowLabel.TextSize = 16
-		MenuToggleRowLabel.TextXAlignment = Enum.TextXAlignment.Left
-		MenuToggleRowLabel.Size = UDim2.new(1, -56, 1, 0)
-		MenuToggleRowLabel.LayoutOrder = 1
-		MenuToggleRowLabel.ZIndex = 10
-		MenuToggleRowLabel.Parent = MenuToggleRow
-		FlexFill(MenuToggleRowLabel)
+		Parts.MenuToggleRowLabel = Instance.new("TextLabel")
+		Parts.MenuToggleRowLabel.BackgroundTransparency = 1
+		Parts.MenuToggleRowLabel.FontFace = BodyFace
+		Parts.MenuToggleRowLabel.Text = "Menu toggle"
+		Parts.MenuToggleRowLabel.TextSize = 16
+		Parts.MenuToggleRowLabel.TextXAlignment = Enum.TextXAlignment.Left
+		Parts.MenuToggleRowLabel.Size = UDim2.new(1, -56, 1, 0)
+		Parts.MenuToggleRowLabel.LayoutOrder = 1
+		Parts.MenuToggleRowLabel.ZIndex = 10
+		Parts.MenuToggleRowLabel.Parent = Parts.MenuToggleRow
+		Parts.FlexFill(Parts.MenuToggleRowLabel)
 
-		local ScaleCard = Card("Size", "Scales the menu from 25% to 150%. 100% is the normal size. A small screen shrinks it further so the menu still fits.", 6)
-		local ScaleRow = Row(ScaleCard, 3, 40)
-		local ScaleEditing = false
-		local ScaleDragging = false
+		Parts.ScaleCard = Parts.Card("Size", "Scales the menu from 25% to 150%. 100% is the normal size. A small screen shrinks it further so the menu still fits.", 6)
+		Parts.ScaleRow = Parts.Row(Parts.ScaleCard, 3, 40)
+		Parts.ScaleEditing = false
+		Parts.ScaleDragging = false
 
-		local ScaleTrackHolder = Instance.new("Frame")
-		ScaleTrackHolder.BackgroundTransparency = 1
-		ScaleTrackHolder.BorderSizePixel = 0
-		ScaleTrackHolder.Size = UDim2.new(1, 0, 1, 0)
-		ScaleTrackHolder.LayoutOrder = 1
-		ScaleTrackHolder.ZIndex = 10
-		ScaleTrackHolder.Parent = ScaleRow
-		FlexFill(ScaleTrackHolder)
+		Parts.ScaleTrackHolder = Instance.new("Frame")
+		Parts.ScaleTrackHolder.BackgroundTransparency = 1
+		Parts.ScaleTrackHolder.BorderSizePixel = 0
+		Parts.ScaleTrackHolder.Size = UDim2.new(1, 0, 1, 0)
+		Parts.ScaleTrackHolder.LayoutOrder = 1
+		Parts.ScaleTrackHolder.ZIndex = 10
+		Parts.ScaleTrackHolder.Parent = Parts.ScaleRow
+		Parts.FlexFill(Parts.ScaleTrackHolder)
 
-		local ScaleTrack = Instance.new("Frame")
-		ScaleTrack.BorderSizePixel = 0
-		ScaleTrack.AnchorPoint = Vector2.new(0, 0.5)
-		ScaleTrack.Position = UDim2.new(0, 8, 0.5, 0)
-		ScaleTrack.Size = UDim2.new(1, -16, 0, 8)
-		ScaleTrack.ZIndex = 10
-		ScaleTrack.Parent = ScaleTrackHolder
+		Parts.ScaleTrack = Instance.new("Frame")
+		Parts.ScaleTrack.BorderSizePixel = 0
+		Parts.ScaleTrack.AnchorPoint = Vector2.new(0, 0.5)
+		Parts.ScaleTrack.Position = UDim2.new(0, 8, 0.5, 0)
+		Parts.ScaleTrack.Size = UDim2.new(1, -16, 0, 8)
+		Parts.ScaleTrack.ZIndex = 10
+		Parts.ScaleTrack.Parent = Parts.ScaleTrackHolder
 
-		local ScaleTrackCorner = Instance.new("UICorner")
-		ScaleTrackCorner.CornerRadius = UDim.new(1, 0)
-		ScaleTrackCorner.Parent = ScaleTrack
+		Parts.ScaleTrackCorner = Instance.new("UICorner")
+		Parts.ScaleTrackCorner.CornerRadius = UDim.new(1, 0)
+		Parts.ScaleTrackCorner.Parent = Parts.ScaleTrack
 
-		local ScaleFill = Instance.new("Frame")
-		ScaleFill.BorderSizePixel = 0
-		ScaleFill.Size = UDim2.new(0, 0, 1, 0)
-		ScaleFill.ZIndex = 11
-		ScaleFill.Parent = ScaleTrack
+		Parts.ScaleFill = Instance.new("Frame")
+		Parts.ScaleFill.BorderSizePixel = 0
+		Parts.ScaleFill.Size = UDim2.new(0, 0, 1, 0)
+		Parts.ScaleFill.ZIndex = 11
+		Parts.ScaleFill.Parent = Parts.ScaleTrack
 
-		local ScaleFillCorner = Instance.new("UICorner")
-		ScaleFillCorner.CornerRadius = UDim.new(1, 0)
-		ScaleFillCorner.Parent = ScaleFill
+		Parts.ScaleFillCorner = Instance.new("UICorner")
+		Parts.ScaleFillCorner.CornerRadius = UDim.new(1, 0)
+		Parts.ScaleFillCorner.Parent = Parts.ScaleFill
 
-		local ScaleKnob = Instance.new("Frame")
-		ScaleKnob.BorderSizePixel = 0
-		ScaleKnob.AnchorPoint = Vector2.new(0.5, 0.5)
-		ScaleKnob.Position = UDim2.new(0, 0, 0.5, 0)
-		ScaleKnob.Size = UDim2.fromOffset(16, 16)
-		ScaleKnob.ZIndex = 12
-		ScaleKnob.Parent = ScaleTrack
+		Parts.ScaleKnob = Instance.new("Frame")
+		Parts.ScaleKnob.BorderSizePixel = 0
+		Parts.ScaleKnob.AnchorPoint = Vector2.new(0.5, 0.5)
+		Parts.ScaleKnob.Position = UDim2.new(0, 0, 0.5, 0)
+		Parts.ScaleKnob.Size = UDim2.fromOffset(16, 16)
+		Parts.ScaleKnob.ZIndex = 12
+		Parts.ScaleKnob.Parent = Parts.ScaleTrack
 
-		local ScaleKnobCorner = Instance.new("UICorner")
-		ScaleKnobCorner.CornerRadius = UDim.new(1, 0)
-		ScaleKnobCorner.Parent = ScaleKnob
+		Parts.ScaleKnobCorner = Instance.new("UICorner")
+		Parts.ScaleKnobCorner.CornerRadius = UDim.new(1, 0)
+		Parts.ScaleKnobCorner.Parent = Parts.ScaleKnob
 
-		local ScaleHit = Instance.new("TextButton")
-		ScaleHit.Text = ""
-		ScaleHit.AutoButtonColor = false
-		ScaleHit.BackgroundTransparency = 1
-		ScaleHit.Size = UDim2.fromScale(1, 1)
-		ScaleHit.ZIndex = 13
-		ScaleHit.Parent = ScaleTrackHolder
+		Parts.ScaleHit = Instance.new("TextButton")
+		Parts.ScaleHit.Text = ""
+		Parts.ScaleHit.AutoButtonColor = false
+		Parts.ScaleHit.BackgroundTransparency = 1
+		Parts.ScaleHit.Size = UDim2.fromScale(1, 1)
+		Parts.ScaleHit.ZIndex = 13
+		Parts.ScaleHit.Parent = Parts.ScaleTrackHolder
 
-		local ScaleBox = Instance.new("TextBox")
-		ScaleBox.ClearTextOnFocus = false
-		ScaleBox.FontFace = BodyFace
-		ScaleBox.TextSize = 16
-		ScaleBox.TextXAlignment = Enum.TextXAlignment.Center
-		ScaleBox.PlaceholderText = "100"
-		ScaleBox.Text = "100"
-		ScaleBox.Size = UDim2.fromOffset(72, 40)
-		ScaleBox.LayoutOrder = 2
-		ScaleBox.ZIndex = 10
-		ScaleBox.Parent = ScaleRow
+		Parts.ScaleBox = Instance.new("TextBox")
+		Parts.ScaleBox.ClearTextOnFocus = false
+		Parts.ScaleBox.FontFace = BodyFace
+		Parts.ScaleBox.TextSize = 16
+		Parts.ScaleBox.TextXAlignment = Enum.TextXAlignment.Center
+		Parts.ScaleBox.PlaceholderText = "100"
+		Parts.ScaleBox.Text = "100"
+		Parts.ScaleBox.Size = UDim2.fromOffset(72, 40)
+		Parts.ScaleBox.LayoutOrder = 2
+		Parts.ScaleBox.ZIndex = 10
+		Parts.ScaleBox.Parent = Parts.ScaleRow
 
-		local ScaleBoxCorner = Instance.new("UICorner")
-		ScaleBoxCorner.CornerRadius = UDim.new(0, 8)
-		ScaleBoxCorner.Parent = ScaleBox
+		Parts.ScaleBoxCorner = Instance.new("UICorner")
+		Parts.ScaleBoxCorner.CornerRadius = UDim.new(0, 8)
+		Parts.ScaleBoxCorner.Parent = Parts.ScaleBox
 
-		local ScaleBoxStroke = Instance.new("UIStroke")
-		ScaleBoxStroke.Thickness = 1
-		ScaleBoxStroke.Parent = ScaleBox
+		Parts.ScaleBoxStroke = Instance.new("UIStroke")
+		Parts.ScaleBoxStroke.Thickness = 1
+		Parts.ScaleBoxStroke.Parent = Parts.ScaleBox
 
-		local ScalePercentFromX = function(x)
-			local Width = ScaleTrack.AbsoluteSize.X
+		-- The slider rescales the window it sits in, so the track moves and changes width under the
+		-- cursor while dragging. A drag maps against the track as it was when the drag began, so the
+		-- value follows the mouse instead of feeding back on itself.
+		Parts.ScaleDragTrack = nil
+
+		Parts.ScalePercentFromX = function(x)
+			local Left = Parts.ScaleDragTrack and Parts.ScaleDragTrack.Left or Parts.ScaleTrack.AbsolutePosition.X
+			local Width = Parts.ScaleDragTrack and Parts.ScaleDragTrack.Width or Parts.ScaleTrack.AbsoluteSize.X
 
 			if Width <= 0 then
 				return 100
 			end
 
-			local Alpha = math.clamp((x - ScaleTrack.AbsolutePosition.X) / Width, 0, 1)
-			local Span = ScaleMax * 100 - ScaleMin * 100
+			local Alpha = math.clamp((x - Left) / Width, 0, 1)
+			local Span = ThemeData.ScaleMax * 100 - ThemeData.ScaleMin * 100
 
-			return math.floor(ScaleMin * 100 + Alpha * Span + 0.5)
+			return math.floor(ThemeData.ScaleMin * 100 + Alpha * Span + 0.5)
 		end
 
-		local HidePageContent = function()
+		Parts.HidePageContent = function()
 			local Children = page:GetChildren()
 
 			for index = 1, #Children do
 				local Child = Children[index]
 
-				if Child == Panel or not Child:IsA("GuiObject") then
+				local Skin = window and window.Skin
+
+				if Child == Parts.Panel or (Skin and Child == Skin.TopBar) or not Child:IsA("GuiObject") then
 					continue
 				end
 
@@ -3899,7 +4644,9 @@ return LPH_JIT_MAX(function()
 			end
 		end
 
-		local ShowPageContent = function()
+		Parts.AfterShowContent = nil
+
+		Parts.ShowPageContent = function()
 			local Pending = HiddenContent
 			HiddenContent = {}
 
@@ -3908,15 +4655,21 @@ return LPH_JIT_MAX(function()
 					child.Visible = wasVisible
 				end
 			end
+
+			-- the saved values are from when Settings opened; the window repaints parts whose
+			-- visibility depends on settings changed since (Full layout's status bar, nav line)
+			if Parts.AfterShowContent then
+				Parts.AfterShowContent()
+			end
 		end
 
-		local PlayFade = function(target, token)
+		Parts.PlayFade = function(target, token)
 			if ActiveTween then
 				ActiveTween:Cancel()
 				ActiveTween = nil
 			end
 
-			local Tween = TweenService:Create(Content, FadeInfo, {
+			local Tween = TweenService:Create(Parts.Content, Helpers.FadeInfo, {
 				GroupTransparency = target,
 			})
 			ActiveTween = Tween
@@ -3930,23 +4683,23 @@ return LPH_JIT_MAX(function()
 					return
 				end
 
-				Panel.Visible = false
-				ShowPageContent()
+				Parts.Panel.Visible = false
+				Parts.ShowPageContent()
 			end)
 
 			Tween:Play()
 		end
 
-		local SetVisible = function(visible)
+		Parts.SetVisible = function(visible)
 			FadeToken += 1
 			local Token = FadeToken
 
 			if visible then
-				HidePageContent()
-				Panel.Visible = true
-				PlayFade(0, Token)
+				Parts.HidePageContent()
+				Parts.Panel.Visible = true
+				Parts.PlayFade(0, Token)
 			else
-				PlayFade(1, Token)
+				Parts.PlayFade(1, Token)
 			end
 
 			if VisibleChanged then
@@ -3954,57 +4707,57 @@ return LPH_JIT_MAX(function()
 			end
 		end
 
-		local ShortcutsLabels = {
-			MenuToggleRowLabel,
+		Parts.ShortcutsLabels = {
+			Parts.MenuToggleRowLabel,
 		}
 
-		local NoticeCard = Card("Notices", "Where notices show up. They stack out from that corner.", 7)
-		local NoticeRow = Row(NoticeCard, 3, 68)
-		local NoticeButtons = {}
+		Parts.NoticeCard = Parts.Card("Notices", "Where notices show up. They stack out from that corner.", 7)
+		Parts.NoticeRow = Parts.Row(Parts.NoticeCard, 3, 68)
+		Parts.NoticeButtons = {}
 
-		local NoticeLabel = Instance.new("TextLabel")
-		NoticeLabel.BackgroundTransparency = 1
-		NoticeLabel.FontFace = BodyFace
-		NoticeLabel.Text = "Corner"
-		NoticeLabel.TextSize = 16
-		NoticeLabel.TextXAlignment = Enum.TextXAlignment.Left
-		NoticeLabel.Size = UDim2.new(1, -72, 1, 0)
-		NoticeLabel.LayoutOrder = 1
-		NoticeLabel.ZIndex = 10
-		NoticeLabel.Parent = NoticeRow
-		FlexFill(NoticeLabel)
+		Parts.NoticeLabel = Instance.new("TextLabel")
+		Parts.NoticeLabel.BackgroundTransparency = 1
+		Parts.NoticeLabel.FontFace = BodyFace
+		Parts.NoticeLabel.Text = "Corner"
+		Parts.NoticeLabel.TextSize = 16
+		Parts.NoticeLabel.TextXAlignment = Enum.TextXAlignment.Left
+		Parts.NoticeLabel.Size = UDim2.new(1, -72, 1, 0)
+		Parts.NoticeLabel.LayoutOrder = 1
+		Parts.NoticeLabel.ZIndex = 10
+		Parts.NoticeLabel.Parent = Parts.NoticeRow
+		Parts.FlexFill(Parts.NoticeLabel)
 
-		local NoticeGrid = Instance.new("Frame")
-		NoticeGrid.BackgroundTransparency = 1
-		NoticeGrid.BorderSizePixel = 0
-		NoticeGrid.Size = UDim2.fromOffset(62, 62)
-		NoticeGrid.LayoutOrder = 2
-		NoticeGrid.ZIndex = 10
-		NoticeGrid.Parent = NoticeRow
+		Parts.NoticeGrid = Instance.new("Frame")
+		Parts.NoticeGrid.BackgroundTransparency = 1
+		Parts.NoticeGrid.BorderSizePixel = 0
+		Parts.NoticeGrid.Size = UDim2.fromOffset(62, 62)
+		Parts.NoticeGrid.LayoutOrder = 2
+		Parts.NoticeGrid.ZIndex = 10
+		Parts.NoticeGrid.Parent = Parts.NoticeRow
 
-		local NoticeGridLayout = Instance.new("UIGridLayout")
-		NoticeGridLayout.CellPadding = UDim2.fromOffset(6, 6)
-		NoticeGridLayout.CellSize = UDim2.fromOffset(28, 28)
-		NoticeGridLayout.FillDirectionMaxCells = 2
-		NoticeGridLayout.SortOrder = Enum.SortOrder.LayoutOrder
-		NoticeGridLayout.Parent = NoticeGrid
+		Parts.NoticeGridLayout = Instance.new("UIGridLayout")
+		Parts.NoticeGridLayout.CellPadding = UDim2.fromOffset(6, 6)
+		Parts.NoticeGridLayout.CellSize = UDim2.fromOffset(28, 28)
+		Parts.NoticeGridLayout.FillDirectionMaxCells = 2
+		Parts.NoticeGridLayout.SortOrder = Enum.SortOrder.LayoutOrder
+		Parts.NoticeGridLayout.Parent = Parts.NoticeGrid
 
-		local NoticeOrder = {
+		Parts.NoticeOrder = {
 			{ Name = "TopLeft", Anchor = Vector2.new(0, 0), Position = UDim2.fromOffset(6, 6) },
 			{ Name = "TopRight", Anchor = Vector2.new(1, 0), Position = UDim2.new(1, -6, 0, 6) },
 			{ Name = "BottomLeft", Anchor = Vector2.new(0, 1), Position = UDim2.new(0, 6, 1, -6) },
 			{ Name = "BottomRight", Anchor = Vector2.new(1, 1), Position = UDim2.new(1, -6, 1, -6) },
 		}
 
-		for index = 1, #NoticeOrder do
-			local Entry = NoticeOrder[index]
+		for index = 1, #Parts.NoticeOrder do
+			local Entry = Parts.NoticeOrder[index]
 			local Button = Instance.new("TextButton")
 			Button.AutoButtonColor = false
 			Button.Text = ""
 			Button.Size = UDim2.fromOffset(28, 28)
 			Button.LayoutOrder = index
 			Button.ZIndex = 10
-			Button.Parent = NoticeGrid
+			Button.Parent = Parts.NoticeGrid
 
 			local ButtonCorner = Instance.new("UICorner")
 			ButtonCorner.CornerRadius = UDim.new(0, 8)
@@ -4027,13 +4780,13 @@ return LPH_JIT_MAX(function()
 			DotCorner.CornerRadius = UDim.new(1, 0)
 			DotCorner.Parent = Dot
 
-			NoticeButtons[Entry.Name] = {
+			Parts.NoticeButtons[Entry.Name] = {
 				Button = Button,
 				Stroke = Stroke,
 				Dot = Dot,
 			}
 
-			RegisterHit(Button, "notice:" .. Entry.Name)
+			Parts.RegisterHit(Button, "notice:" .. Entry.Name)
 
 			Button.MouseButton1Click:Connect(function()
 				Theme.SetNoticeCorner(Entry.Name, screenGui)
@@ -4041,186 +4794,326 @@ return LPH_JIT_MAX(function()
 			end)
 		end
 
-		LoadAutoSave()
+		Parts.WatermarkUi = { Show = {}, Spots = {} }
 
-		local SaveNoted = false
+		do
+			local WatermarkCard = Parts.Card("Watermark", "Shows the site, FPS, ping, and the time on screen. Turn it off or pick where it sits.", 12)
 
-		local SaveCard = Card("Save", "Controls save as you change them. Menu colors always save. Reset puts every feature back to its default.", 8)
-
-		local AutoRow = Row(SaveCard, 3, 40)
-
-		local AutoLabel = Instance.new("TextLabel")
-		AutoLabel.BackgroundTransparency = 1
-		AutoLabel.FontFace = BodyFace
-		AutoLabel.Text = "Auto Save"
-		AutoLabel.TextSize = 16
-		AutoLabel.TextXAlignment = Enum.TextXAlignment.Left
-		AutoLabel.Size = UDim2.new(1, 0, 1, 0)
-		AutoLabel.LayoutOrder = 1
-		AutoLabel.ZIndex = 10
-		AutoLabel.Parent = AutoRow
-		FlexFill(AutoLabel)
-
-		local AutoButton = Instance.new("TextButton")
-		AutoButton.AutoButtonColor = false
-		AutoButton.FontFace = BodyFace
-		AutoButton.Text = "Off"
-		AutoButton.TextSize = 16
-		AutoButton.Size = UDim2.fromOffset(88, 40)
-		AutoButton.LayoutOrder = 2
-		AutoButton.ZIndex = 10
-		AutoButton.Parent = AutoRow
-
-		local AutoCorner = Instance.new("UICorner")
-		AutoCorner.CornerRadius = UDim.new(0, 8)
-		AutoCorner.Parent = AutoButton
-
-		local AutoStroke = Instance.new("UIStroke")
-		AutoStroke.Thickness = 1
-		AutoStroke.Parent = AutoButton
-
-		local AutoFlex = Instance.new("UIFlexItem")
-		AutoFlex.FlexMode = Enum.UIFlexMode.None
-		AutoFlex.Parent = AutoButton
-		RegisterHit(AutoButton, "autosave")
-
-		local SaveNowRow = Row(SaveCard, 4, 40)
-
-		local SaveNowLabel = Instance.new("TextLabel")
-		SaveNowLabel.BackgroundTransparency = 1
-		SaveNowLabel.FontFace = BodyFace
-		SaveNowLabel.Text = "Save now"
-		SaveNowLabel.TextSize = 16
-		SaveNowLabel.TextXAlignment = Enum.TextXAlignment.Left
-		SaveNowLabel.Size = UDim2.new(1, 0, 1, 0)
-		SaveNowLabel.LayoutOrder = 1
-		SaveNowLabel.ZIndex = 10
-		SaveNowLabel.Parent = SaveNowRow
-		FlexFill(SaveNowLabel)
-
-		local SaveNowButton = Instance.new("TextButton")
-		SaveNowButton.AutoButtonColor = false
-		SaveNowButton.FontFace = BodyFace
-		SaveNowButton.Text = "Save"
-		SaveNowButton.TextSize = 16
-		SaveNowButton.Size = UDim2.fromOffset(88, 40)
-		SaveNowButton.LayoutOrder = 2
-		SaveNowButton.ZIndex = 10
-		SaveNowButton.Parent = SaveNowRow
-
-		local SaveNowCorner = Instance.new("UICorner")
-		SaveNowCorner.CornerRadius = UDim.new(0, 8)
-		SaveNowCorner.Parent = SaveNowButton
-
-		local SaveNowFlex = Instance.new("UIFlexItem")
-		SaveNowFlex.FlexMode = Enum.UIFlexMode.None
-		SaveNowFlex.Parent = SaveNowButton
-		RegisterHit(SaveNowButton, "savenow")
-
-		local ResetNoted = false
-		local ResetRow = Row(SaveCard, 5, 40)
-
-		local ResetLabel = Instance.new("TextLabel")
-		ResetLabel.BackgroundTransparency = 1
-		ResetLabel.FontFace = BodyFace
-		ResetLabel.Text = "Reset script"
-		ResetLabel.TextSize = 16
-		ResetLabel.TextXAlignment = Enum.TextXAlignment.Left
-		ResetLabel.Size = UDim2.new(1, 0, 1, 0)
-		ResetLabel.LayoutOrder = 1
-		ResetLabel.ZIndex = 10
-		ResetLabel.Parent = ResetRow
-		FlexFill(ResetLabel)
-
-		local ResetButton = Instance.new("TextButton")
-		ResetButton.AutoButtonColor = false
-		ResetButton.FontFace = BodyFace
-		ResetButton.Text = "Reset"
-		ResetButton.TextSize = 16
-		ResetButton.Size = UDim2.fromOffset(88, 40)
-		ResetButton.LayoutOrder = 2
-		ResetButton.ZIndex = 10
-		ResetButton.Parent = ResetRow
-
-		local ResetCorner = Instance.new("UICorner")
-		ResetCorner.CornerRadius = UDim.new(0, 8)
-		ResetCorner.Parent = ResetButton
-
-		local ResetFlex = Instance.new("UIFlexItem")
-		ResetFlex.FlexMode = Enum.UIFlexMode.None
-		ResetFlex.Parent = ResetButton
-		RegisterHit(ResetButton, "resetscript")
-
-		local SaveStatus = Instance.new("TextLabel")
-		SaveStatus.BackgroundTransparency = 1
-		SaveStatus.FontFace = BodyFace
-		SaveStatus.Text = "Changes write as you edit them."
-		SaveStatus.TextSize = 16
-		SaveStatus.TextWrapped = true
-		SaveStatus.TextXAlignment = Enum.TextXAlignment.Left
-		SaveStatus.TextYAlignment = Enum.TextYAlignment.Top
-		SaveStatus.Size = UDim2.new(1, 0, 0, 0)
-		SaveStatus.AutomaticSize = Enum.AutomaticSize.Y
-		SaveStatus.LayoutOrder = 6
-		SaveStatus.ZIndex = 10
-		SaveStatus.Parent = SaveCard
-
-		AutoButton.MouseButton1Click:Connect(function()
-			SetAutoSave(not AutoSaveOn)
-		end)
-
-		SaveNowButton.MouseButton1Click:Connect(function()
-			if not StateStore or type(StateStore.Flush) ~= "function" then
-				return
+			if window and type(window.config) == "table" and window.config.Watermark == false then
+				WatermarkCard.Visible = false
 			end
 
-			SaveFeatureConfig()
-			SaveNoted = true
+			local ShowRow = Parts.Row(WatermarkCard, 3, 40)
+
+			local ShowLabel = Instance.new("TextLabel")
+			ShowLabel.BackgroundTransparency = 1
+			ShowLabel.FontFace = BodyFace
+			ShowLabel.Text = "Show"
+			ShowLabel.TextSize = 16
+			ShowLabel.TextXAlignment = Enum.TextXAlignment.Left
+			ShowLabel.Size = UDim2.new(0, 60, 1, 0)
+			ShowLabel.LayoutOrder = 0
+			ShowLabel.ZIndex = 10
+			ShowLabel.Parent = ShowRow
+			Parts.FlexFill(ShowLabel)
+			Parts.WatermarkUi.ShowLabel = ShowLabel
+
+			for index, Name in { "On", "Off" } do
+				local Button, Stroke = Parts.ChoiceButton(ShowRow, Name, index, "watermark:" .. Name)
+
+				Parts.WatermarkUi.Show[Name] = {
+					Button = Button,
+					Stroke = Stroke,
+				}
+
+				Button.MouseButton1Click:Connect(function()
+					Theme.SetWatermark(Name == "On")
+					Refresh()
+				end)
+			end
+
+			local SpotRow = Parts.Row(WatermarkCard, 4, 68)
+
+			local SpotLabel = Instance.new("TextLabel")
+			SpotLabel.BackgroundTransparency = 1
+			SpotLabel.FontFace = BodyFace
+			SpotLabel.Text = "Position"
+			SpotLabel.TextSize = 16
+			SpotLabel.TextXAlignment = Enum.TextXAlignment.Left
+			SpotLabel.Size = UDim2.new(1, -106, 1, 0)
+			SpotLabel.LayoutOrder = 1
+			SpotLabel.ZIndex = 10
+			SpotLabel.Parent = SpotRow
+			Parts.FlexFill(SpotLabel)
+			Parts.WatermarkUi.SpotLabel = SpotLabel
+
+			local SpotGrid = Instance.new("Frame")
+			SpotGrid.BackgroundTransparency = 1
+			SpotGrid.BorderSizePixel = 0
+			SpotGrid.Size = UDim2.fromOffset(96, 62)
+			SpotGrid.LayoutOrder = 2
+			SpotGrid.ZIndex = 10
+			SpotGrid.Parent = SpotRow
+
+			local SpotGridLayout = Instance.new("UIGridLayout")
+			SpotGridLayout.CellPadding = UDim2.fromOffset(6, 6)
+			SpotGridLayout.CellSize = UDim2.fromOffset(28, 28)
+			SpotGridLayout.FillDirectionMaxCells = 3
+			SpotGridLayout.SortOrder = Enum.SortOrder.LayoutOrder
+			SpotGridLayout.Parent = SpotGrid
+
+			-- Each button is a tiny screen with the pill drawn where the watermark goes.
+			local SpotOrder = {
+				{ Name = "TopLeft", Anchor = Vector2.new(0, 0), Position = UDim2.fromOffset(5, 6) },
+				{ Name = "Center", Anchor = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 6) },
+				{ Name = "TopRight", Anchor = Vector2.new(1, 0), Position = UDim2.new(1, -5, 0, 6) },
+				{ Name = "BottomLeft", Anchor = Vector2.new(0, 1), Position = UDim2.new(0, 5, 1, -6) },
+				false,
+				{ Name = "BottomRight", Anchor = Vector2.new(1, 1), Position = UDim2.new(1, -5, 1, -6) },
+			}
+
+			for index = 1, #SpotOrder do
+				local Entry = SpotOrder[index]
+
+				if not Entry then
+					local Spacer = Instance.new("Frame")
+					Spacer.BackgroundTransparency = 1
+					Spacer.BorderSizePixel = 0
+					Spacer.LayoutOrder = index
+					Spacer.Parent = SpotGrid
+					continue
+				end
+
+				local Button = Instance.new("TextButton")
+				Button.AutoButtonColor = false
+				Button.Text = ""
+				Button.Size = UDim2.fromOffset(28, 28)
+				Button.LayoutOrder = index
+				Button.ZIndex = 10
+				Button.Parent = SpotGrid
+
+				local ButtonCorner = Instance.new("UICorner")
+				ButtonCorner.CornerRadius = UDim.new(0, 8)
+				ButtonCorner.Parent = Button
+
+				local Stroke = Instance.new("UIStroke")
+				Stroke.Thickness = 1
+				Stroke.Parent = Button
+
+				local Dot = Instance.new("Frame")
+				Dot.Active = false
+				Dot.BorderSizePixel = 0
+				Dot.AnchorPoint = Entry.Anchor
+				Dot.Position = Entry.Position
+				Dot.Size = UDim2.fromOffset(10, 4)
+				Dot.ZIndex = 11
+				Dot.Parent = Button
+
+				local DotCorner = Instance.new("UICorner")
+				DotCorner.CornerRadius = UDim.new(1, 0)
+				DotCorner.Parent = Dot
+
+				Parts.WatermarkUi.Spots[Entry.Name] = {
+					Button = Button,
+					Stroke = Stroke,
+					Dot = Dot,
+				}
+
+				Parts.RegisterHit(Button, "wmspot:" .. Entry.Name)
+
+				Button.MouseButton1Click:Connect(function()
+					Theme.SetWatermark(true, Entry.Name)
+					Refresh()
+				end)
+			end
+		end
+
+		Persist.LoadAutoSave()
+
+		Parts.SaveNoted = false
+
+		Parts.SaveCard = Parts.Card("Save", "Controls save as you change them. Menu colors always save. Reset puts every feature back to its default.", 8)
+
+		Parts.AutoRow = Parts.Row(Parts.SaveCard, 3, 40)
+
+		Parts.AutoLabel = Instance.new("TextLabel")
+		Parts.AutoLabel.BackgroundTransparency = 1
+		Parts.AutoLabel.FontFace = BodyFace
+		Parts.AutoLabel.Text = "Auto Save"
+		Parts.AutoLabel.TextSize = 16
+		Parts.AutoLabel.TextXAlignment = Enum.TextXAlignment.Left
+		Parts.AutoLabel.Size = UDim2.new(1, 0, 1, 0)
+		Parts.AutoLabel.LayoutOrder = 1
+		Parts.AutoLabel.ZIndex = 10
+		Parts.AutoLabel.Parent = Parts.AutoRow
+		Parts.FlexFill(Parts.AutoLabel)
+
+		Parts.AutoButton = Instance.new("TextButton")
+		Parts.AutoButton.AutoButtonColor = false
+		Parts.AutoButton.FontFace = BodyFace
+		Parts.AutoButton.Text = "Off"
+		Parts.AutoButton.TextSize = 16
+		Parts.AutoButton.Size = UDim2.fromOffset(88, 40)
+		Parts.AutoButton.LayoutOrder = 2
+		Parts.AutoButton.ZIndex = 10
+		Parts.AutoButton.Parent = Parts.AutoRow
+
+		Parts.AutoCorner = Instance.new("UICorner")
+		Parts.AutoCorner.CornerRadius = UDim.new(0, 8)
+		Parts.AutoCorner.Parent = Parts.AutoButton
+
+		Parts.AutoStroke = Instance.new("UIStroke")
+		Parts.AutoStroke.Thickness = 1
+		Parts.AutoStroke.Parent = Parts.AutoButton
+
+		Parts.AutoFlex = Instance.new("UIFlexItem")
+		Parts.AutoFlex.FlexMode = Enum.UIFlexMode.None
+		Parts.AutoFlex.Parent = Parts.AutoButton
+		Parts.RegisterHit(Parts.AutoButton, "autosave")
+
+		Parts.SaveNowRow = Parts.Row(Parts.SaveCard, 4, 40)
+
+		Parts.SaveNowLabel = Instance.new("TextLabel")
+		Parts.SaveNowLabel.BackgroundTransparency = 1
+		Parts.SaveNowLabel.FontFace = BodyFace
+		Parts.SaveNowLabel.Text = "Save now"
+		Parts.SaveNowLabel.TextSize = 16
+		Parts.SaveNowLabel.TextXAlignment = Enum.TextXAlignment.Left
+		Parts.SaveNowLabel.Size = UDim2.new(1, 0, 1, 0)
+		Parts.SaveNowLabel.LayoutOrder = 1
+		Parts.SaveNowLabel.ZIndex = 10
+		Parts.SaveNowLabel.Parent = Parts.SaveNowRow
+		Parts.FlexFill(Parts.SaveNowLabel)
+
+		Parts.SaveNowButton = Instance.new("TextButton")
+		Parts.SaveNowButton.AutoButtonColor = false
+		Parts.SaveNowButton.FontFace = BodyFace
+		Parts.SaveNowButton.Text = "Save"
+		Parts.SaveNowButton.TextSize = 16
+		Parts.SaveNowButton.Size = UDim2.fromOffset(88, 40)
+		Parts.SaveNowButton.LayoutOrder = 2
+		Parts.SaveNowButton.ZIndex = 10
+		Parts.SaveNowButton.Parent = Parts.SaveNowRow
+
+		Parts.SaveNowCorner = Instance.new("UICorner")
+		Parts.SaveNowCorner.CornerRadius = UDim.new(0, 8)
+		Parts.SaveNowCorner.Parent = Parts.SaveNowButton
+
+		Parts.SaveNowFlex = Instance.new("UIFlexItem")
+		Parts.SaveNowFlex.FlexMode = Enum.UIFlexMode.None
+		Parts.SaveNowFlex.Parent = Parts.SaveNowButton
+		Parts.RegisterHit(Parts.SaveNowButton, "savenow")
+
+		Parts.ResetNoted = false
+		Parts.ResetRow = Parts.Row(Parts.SaveCard, 5, 40)
+
+		Parts.ResetLabel = Instance.new("TextLabel")
+		Parts.ResetLabel.BackgroundTransparency = 1
+		Parts.ResetLabel.FontFace = BodyFace
+		Parts.ResetLabel.Text = "Reset script"
+		Parts.ResetLabel.TextSize = 16
+		Parts.ResetLabel.TextXAlignment = Enum.TextXAlignment.Left
+		Parts.ResetLabel.Size = UDim2.new(1, 0, 1, 0)
+		Parts.ResetLabel.LayoutOrder = 1
+		Parts.ResetLabel.ZIndex = 10
+		Parts.ResetLabel.Parent = Parts.ResetRow
+		Parts.FlexFill(Parts.ResetLabel)
+
+		Parts.ResetButton = Instance.new("TextButton")
+		Parts.ResetButton.AutoButtonColor = false
+		Parts.ResetButton.FontFace = BodyFace
+		Parts.ResetButton.Text = "Reset"
+		Parts.ResetButton.TextSize = 16
+		Parts.ResetButton.Size = UDim2.fromOffset(88, 40)
+		Parts.ResetButton.LayoutOrder = 2
+		Parts.ResetButton.ZIndex = 10
+		Parts.ResetButton.Parent = Parts.ResetRow
+
+		Parts.ResetCorner = Instance.new("UICorner")
+		Parts.ResetCorner.CornerRadius = UDim.new(0, 8)
+		Parts.ResetCorner.Parent = Parts.ResetButton
+
+		Parts.ResetFlex = Instance.new("UIFlexItem")
+		Parts.ResetFlex.FlexMode = Enum.UIFlexMode.None
+		Parts.ResetFlex.Parent = Parts.ResetButton
+		Parts.RegisterHit(Parts.ResetButton, "resetscript")
+
+		Parts.SaveStatus = Instance.new("TextLabel")
+		Parts.SaveStatus.BackgroundTransparency = 1
+		Parts.SaveStatus.FontFace = BodyFace
+		Parts.SaveStatus.Text = "Changes write as you edit them."
+		Parts.SaveStatus.TextSize = 16
+		Parts.SaveStatus.TextWrapped = true
+		Parts.SaveStatus.TextXAlignment = Enum.TextXAlignment.Left
+		Parts.SaveStatus.TextYAlignment = Enum.TextYAlignment.Top
+		Parts.SaveStatus.Size = UDim2.new(1, 0, 0, 0)
+		Parts.SaveStatus.AutomaticSize = Enum.AutomaticSize.Y
+		Parts.SaveStatus.LayoutOrder = 6
+		Parts.SaveStatus.ZIndex = 10
+		Parts.SaveStatus.Parent = Parts.SaveCard
+
+		Parts.AutoButton.MouseButton1Click:Connect(function()
+			Persist.SetAutoSave(not Persist.AutoSaveOn)
+		end)
+
+		Parts.SaveNoteToken = 0
+
+		Parts.SaveNowButton.MouseButton1Click:Connect(function()
+			-- state.json is the library's own; a BindState store (flushed inside) is optional
+			Persist.SaveFeatureConfig()
+			Parts.SaveNoted = true
+			Parts.SaveNoteToken += 1
 			Refresh()
 
-			task.delay(1.2, function()
-				SaveNoted = false
+			local Token = Parts.SaveNoteToken
 
-				if Panel.Parent then
+			task.delay(1.2, function()
+				if Token ~= Parts.SaveNoteToken then
+					return
+				end
+
+				Parts.SaveNoted = false
+
+				if Parts.Panel.Parent then
 					Refresh()
 				end
 			end)
 		end)
 
-		ResetButton.MouseButton1Click:Connect(function()
+		Parts.ResetButton.MouseButton1Click:Connect(function()
 			if not window or type(Save.ResetWindow) ~= "function" then
 				return
 			end
 
 			Save.ResetWindow(window)
-			ResetNoted = true
+			Parts.ResetNoted = true
 			Refresh()
 
 			task.delay(1.2, function()
-				ResetNoted = false
+				Parts.ResetNoted = false
 
-				if Panel.Parent then
+				if Parts.Panel.Parent then
 					Refresh()
 				end
 			end)
 		end)
 
-		local LiveEnabled = false
-		local LiveUrlEditing = false
-		local LiveEnabledChanged = nil
-		local LiveUrlChanged = nil
+		Parts.LiveEnabled = false
+		Parts.LiveUrlEditing = false
+		Parts.LiveEnabledChanged = nil
+		Parts.LiveUrlChanged = nil
 
-		local LayoutCard = Card("Layout", "Window keeps the sidebar. Full uses the whole screen, with tabs across the top and up to three columns.", 10)
-		local LayoutRow = Row(LayoutCard, 3, 40, true)
-		local LayoutButtons = {}
+		Parts.LayoutCard = Parts.Card("Layout", "Window keeps the sidebar. Full uses the whole screen, with tabs across the top and up to three columns.", 10)
+		Parts.LayoutRow = Parts.Row(Parts.LayoutCard, 3, 40, true)
+		Parts.LayoutButtons = {}
 
-		local LayoutNames = { "Window", "Full" }
+		Parts.LayoutNames = { "Window", "Full" }
 
-		for index = 1, #LayoutNames do
-			local Name = LayoutNames[index]
-			local Button, Stroke = ChoiceButton(LayoutRow, Name, index, "layout:" .. Name)
+		for index = 1, #Parts.LayoutNames do
+			local Name = Parts.LayoutNames[index]
+			local Button, Stroke = Parts.ChoiceButton(Parts.LayoutRow, Name, index, "layout:" .. Name)
 
-			LayoutButtons[Name] = {
+			Parts.LayoutButtons[Name] = {
 				Button = Button,
 				Stroke = Stroke,
 			}
@@ -4230,109 +5123,109 @@ return LPH_JIT_MAX(function()
 			end)
 		end
 
-		local LiveCard = Card("Live", "Edit these settings from the panel while you are in game. The menu updates when the panel does.", 9)
-		local SyncRow = Row(LiveCard, 3, 40)
+		Parts.LiveCard = Parts.Card("Live", "Edit these settings from the panel while you are in game. The menu updates when the panel does.", 9)
+		Parts.SyncRow = Parts.Row(Parts.LiveCard, 3, 40)
 
-		local SyncLabel = Instance.new("TextLabel")
-		SyncLabel.BackgroundTransparency = 1
-		SyncLabel.FontFace = BodyFace
-		SyncLabel.Text = "Live Sync"
-		SyncLabel.TextSize = 16
-		SyncLabel.TextXAlignment = Enum.TextXAlignment.Left
-		SyncLabel.Size = UDim2.new(1, 0, 1, 0)
-		SyncLabel.LayoutOrder = 1
-		SyncLabel.ZIndex = 10
-		SyncLabel.Parent = SyncRow
-		FlexFill(SyncLabel)
+		Parts.SyncLabel = Instance.new("TextLabel")
+		Parts.SyncLabel.BackgroundTransparency = 1
+		Parts.SyncLabel.FontFace = BodyFace
+		Parts.SyncLabel.Text = "Live Sync"
+		Parts.SyncLabel.TextSize = 16
+		Parts.SyncLabel.TextXAlignment = Enum.TextXAlignment.Left
+		Parts.SyncLabel.Size = UDim2.new(1, 0, 1, 0)
+		Parts.SyncLabel.LayoutOrder = 1
+		Parts.SyncLabel.ZIndex = 10
+		Parts.SyncLabel.Parent = Parts.SyncRow
+		Parts.FlexFill(Parts.SyncLabel)
 
-		local SyncButton = Instance.new("TextButton")
-		SyncButton.AutoButtonColor = false
-		SyncButton.FontFace = BodyFace
-		SyncButton.Text = "Off"
-		SyncButton.TextSize = 16
-		SyncButton.Size = UDim2.fromOffset(88, 40)
-		SyncButton.LayoutOrder = 2
-		SyncButton.ZIndex = 10
-		SyncButton.Parent = SyncRow
+		Parts.SyncButton = Instance.new("TextButton")
+		Parts.SyncButton.AutoButtonColor = false
+		Parts.SyncButton.FontFace = BodyFace
+		Parts.SyncButton.Text = "Off"
+		Parts.SyncButton.TextSize = 16
+		Parts.SyncButton.Size = UDim2.fromOffset(88, 40)
+		Parts.SyncButton.LayoutOrder = 2
+		Parts.SyncButton.ZIndex = 10
+		Parts.SyncButton.Parent = Parts.SyncRow
 
-		local SyncCorner = Instance.new("UICorner")
-		SyncCorner.CornerRadius = UDim.new(0, 8)
-		SyncCorner.Parent = SyncButton
+		Parts.SyncCorner = Instance.new("UICorner")
+		Parts.SyncCorner.CornerRadius = UDim.new(0, 8)
+		Parts.SyncCorner.Parent = Parts.SyncButton
 
-		local SyncStroke = Instance.new("UIStroke")
-		SyncStroke.Thickness = 1
-		SyncStroke.Parent = SyncButton
+		Parts.SyncStroke = Instance.new("UIStroke")
+		Parts.SyncStroke.Thickness = 1
+		Parts.SyncStroke.Parent = Parts.SyncButton
 
-		local SyncFlex = Instance.new("UIFlexItem")
-		SyncFlex.FlexMode = Enum.UIFlexMode.None
-		SyncFlex.Parent = SyncButton
-		RegisterHit(SyncButton, "live")
+		Parts.SyncFlex = Instance.new("UIFlexItem")
+		Parts.SyncFlex.FlexMode = Enum.UIFlexMode.None
+		Parts.SyncFlex.Parent = Parts.SyncButton
+		Parts.RegisterHit(Parts.SyncButton, "live")
 
-		local UrlRow = Row(LiveCard, 4, 40)
+		Parts.UrlRow = Parts.Row(Parts.LiveCard, 4, 40)
 
-		local UrlBox = Instance.new("TextBox")
-		UrlBox.PlaceholderText = "Panel URL"
-		UrlBox.Text = ""
-		UrlBox.ClearTextOnFocus = false
-		UrlBox.FontFace = BodyFace
-		UrlBox.TextSize = 16
-		UrlBox.TextXAlignment = Enum.TextXAlignment.Left
-		UrlBox.Size = UDim2.new(1, 0, 1, 0)
-		UrlBox.LayoutOrder = 1
-		UrlBox.ZIndex = 10
-		UrlBox:SetAttribute("ThemeFixed", true)
-		UrlBox.Parent = UrlRow
+		Parts.UrlBox = Instance.new("TextBox")
+		Parts.UrlBox.PlaceholderText = "Panel URL"
+		Parts.UrlBox.Text = ""
+		Parts.UrlBox.ClearTextOnFocus = false
+		Parts.UrlBox.FontFace = BodyFace
+		Parts.UrlBox.TextSize = 16
+		Parts.UrlBox.TextXAlignment = Enum.TextXAlignment.Left
+		Parts.UrlBox.Size = UDim2.new(1, 0, 1, 0)
+		Parts.UrlBox.LayoutOrder = 1
+		Parts.UrlBox.ZIndex = 10
+		Parts.UrlBox:SetAttribute("ThemeFixed", true)
+		Parts.UrlBox.Parent = Parts.UrlRow
 
-		local UrlPad = Instance.new("UIPadding")
-		UrlPad.PaddingLeft = UDim.new(0, 12)
-		UrlPad.PaddingRight = UDim.new(0, 12)
-		UrlPad.Parent = UrlBox
+		Parts.UrlPad = Instance.new("UIPadding")
+		Parts.UrlPad.PaddingLeft = UDim.new(0, 12)
+		Parts.UrlPad.PaddingRight = UDim.new(0, 12)
+		Parts.UrlPad.Parent = Parts.UrlBox
 
-		local UrlCorner = Instance.new("UICorner")
-		UrlCorner.CornerRadius = UDim.new(0, 8)
-		UrlCorner.Parent = UrlBox
+		Parts.UrlCorner = Instance.new("UICorner")
+		Parts.UrlCorner.CornerRadius = UDim.new(0, 8)
+		Parts.UrlCorner.Parent = Parts.UrlBox
 
-		local UrlStroke = Instance.new("UIStroke")
-		UrlStroke.Thickness = 1
-		UrlStroke.Parent = UrlBox
-		FlexFill(UrlBox)
+		Parts.UrlStroke = Instance.new("UIStroke")
+		Parts.UrlStroke.Thickness = 1
+		Parts.UrlStroke.Parent = Parts.UrlBox
+		Parts.FlexFill(Parts.UrlBox)
 
-		local Status = Instance.new("TextLabel")
-		Status.BackgroundTransparency = 1
-		Status.FontFace = BodyFace
-		Status.Text = "Live sync is off."
-		Status.TextSize = 16
-		Status.TextWrapped = true
-		Status.TextXAlignment = Enum.TextXAlignment.Left
-		Status.TextYAlignment = Enum.TextYAlignment.Top
-		Status.Size = UDim2.new(1, 0, 0, 0)
-		Status.AutomaticSize = Enum.AutomaticSize.Y
-		Status.LayoutOrder = 5
-		Status.ZIndex = 10
-		Status.Parent = LiveCard
+		Parts.Status = Instance.new("TextLabel")
+		Parts.Status.BackgroundTransparency = 1
+		Parts.Status.FontFace = BodyFace
+		Parts.Status.Text = "Live sync is off."
+		Parts.Status.TextSize = 16
+		Parts.Status.TextWrapped = true
+		Parts.Status.TextXAlignment = Enum.TextXAlignment.Left
+		Parts.Status.TextYAlignment = Enum.TextYAlignment.Top
+		Parts.Status.Size = UDim2.new(1, 0, 0, 0)
+		Parts.Status.AutomaticSize = Enum.AutomaticSize.Y
+		Parts.Status.LayoutOrder = 5
+		Parts.Status.ZIndex = 10
+		Parts.Status.Parent = Parts.LiveCard
 
-		SyncButton.MouseButton1Click:Connect(function()
-			LiveEnabled = not LiveEnabled
+		Parts.SyncButton.MouseButton1Click:Connect(function()
+			Parts.LiveEnabled = not Parts.LiveEnabled
 			Refresh()
 
-			if LiveEnabledChanged then
-				LiveEnabledChanged(LiveEnabled)
+			if Parts.LiveEnabledChanged then
+				Parts.LiveEnabledChanged(Parts.LiveEnabled)
 			end
 		end)
 
-		UrlBox.Focused:Connect(function()
-			LiveUrlEditing = true
+		Parts.UrlBox.Focused:Connect(function()
+			Parts.LiveUrlEditing = true
 		end)
 
-		UrlBox.FocusLost:Connect(function()
-			LiveUrlEditing = false
+		Parts.UrlBox.FocusLost:Connect(function()
+			Parts.LiveUrlEditing = false
 
-			if LiveUrlChanged then
-				LiveUrlChanged(UrlBox.Text)
+			if Parts.LiveUrlChanged then
+				Parts.LiveUrlChanged(Parts.UrlBox.Text)
 			end
 		end)
 
-		local PaintChoice = function(button, stroke, label, selected, hovered, palette, accent)
+		Parts.PaintChoice = function(button, stroke, label, selected, hovered, palette, accent)
 			local Well = palette.Window:Lerp(palette.Page, 0.42)
 			local Fill = Well
 			local TextColor = palette.Text:Lerp(palette.Muted, 0.35)
@@ -4359,20 +5252,21 @@ return LPH_JIT_MAX(function()
 			local Palette = Theme.GetPalette()
 			local Accent = Theme.GetAccent()
 
-			Panel.BackgroundColor3 = Palette.Page
-			Panel.BackgroundTransparency = 1
-			HeaderText.TextColor3 = Palette.Text
-			HeaderHint.TextColor3 = Palette.Text:Lerp(Palette.Muted, 0.45)
-			Close.BackgroundTransparency = 1
-			Close.TextColor3 = HoverKey == "close" and Accent or Palette.Text:Lerp(Palette.Muted, 0.35)
-			CloseStroke.Transparency = 1
-			HexBox.TextColor3 = Palette.Text
-			HexBox.BackgroundColor3 = HexInvalid and Color3.fromRGB(92, 46, 52) or Palette.Window:Lerp(Palette.Page, 0.35)
-			HexBox.BackgroundTransparency = Theme.Transparency(0.22)
-			HexStroke.Transparency = 1
-			ApplyHex.BackgroundColor3 = Accent
-			ApplyHex.BackgroundTransparency = Theme.Transparency(HoverKey == "apply" and 0.12 or 0)
-			ApplyHex.TextColor3 = Color3.fromRGB(255, 255, 255)
+			Parts.Panel.BackgroundColor3 = Palette.Page
+			Parts.Panel.BackgroundTransparency = 1
+			Parts.LayoutPanel()
+			Parts.HeaderText.TextColor3 = Palette.Text
+			Parts.HeaderHint.TextColor3 = Palette.Text:Lerp(Palette.Muted, 0.45)
+			Parts.Close.BackgroundTransparency = 1
+			Parts.Close.TextColor3 = HoverKey == "close" and Accent or Palette.Text:Lerp(Palette.Muted, 0.35)
+			Parts.CloseStroke.Transparency = 1
+			Parts.HexBox.TextColor3 = Palette.Text
+			Parts.HexBox.BackgroundColor3 = HexInvalid and Color3.fromRGB(92, 46, 52) or Palette.Window:Lerp(Palette.Page, 0.35)
+			Parts.HexBox.BackgroundTransparency = Theme.Transparency(0.22)
+			Parts.HexStroke.Transparency = 1
+			Parts.ApplyHex.BackgroundColor3 = Accent
+			Parts.ApplyHex.BackgroundTransparency = Theme.Transparency(HoverKey == "apply" and 0.12 or 0)
+			Parts.ApplyHex.TextColor3 = Color3.fromRGB(255, 255, 255)
 
 			for index = 1, #Cards do
 				local Entry = Cards[index]
@@ -4380,42 +5274,53 @@ return LPH_JIT_MAX(function()
 				Entry.Frame.BackgroundTransparency = Theme.Transparency(Palette.SectionTransparency)
 				Entry.Title.TextColor3 = Palette.Text
 				Entry.Body.TextColor3 = Palette.Text:Lerp(Palette.Muted, 0.45)
-				Entry.Stroke.Color = Palette.SectionStroke
-				Entry.Stroke.Transparency = 0
+				if Theme.IsGlass() then
+					Entry.Stroke.Color = Color3.new(1, 1, 1)
+					Entry.Stroke.Transparency = 0.92
+				else
+					Entry.Stroke.Color = Palette.SectionStroke
+					Entry.Stroke.Transparency = 0
+				end
 			end
 
-			for index = 1, #ShortcutsLabels do
-				ShortcutsLabels[index].TextColor3 = Palette.Text
+			for index = 1, #Parts.ShortcutsLabels do
+				Parts.ShortcutsLabels[index].TextColor3 = Palette.Text
 			end
 
-			for name, Entry in ThemeButtons do
-				PaintChoice(Entry.Button, Entry.Stroke, nil, name == Current.Theme, HoverKey == "theme:" .. name, Palette, Accent)
+			for name, Entry in Parts.ThemeButtons do
+				Parts.PaintChoice(Entry.Button, Entry.Stroke, nil, name == ThemeData.Current.Theme, HoverKey == "theme:" .. name, Palette, Accent)
 			end
 
-			for name, Entry in PrimaryButtons do
-				PaintChoice(Entry.Button, Entry.Stroke, Entry.Label, name == Current.Primary, HoverKey == "primary:" .. name, Palette, Accent)
+			for name, Entry in Parts.PrimaryButtons do
+				Parts.PaintChoice(Entry.Button, Entry.Stroke, Entry.Label, name == ThemeData.Current.Primary, HoverKey == "primary:" .. name, Palette, Accent)
 			end
 
-			for name, Entry in AccentButtons do
-				PaintChoice(Entry.Button, Entry.Stroke, Entry.Label, name == Current.Accent, HoverKey == "accent:" .. name, Palette, Accent)
+			for name, Entry in Parts.AccentButtons do
+				Parts.PaintChoice(Entry.Button, Entry.Stroke, Entry.Label, name == ThemeData.Current.Accent, HoverKey == "accent:" .. name, Palette, Accent)
 			end
 
-			for name, Entry in OpacityButtons do
-				PaintChoice(Entry.Button, Entry.Stroke, nil, name == Current.Opacity, HoverKey == "opacity:" .. name, Palette, Accent)
+			for name, Entry in Parts.OpacityButtons do
+				Parts.PaintChoice(Entry.Button, Entry.Stroke, nil, name == ThemeData.Current.Opacity, HoverKey == "opacity:" .. name, Palette, Accent)
 			end
 
-			for name, Entry in LayoutButtons do
-				local Selected = (name == "Full") == Current.FullMax
+			Parts.BlurLabel.TextColor3 = Palette.Text
 
-				PaintChoice(Entry.Button, Entry.Stroke, nil, Selected, HoverKey == "layout:" .. name, Palette, Accent)
+			for name, Entry in Parts.BlurButtons do
+				Parts.PaintChoice(Entry.Button, Entry.Stroke, nil, (name == "On") == Theme.GetBlur(), HoverKey == "blur:" .. name, Palette, Accent)
 			end
 
-			NoticeLabel.TextColor3 = Palette.Text
+			for name, Entry in Parts.LayoutButtons do
+				local Selected = (name == "Full") == ThemeData.Current.FullMax
 
-			for name, Entry in NoticeButtons do
-				local Selected = name == Current.NoticeCorner
+				Parts.PaintChoice(Entry.Button, Entry.Stroke, nil, Selected, HoverKey == "layout:" .. name, Palette, Accent)
+			end
 
-				PaintChoice(Entry.Button, Entry.Stroke, nil, Selected, HoverKey == "notice:" .. name, Palette, Accent)
+			Parts.NoticeLabel.TextColor3 = Palette.Text
+
+			for name, Entry in Parts.NoticeButtons do
+				local Selected = name == ThemeData.Current.NoticeCorner
+
+				Parts.PaintChoice(Entry.Button, Entry.Stroke, nil, Selected, HoverKey == "notice:" .. name, Palette, Accent)
 				Entry.Dot.BackgroundColor3 = Selected and Accent or Palette.Muted
 				Entry.Dot.BackgroundTransparency = Selected and 0 or 0.45
 
@@ -4425,89 +5330,114 @@ return LPH_JIT_MAX(function()
 				end
 			end
 
-			local ScaleAlpha = (Current.Scale - ScaleMin) / (ScaleMax - ScaleMin)
+			do
+				local WatermarkOn, WatermarkCorner = Theme.GetWatermark()
 
-			ScaleTrack.BackgroundColor3 = Palette.Control
-			ScaleTrack.BackgroundTransparency = Theme.Transparency(0.35)
-			ScaleFill.BackgroundColor3 = Accent
-			ScaleFill.Size = UDim2.new(ScaleAlpha, 0, 1, 0)
-			ScaleKnob.BackgroundColor3 = Palette.Text
-			ScaleKnob.Position = UDim2.new(ScaleAlpha, 0, 0.5, 0)
-			ScaleBox.TextColor3 = Palette.Text
-			ScaleBox.BackgroundColor3 = Palette.Window:Lerp(Palette.Page, 0.35)
-			ScaleBox.BackgroundTransparency = Theme.Transparency(0.22)
-			ScaleBoxStroke.Color = Palette.SectionStroke
-			ScaleBoxStroke.Transparency = 0.35
+				Parts.WatermarkUi.ShowLabel.TextColor3 = Palette.Text
+				Parts.WatermarkUi.SpotLabel.TextColor3 = Palette.Text
 
-			if not ScaleEditing then
-				ScaleBox.Text = tostring(math.floor(Current.Scale * 100 + 0.5)) .. "%"
+				for name, Entry in Parts.WatermarkUi.Show do
+					Parts.PaintChoice(Entry.Button, Entry.Stroke, nil, (name == "On") == WatermarkOn, HoverKey == "watermark:" .. name, Palette, Accent)
+				end
+
+				for name, Entry in Parts.WatermarkUi.Spots do
+					local Selected = WatermarkOn and name == WatermarkCorner
+
+					Parts.PaintChoice(Entry.Button, Entry.Stroke, nil, Selected, HoverKey == "wmspot:" .. name, Palette, Accent)
+					Entry.Dot.BackgroundColor3 = Selected and Accent or Palette.Muted
+					Entry.Dot.BackgroundTransparency = Selected and 0 or 0.45
+
+					if Selected then
+						Entry.Button.BackgroundColor3 = Accent:Lerp(Palette.Window:Lerp(Palette.Page, 0.42), 0.62)
+					end
+				end
 			end
 
-			AutoLabel.TextColor3 = Palette.Text
-			SaveNowLabel.TextColor3 = Palette.Text
-			ResetLabel.TextColor3 = Palette.Text
-			AutoButton.Text = AutoSaveOn and "On" or "Off"
-			PaintChoice(AutoButton, AutoStroke, nil, AutoSaveOn, HoverKey == "autosave", Palette, Accent)
-			SaveNowButton.BackgroundColor3 = Accent
-			SaveNowButton.BackgroundTransparency = Theme.Transparency(HoverKey == "savenow" and 0.12 or 0)
-			SaveNowButton.TextColor3 = Color3.fromRGB(255, 255, 255)
-			ResetButton.BackgroundColor3 = Accent
-			ResetButton.BackgroundTransparency = Theme.Transparency(HoverKey == "resetscript" and 0.12 or 0)
-			ResetButton.TextColor3 = Color3.fromRGB(255, 255, 255)
-			SaveStatus.TextColor3 = Palette.Text:Lerp(Palette.Muted, 0.45)
+			local ScaleAlpha = (ThemeData.Current.Scale - ThemeData.ScaleMin) / (ThemeData.ScaleMax - ThemeData.ScaleMin)
 
-			if ResetNoted then
-				SaveStatus.Text = "Features are back to default."
-			elseif SaveNoted then
-				SaveStatus.Text = "Saved."
-			elseif AutoSaveOn then
-				SaveStatus.Text = "Changes write as you edit them."
+			Parts.ScaleTrack.BackgroundColor3 = Palette.Control
+			Parts.ScaleTrack.BackgroundTransparency = Theme.Transparency(0.35)
+			Parts.ScaleFill.BackgroundColor3 = Accent
+			Parts.ScaleFill.Size = UDim2.new(ScaleAlpha, 0, 1, 0)
+			Parts.ScaleKnob.BackgroundColor3 = Palette.Text
+			Parts.ScaleKnob.Position = UDim2.new(ScaleAlpha, 0, 0.5, 0)
+			Parts.ScaleBox.TextColor3 = Palette.Text
+			Parts.ScaleBox.BackgroundColor3 = Palette.Window:Lerp(Palette.Page, 0.35)
+			Parts.ScaleBox.BackgroundTransparency = Theme.Transparency(0.22)
+			Parts.ScaleBoxStroke.Color = Palette.SectionStroke
+			Parts.ScaleBoxStroke.Transparency = 0.35
+
+			if not Parts.ScaleEditing then
+				Parts.ScaleBox.Text = tostring(math.floor(ThemeData.Current.Scale * 100 + 0.5)) .. "%"
+			end
+
+			Parts.AutoLabel.TextColor3 = Palette.Text
+			Parts.SaveNowLabel.TextColor3 = Palette.Text
+			Parts.ResetLabel.TextColor3 = Palette.Text
+			Parts.AutoButton.Text = Persist.AutoSaveOn and "On" or "Off"
+			Parts.PaintChoice(Parts.AutoButton, Parts.AutoStroke, nil, Persist.AutoSaveOn, HoverKey == "autosave", Palette, Accent)
+			Parts.SaveNowButton.BackgroundColor3 = Accent
+			Parts.SaveNowButton.BackgroundTransparency = Theme.Transparency(HoverKey == "savenow" and 0.12 or 0)
+			Parts.SaveNowButton.TextColor3 = Color3.fromRGB(255, 255, 255)
+			Parts.ResetButton.BackgroundColor3 = Accent
+			Parts.ResetButton.BackgroundTransparency = Theme.Transparency(HoverKey == "resetscript" and 0.12 or 0)
+			Parts.ResetButton.TextColor3 = Color3.fromRGB(255, 255, 255)
+			Parts.SaveStatus.TextColor3 = Palette.Text:Lerp(Palette.Muted, 0.45)
+
+			if Parts.ResetNoted then
+				Parts.SaveStatus.Text = "Features are back to default."
+			elseif Parts.SaveNoted then
+				Parts.SaveStatus.Text = "Saved."
+			elseif Persist.AutoSaveOn then
+				Parts.SaveStatus.Text = "Changes write as you edit them."
 			else
-				SaveStatus.Text = "Changes last until you leave, unless you press Save."
+				Parts.SaveStatus.Text = "Changes last until you leave, unless you press Save."
 			end
 
-			SyncLabel.TextColor3 = Palette.Text
-			Status.TextColor3 = Palette.Text:Lerp(Palette.Muted, 0.45)
-			SyncButton.Text = LiveEnabled and "On" or "Off"
-			PaintChoice(SyncButton, SyncStroke, nil, LiveEnabled, HoverKey == "live", Palette, Accent)
-			UrlBox.TextColor3 = Palette.Text
-			UrlBox.PlaceholderColor3 = Palette.Muted
-			UrlBox.BackgroundColor3 = Palette.Window:Lerp(Palette.Page, 0.35)
-			UrlBox.BackgroundTransparency = Theme.Transparency(0.22)
-			UrlStroke.Color = Palette.SectionStroke
-			UrlStroke.Transparency = 0.35
+			Parts.SyncLabel.TextColor3 = Palette.Text
+			Parts.Status.TextColor3 = Palette.Text:Lerp(Palette.Muted, 0.45)
+			Parts.SyncButton.Text = Parts.LiveEnabled and "On" or "Off"
+			Parts.PaintChoice(Parts.SyncButton, Parts.SyncStroke, nil, Parts.LiveEnabled, HoverKey == "live", Palette, Accent)
+			Parts.UrlBox.TextColor3 = Palette.Text
+			Parts.UrlBox.PlaceholderColor3 = Palette.Muted
+			Parts.UrlBox.BackgroundColor3 = Palette.Window:Lerp(Palette.Page, 0.35)
+			Parts.UrlBox.BackgroundTransparency = Theme.Transparency(0.22)
+			Parts.UrlStroke.Color = Palette.SectionStroke
+			Parts.UrlStroke.Transparency = 0.35
 
-			if Current.Accent == "Custom" and Current.Custom then
-				HexBox.Text = ColorRgb.FormatHex(Current.Custom)
+			-- not while the user is typing in it: every hover change runs Refresh, and Apply would
+			-- then read back the old color instead of the one just typed
+			if ThemeData.Current.Accent == "Custom" and ThemeData.Current.Custom and not Parts.HexBox:IsFocused() then
+				Parts.HexBox.Text = Persist.ColorRgb.FormatHex(ThemeData.Current.Custom)
 			end
 		end
 
-		local Contains = function(gui, x, y)
+		Parts.Contains = function(gui, x, y)
 			local Origin = gui.AbsolutePosition
 			local Size = gui.AbsoluteSize
 
 			return x >= Origin.X and y >= Origin.Y and x <= Origin.X + Size.X and y <= Origin.Y + Size.Y
 		end
 
-		local SyncHover = function(x, y)
+		Parts.SyncHover = function(x, y)
 			local Next = nil
 
-			if Panel.Visible then
+			if Parts.Panel.Visible then
 				local BestArea = math.huge
 
-				for index = 1, #HitTargets do
-					local Hit = HitTargets[index]
+				for index = 1, #Parts.HitTargets do
+					local Hit = Parts.HitTargets[index]
 					local Gui = Hit.Gui
 
 					if not Gui.Visible then
 						continue
 					end
 
-					if Gui:IsDescendantOf(Scroll) and not Contains(Scroll, x, y) then
+					if Gui:IsDescendantOf(Parts.Scroll) and not Parts.Contains(Parts.Scroll, x, y) then
 						continue
 					end
 
-					if not Contains(Gui, x, y) then
+					if not Parts.Contains(Gui, x, y) then
 						continue
 					end
 
@@ -4528,62 +5458,71 @@ return LPH_JIT_MAX(function()
 			Refresh()
 		end
 
-		local PointerX = nil
-		local PointerY = nil
+		Parts.PointerX = nil
+		Parts.PointerY = nil
 
-		local ResyncHover = function()
-			if not PointerX then
+		Parts.ResyncHover = function()
+			if not Parts.PointerX then
 				return
 			end
 
-			SyncHover(PointerX, PointerY)
+			Parts.SyncHover(Parts.PointerX, Parts.PointerY)
 		end
 
-		local HoverInput = TrackInterfaceConnection(UserInputService.InputChanged:Connect(function(input)
+		Parts.HoverInput = Runtime.TrackInterfaceConnection(UserInputService.InputChanged:Connect(function(input)
 			if input.UserInputType ~= Enum.UserInputType.MouseMovement and input.UserInputType ~= Enum.UserInputType.Touch then
 				return
 			end
 
-			PointerX = input.Position.X
-			PointerY = input.Position.Y
-			SyncHover(PointerX, PointerY)
+			Parts.PointerX = input.Position.X
+			Parts.PointerY = input.Position.Y
+			Parts.SyncHover(Parts.PointerX, Parts.PointerY)
 
-			if not ScaleDragging then
+			if not Parts.ScaleDragging then
 				return
 			end
 
-			Theme.SetScale(ScalePercentFromX(input.Position.X) / 100)
+			Theme.SetScale(Parts.ScalePercentFromX(input.Position.X) / 100, false)
 			Refresh()
 		end))
 
-		local ScaleEndInput = TrackInterfaceConnection(UserInputService.InputEnded:Connect(function(input)
+		Parts.ScaleEndInput = Runtime.TrackInterfaceConnection(UserInputService.InputEnded:Connect(function(input)
 			if input.UserInputType ~= Enum.UserInputType.MouseButton1 and input.UserInputType ~= Enum.UserInputType.Touch then
 				return
 			end
 
-			ScaleDragging = false
+			if Parts.ScaleDragging then
+				Parts.ScaleDragging = false
+				Parts.ScaleDragTrack = nil
+				-- written once on release, not on every step of the drag
+				Theme.SetScale(Theme.GetScale())
+			end
 		end))
 
-		ScaleHit.InputBegan:Connect(function(input)
+		Parts.ScaleHit.InputBegan:Connect(function(input)
 			if input.UserInputType ~= Enum.UserInputType.MouseButton1 and input.UserInputType ~= Enum.UserInputType.Touch then
 				return
 			end
 
-			ScaleDragging = true
-			Theme.SetScale(ScalePercentFromX(input.Position.X) / 100)
+			Parts.ScaleDragging = true
+			Parts.ScaleDragTrack = {
+				Left = Parts.ScaleTrack.AbsolutePosition.X,
+				Width = Parts.ScaleTrack.AbsoluteSize.X,
+			}
+			Theme.SetScale(Parts.ScalePercentFromX(input.Position.X) / 100, false)
 			Refresh()
 		end)
 
-		ScaleBox.Focused:Connect(function()
-			ScaleEditing = true
-			ScaleBox.Text = tostring(math.floor(Current.Scale * 100 + 0.5))
-			ScaleBox.CursorPosition = #ScaleBox.Text + 1
+		Parts.ScaleBox.Focused:Connect(function()
+			Parts.ScaleEditing = true
+			Parts.ScaleBox.Text = tostring(math.floor(ThemeData.Current.Scale * 100 + 0.5))
+			Parts.ScaleBox.CursorPosition = #Parts.ScaleBox.Text + 1
 		end)
 
-		ScaleBox.FocusLost:Connect(function()
-			ScaleEditing = false
+		Parts.ScaleBox.FocusLost:Connect(function()
+			Parts.ScaleEditing = false
 
-			local Number = tonumber((ScaleBox.Text:gsub("[^%d%.]", "")))
+			local Number = tonumber((Parts.ScaleBox.Text:gsub("[^%d%.]", "")))
 
 			if Number then
 				Theme.SetScale(Number / 100)
@@ -4592,25 +5531,25 @@ return LPH_JIT_MAX(function()
 			Refresh()
 		end)
 
-		Panel.Destroying:Connect(function()
-			HoverInput:Disconnect()
-			ScaleEndInput:Disconnect()
+		Parts.Panel.Destroying:Connect(function()
+			Parts.HoverInput:Disconnect()
+			Parts.ScaleEndInput:Disconnect()
 		end)
 
-		Scroll:GetPropertyChangedSignal("CanvasPosition"):Connect(ResyncHover)
+		Parts.Scroll:GetPropertyChangedSignal("CanvasPosition"):Connect(Parts.ResyncHover)
 
-		Panel:GetPropertyChangedSignal("Visible"):Connect(function()
-			ResyncHover()
+		Parts.Panel:GetPropertyChangedSignal("Visible"):Connect(function()
+			Parts.ResyncHover()
 
-			if not Panel.Visible then
+			if not Parts.Panel.Visible then
 				return
 			end
 
-			task.defer(ResyncHover)
+			task.defer(Parts.ResyncHover)
 		end)
 
-		ApplyHex.MouseButton1Click:Connect(function()
-			local Color = ColorRgb.ParseHex(HexBox.Text)
+		Parts.ApplyHex.MouseButton1Click:Connect(function()
+			local Color = Persist.ColorRgb.ParseHex(Parts.HexBox.Text)
 
 			if not Color then
 				HexInvalid = true
@@ -4626,40 +5565,44 @@ return LPH_JIT_MAX(function()
 			Theme.SetCustomAccent(Color, screenGui)
 		end)
 
-		Close.MouseButton1Click:Connect(function()
+		Parts.Close.MouseButton1Click:Connect(function()
 			if not Open then
 				return
 			end
 
 			Open = false
 			RestoreOnClose = true
-			SetVisible(false)
+			Parts.SetVisible(false)
 		end)
 
-		local OnAutoSave = function()
+		Parts.OnAutoSave = function()
 			Refresh()
 		end
 
-		AutoSaveListeners[#AutoSaveListeners + 1] = OnAutoSave
+		Persist.AutoSaveListeners[#Persist.AutoSaveListeners + 1] = Parts.OnAutoSave
 
-		Panel.Destroying:Connect(function()
-			for index = 1, #AutoSaveListeners do
-				if AutoSaveListeners[index] == OnAutoSave then
-					table.remove(AutoSaveListeners, index)
+		Parts.Panel.Destroying:Connect(function()
+			for index = 1, #Persist.AutoSaveListeners do
+				if Persist.AutoSaveListeners[index] == Parts.OnAutoSave then
+					table.remove(Persist.AutoSaveListeners, index)
 					return
 				end
 			end
 		end)
 
-		Theme.Listen(Refresh)
+		Parts.StopRefreshTheme = Theme.Listen(Refresh)
+		Parts.Panel.Destroying:Connect(Parts.StopRefreshTheme)
 		Refresh()
 
 		return {
-			MenuToggleRow = MenuToggleRow,
+			MenuToggleRow = Parts.MenuToggleRow,
+			OnContentShown = function(callback)
+				Parts.AfterShowContent = callback
+			end,
 			Toggle = function()
 				Open = not Open
 				RestoreOnClose = true
-				SetVisible(Open)
+				Parts.SetVisible(Open)
 			end,
 			IsOpen = function()
 				return Open
@@ -4671,31 +5614,31 @@ return LPH_JIT_MAX(function()
 
 				Open = false
 				RestoreOnClose = restore ~= false
-				SetVisible(false)
+				Parts.SetVisible(false)
 			end,
 			OnVisible = function(callback)
 				VisibleChanged = callback
 			end,
 			Live = {
 				SetEnabled = function(on)
-					LiveEnabled = on == true
+					Parts.LiveEnabled = on == true
 					Refresh()
 				end,
 				SetUrl = function(text)
-					if LiveUrlEditing then
+					if Parts.LiveUrlEditing then
 						return
 					end
 
-					UrlBox.Text = type(text) == "string" and text or ""
+					Parts.UrlBox.Text = type(text) == "string" and text or ""
 				end,
 				SetStatus = function(text)
-					Status.Text = tostring(text or "")
+					Parts.Status.Text = tostring(text or "")
 				end,
 				OnEnabled = function(callback)
-					LiveEnabledChanged = callback
+					Parts.LiveEnabledChanged = callback
 				end,
 				OnUrl = function(callback)
-					LiveUrlChanged = callback
+					Parts.LiveUrlChanged = callback
 				end,
 			},
 		}
@@ -4723,7 +5666,9 @@ return LPH_JIT_MAX(function()
 		return pixels / LayoutScale(gui)
 	end
 
-	local ApplyActionLockConfig = function(config)
+	-- Action row sizes, label layout and lock overlay helpers.
+	local Rows = {}
+	Rows.ApplyActionLockConfig = function(config)
 		local Reason = config.LockReason
 
 		if type(Reason) == "string" and Reason ~= "" then
@@ -4733,25 +5678,29 @@ return LPH_JIT_MAX(function()
 		config.Locked = config.Locked == true
 	end
 
-	local ActionRowTitleFont = Font.new("rbxasset://fonts/families/SourceSansPro.json", Enum.FontWeight.SemiBold, Enum.FontStyle.Normal)
-	local ActionRowTitleTextSize = 14
-	local ActionRowTitleLineHeight = 18
-	local ActionRowTitleLeftInset = 12
-	local ActionRowTitleRightInset = 12
-	local ActionRowFieldControlWidth = 128
-	local ActionRowButtonControlWidth = 97
-	local ActionRowToggleControlWidth = 30
-	local ActionRowSliderTrackGap = 8
-	local ActionRowSliderMinTrack = 72
-	local ActionRowSliderValueMinWidth = 36
-	local ActionRowModeSegmentHeight = 28
-	local ActionsListLayoutPadding = 4
+	Rows.ActionRowTitleFont = Font.new("rbxasset://fonts/families/Nunito.json", Enum.FontWeight.Bold, Enum.FontStyle.Normal)
+	Rows.ActionRowTitleTextSize = 19
+	Rows.ActionRowTitleLineHeight = 22
+	Rows.ActionRowTitleLeftInset = 16
+	Rows.ActionRowHeight = 46
+	Rows.ActionRowDescribedHeight = 56
+	Rows.ActionRowDescriptionTextSize = 16
+	Rows.InlineDescriptionsEnabled = true
+	Rows.ActionRowTitleRightInset = 16
+	Rows.ActionRowFieldControlWidth = 212
+	Rows.ActionRowButtonControlWidth = 104
+	Rows.ActionRowToggleControlWidth = 42
+	Rows.ActionRowSliderTrackGap = 10
+	Rows.ActionRowSliderMinTrack = 80
+	Rows.ActionRowSliderValueMinWidth = 40
+	Rows.ActionRowModeSegmentHeight = 28
+	Rows.ActionsListLayoutPadding = 0
 	-- Inter-label gutter = ActionsListLayoutPadding + LabelGroupBetweenGap + ActionsListLayoutPadding (list items: last row, gap, next header).
-	local LabelGroupBetweenGap = 0
-	local LabelGroupCardBottomPaddingMid = 6
-	local LabelGroupCardBottomPadding = 12
+	Rows.LabelGroupBetweenGap = 12
+	Rows.LabelGroupCardBottomPaddingMid = 2
+	Rows.LabelGroupCardBottomPadding = 2
 
-	local MaxLayoutOrderForLabel = function(labelObject)
+	Rows.MaxLayoutOrderForLabel = function(labelObject)
 		local MaxOrder = labelObject.LabelHeaderLayoutOrder or 0
 
 		for ActionIndex = 1, #labelObject.Actions do
@@ -4782,7 +5731,7 @@ return LPH_JIT_MAX(function()
 		return MaxOrder
 	end
 
-	local CollectLabelActionRoots = function(labelObject, actionsHost)
+	Rows.CollectLabelActionRoots = function(labelObject, actionsHost)
 		local Roots = {}
 		local Seen = {}
 
@@ -4821,7 +5770,7 @@ return LPH_JIT_MAX(function()
 		return Roots
 	end
 
-	local RelayoutSectionOptionLabelOrders = function(sectionOption)
+	Rows.RelayoutSectionOptionLabelOrders = function(sectionOption)
 		local Labels = sectionOption.Labels
 
 		if #Labels < 1 then
@@ -4865,7 +5814,7 @@ return LPH_JIT_MAX(function()
 			Header.LayoutOrder = Base + Slot
 			Label.LabelHeaderLayoutOrder = Header.LayoutOrder
 
-			local Roots = CollectLabelActionRoots(Label, ActionsHost)
+			local Roots = Rows.CollectLabelActionRoots(Label, ActionsHost)
 
 			for RootIndex = 1, #Roots do
 				Slot += 1
@@ -4885,7 +5834,7 @@ return LPH_JIT_MAX(function()
 		sectionOption.NextActionsLayoutOrder = Slot
 	end
 
-	local SumActionRowsHeight = function(labelObject, actionsHost, listPadding)
+	Rows.SumActionRowsHeight = function(labelObject, actionsHost, listPadding)
 		local Total = 0
 		local RowCount = 0
 		local Seen = {}
@@ -4941,27 +5890,110 @@ return LPH_JIT_MAX(function()
 		return Total
 	end
 
-	local ActionRowTitleSize = function(controlReserve)
-		return UDim2.new(1, -(ActionRowTitleLeftInset + controlReserve), 0, ActionRowTitleLineHeight)
+	Rows.ActionRowTitleSize = function(controlReserve)
+		return UDim2.new(1, -(Rows.ActionRowTitleLeftInset + controlReserve), 0, Rows.ActionRowTitleLineHeight)
 	end
 
-	local ApplyActionRowTitleLabel = function(label, text, controlReserve)
-		label.FontFace = ActionRowTitleFont
+	Rows.ApplyActionRowTitleLabel = function(label, text, controlReserve)
+		label.FontFace = Rows.ActionRowTitleFont
 		label.FontSize = Enum.FontSize.Size14
 		label.Text = text
 		label.RichText = true
 		label.TextColor3 = Color3.fromRGB(255, 255, 255)
 		label.TextScaled = false
-		label.TextSize = ActionRowTitleTextSize
+		label.TextSize = Rows.ActionRowTitleTextSize
 		label.TextWrap = false
 		label.TextWrapped = false
 		label.TextYAlignment = Enum.TextYAlignment.Center
 		label.AnchorPoint = Vector2.new(0, 0.5)
-		label.Position = UDim2.new(0, ActionRowTitleLeftInset, 0.5, 0)
-		label.Size = ActionRowTitleSize(controlReserve)
+		label.Position = UDim2.new(0, Rows.ActionRowTitleLeftInset, 0.5, 0)
+		label.Size = Rows.ActionRowTitleSize(controlReserve)
 	end
 
-	local GetSectionOptionFromActionHost = function(hostObject)
+	Rows.ActionRowDescriptionFont = Font.new("rbxasset://fonts/families/Nunito.json", Enum.FontWeight.SemiBold, Enum.FontStyle.Normal)
+
+	-- Puts config.Description on a second line under the row title (one line, cut with "...").
+	-- The row grows to ActionRowDescribedHeight. Hover still shows the full text when it is cut.
+	-- Adds object:SetDescription(text) when the control has none. "" or nil removes the line.
+	Rows.AttachActionRowDescription = function(object, row, titleLabel, config, widthOverride)
+		if typeof(row) ~= "Instance" or typeof(titleLabel) ~= "Instance" then
+			return
+		end
+
+		local BaseHeight = row.Size.Y.Offset
+		local Description = nil
+		local Showing = false
+
+		local Sync = function()
+			if not Description then
+				return
+			end
+
+			Description.Position = UDim2.new(titleLabel.Position.X.Scale, titleLabel.Position.X.Offset, 0.5, 10)
+			Description.Size = widthOverride or UDim2.new(titleLabel.Size.X.Scale, titleLabel.Size.X.Offset, 0, 18)
+		end
+
+		local Apply = function()
+			local Text = config.Description
+			Showing = Rows.InlineDescriptionsEnabled and type(Text) == "string" and Text ~= ""
+
+			if Showing and not Description then
+				Description = Instance.new("TextLabel")
+				Description.Name = "RowDescription"
+				Description.BackgroundTransparency = 1
+				Description.BorderSizePixel = 0
+				Description.AnchorPoint = Vector2.new(0, 0.5)
+				Description.FontFace = Rows.ActionRowDescriptionFont
+				Description.TextSize = Rows.ActionRowDescriptionTextSize
+				Description.RichText = true
+				Description.TextXAlignment = Enum.TextXAlignment.Left
+				Description.TextYAlignment = Enum.TextYAlignment.Center
+				Description.TextTruncate = Enum.TextTruncate.AtEnd
+				Description.TextColor3 = Color3.fromRGB(255, 235, 235)
+				Description.TextTransparency = 0.60
+				Description.ZIndex = titleLabel.ZIndex
+				Description.Parent = row
+
+				titleLabel:GetPropertyChangedSignal("Size"):Connect(Sync)
+				titleLabel:GetPropertyChangedSignal("Position"):Connect(function()
+					local Want = Showing and -9 or 0
+
+					if titleLabel.Position.Y.Offset ~= Want or titleLabel.Position.Y.Scale ~= 0.5 then
+						titleLabel.Position = UDim2.new(titleLabel.Position.X.Scale, titleLabel.Position.X.Offset, 0.5, Want)
+					end
+
+					Sync()
+				end)
+
+				row.Destroying:Connect(Theme.Listen(function()
+					Description.TextColor3 = Color3.fromRGB(255, 235, 235)
+					Description.TextTransparency = 0.60
+				end))
+			end
+
+			if Description then
+				Description.Visible = Showing
+				Description.Text = Showing and (string.gsub(Text, "\n", " ")) or ""
+			end
+
+			titleLabel.Position = UDim2.new(titleLabel.Position.X.Scale, titleLabel.Position.X.Offset, 0.5, Showing and -9 or 0)
+			row.Size = UDim2.new(row.Size.X.Scale, row.Size.X.Offset, 0, Showing and Rows.ActionRowDescribedHeight or BaseHeight)
+			object.Offset = row.Size.Y.Offset
+			Sync()
+		end
+
+		Apply()
+
+		if object.SetDescription == nil then
+			object.SetDescription = function(_, text)
+				config.Description = text
+				Apply()
+			end
+		end
+	end
+
+
+	Rows.GetSectionOptionFromActionHost = function(hostObject)
 		if hostObject.References and hostObject.References["ActionLabel"] then
 			return hostObject.ParentObject
 		end
@@ -4975,12 +6007,12 @@ return LPH_JIT_MAX(function()
 		return nil
 	end
 
-	local ResolveActionsLayoutOrder = function(hostObject, config, actionsFrame)
+	Rows.ResolveActionsLayoutOrder = function(hostObject, config, actionsFrame)
 		if config.LayoutOrder then
 			return config.LayoutOrder
 		end
 
-		local SectionOption = GetSectionOptionFromActionHost(hostObject)
+		local SectionOption = Rows.GetSectionOptionFromActionHost(hostObject)
 
 		if SectionOption and SectionOption.AllocateActionsLayoutOrder then
 			return SectionOption:AllocateActionsLayoutOrder()
@@ -4995,7 +6027,7 @@ return LPH_JIT_MAX(function()
 		return #actionsFrame:GetChildren()
 	end
 
-	local LockOverlayIsDescendant = function(instance, overlay)
+	Rows.LockOverlayIsDescendant = function(instance, overlay)
 		if not overlay then
 			return false
 		end
@@ -5003,7 +6035,7 @@ return LPH_JIT_MAX(function()
 		return instance == overlay or instance:IsDescendantOf(overlay)
 	end
 
-	local LockHostInputs = function(hostFrame, overlay, locked)
+	Rows.LockHostInputs = function(hostFrame, overlay, locked)
 		if not hostFrame then
 			return
 		end
@@ -5013,17 +6045,17 @@ return LPH_JIT_MAX(function()
 		for index = 1, #Descendants do
 			local Instance = Descendants[index]
 
-			if LockOverlayIsDescendant(Instance, overlay) then
+			if Rows.LockOverlayIsDescendant(Instance, overlay) then
 				continue
 			end
 
 			if Instance:IsA("TextBox") or Instance:IsA("GuiButton") then
-				SetGuiLocked(Instance, locked)
+				Helpers.SetGuiLocked(Instance, locked)
 			end
 		end
 	end
 
-	local CreateLockOverlay = function(hostFrame, reasonText)
+	Rows.CreateLockOverlay = function(hostFrame, reasonText)
 		local Overlay = Instance.new("Frame")
 		Overlay.Name = "ActionLockOverlay"
 		Overlay.Size = UDim2.fromScale(1, 1)
@@ -5036,7 +6068,7 @@ return LPH_JIT_MAX(function()
 		Veil.Name = "Veil"
 		Veil.Size = UDim2.fromScale(1, 1)
 		Veil.BackgroundColor3 = Theme.GetPalette().Control
-		Veil.BackgroundTransparency = 0.78
+		Veil.BackgroundTransparency = 1
 		Veil.BorderSizePixel = 0
 		Veil.ZIndex = 1
 		Veil.Parent = Overlay
@@ -5051,25 +6083,27 @@ return LPH_JIT_MAX(function()
 		Block.ZIndex = 4
 		Block.Parent = Overlay
 
+		local IsToggleHost = hostFrame and hostFrame.Name == "ActionToggle"
+
 		local Badge = Instance.new("Frame")
 		Badge.Name = "Badge"
 		Badge.AutomaticSize = Enum.AutomaticSize.XY
-		Badge.AnchorPoint = Vector2.new(0.5, 0.5)
-		Badge.BackgroundColor3 = Theme.GetPalette().Section
-		Badge.BackgroundTransparency = 0.18
+		Badge.AnchorPoint = IsToggleHost and Vector2.new(1, 0.5) or Vector2.new(0.5, 0.5)
+		Badge.BackgroundColor3 = Color3.new(1, 1, 1)
+		Badge.BackgroundTransparency = 0.94
 		Badge.BorderSizePixel = 0
-		Badge.Position = UDim2.fromScale(0.5, 0.5)
+		Badge.Position = IsToggleHost and UDim2.new(1, -(Rows.ActionRowTitleRightInset + Rows.ActionRowToggleControlWidth + 10), 0.5, 0) or UDim2.fromScale(0.5, 0.5)
 		Badge.ZIndex = 3
 		Badge.Parent = Overlay
 
 		local BadgeCorner = Instance.new("UICorner")
-		BadgeCorner.CornerRadius = UDim.new(0, 6)
+		BadgeCorner.CornerRadius = UDim.new(0, 7)
 		BadgeCorner.Parent = Badge
 
 		local BadgeStroke = Instance.new("UIStroke")
-		BadgeStroke.Color = Theme.GetPalette().SectionStroke
+		BadgeStroke.Color = Color3.new(1, 1, 1)
 		BadgeStroke.Thickness = 1
-		BadgeStroke.Transparency = 0.5
+		BadgeStroke.Transparency = 0.92
 		BadgeStroke.Parent = Badge
 
 		local ContentRow = Instance.new("Frame")
@@ -5098,17 +6132,18 @@ return LPH_JIT_MAX(function()
 		Icon.LayoutOrder = 1
 		Icon.BackgroundTransparency = 1
 		Icon.BorderSizePixel = 0
-		Icon.Size = UDim2.fromOffset(12, 12)
+		Icon.Size = UDim2.fromOffset(11, 13)
 		Icon.ZIndex = 4
 		Icon.Parent = ContentRow
 
+		-- Shackle: a tall pill outline. The body covers its lower half and leaves a clean arch.
 		local Shackle = Instance.new("Frame")
 		Shackle.Name = "Shackle"
 		Shackle.AnchorPoint = Vector2.new(0.5, 0)
 		Shackle.BackgroundTransparency = 1
 		Shackle.BorderSizePixel = 0
-		Shackle.Position = UDim2.new(0.5, 0, 0, 0)
-		Shackle.Size = UDim2.fromOffset(7, 7)
+		Shackle.Position = UDim2.new(0.5, 0, 0, 1)
+		Shackle.Size = UDim2.fromOffset(5, 9)
 		Shackle.ZIndex = 4
 		Shackle.Parent = Icon
 
@@ -5119,7 +6154,7 @@ return LPH_JIT_MAX(function()
 		local ShackleStroke = Instance.new("UIStroke")
 		ShackleStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
 		ShackleStroke.Color = Theme.GetPalette().Text
-		ShackleStroke.Thickness = 1.5
+		ShackleStroke.Thickness = 1.6
 		ShackleStroke.Parent = Shackle
 
 		local Body = Instance.new("Frame")
@@ -5128,7 +6163,7 @@ return LPH_JIT_MAX(function()
 		Body.BackgroundColor3 = Theme.GetPalette().Text
 		Body.BorderSizePixel = 0
 		Body.Position = UDim2.new(0.5, 0, 1, 0)
-		Body.Size = UDim2.fromOffset(10, 7)
+		Body.Size = UDim2.fromOffset(11, 7)
 		Body.ZIndex = 5
 		Body.Parent = Icon
 
@@ -5136,12 +6171,26 @@ return LPH_JIT_MAX(function()
 		BodyCorner.CornerRadius = UDim.new(0, 2)
 		BodyCorner.Parent = Body
 
+		local Keyhole = Instance.new("Frame")
+		Keyhole.Name = "Keyhole"
+		Keyhole.AnchorPoint = Vector2.new(0.5, 0.5)
+		Keyhole.BackgroundColor3 = Color3.fromRGB(34, 26, 32)
+		Keyhole.BorderSizePixel = 0
+		Keyhole.Position = UDim2.fromScale(0.5, 0.5)
+		Keyhole.Size = UDim2.fromOffset(2, 3)
+		Keyhole.ZIndex = 6
+		Keyhole.Parent = Body
+
+		local KeyholeCorner = Instance.new("UICorner")
+		KeyholeCorner.CornerRadius = UDim.new(1, 0)
+		KeyholeCorner.Parent = Keyhole
+
 		local ReasonLabel = Instance.new("TextLabel")
 		ReasonLabel.Name = "Reason"
 		ReasonLabel.LayoutOrder = 2
 		ReasonLabel.AutomaticSize = Enum.AutomaticSize.XY
 		ReasonLabel.BackgroundTransparency = 1
-		ReasonLabel.FontFace = Font.new("rbxasset://fonts/families/SourceSansPro.json", Enum.FontWeight.SemiBold, Enum.FontStyle.Normal)
+		ReasonLabel.FontFace = Font.new("rbxasset://fonts/families/Nunito.json", Enum.FontWeight.Bold, Enum.FontStyle.Normal)
 		ReasonLabel.Text = reasonText
 		ReasonLabel.RichText = true
 		ReasonLabel.TextColor3 = Theme.GetPalette().Text
@@ -5153,11 +6202,23 @@ return LPH_JIT_MAX(function()
 			local Palette = Theme.GetPalette()
 
 			Veil.BackgroundColor3 = Palette.Control
-			Badge.BackgroundColor3 = Palette.Section
-			BadgeStroke.Color = Palette.SectionStroke
-			ShackleStroke.Color = Palette.Text
-			Body.BackgroundColor3 = Palette.Text
-			ReasonLabel.TextColor3 = Palette.Text
+			if Theme.IsGlass() then
+				Badge.BackgroundColor3 = Color3.new(1, 1, 1)
+				Badge.BackgroundTransparency = 0.94
+				BadgeStroke.Color = Color3.new(1, 1, 1)
+				BadgeStroke.Transparency = 0.92
+			else
+				Badge.BackgroundColor3 = Palette.Popover or Palette.Section
+				Badge.BackgroundTransparency = 0.18
+				BadgeStroke.Color = Palette.SectionStroke
+				BadgeStroke.Transparency = 0.5
+			end
+			ShackleStroke.Color = Color3.fromRGB(255, 235, 235)
+			ShackleStroke.Transparency = 0.25
+			Body.BackgroundColor3 = Color3.fromRGB(255, 235, 235)
+			Body.BackgroundTransparency = 0.25
+			ReasonLabel.TextColor3 = Color3.fromRGB(255, 235, 235)
+			ReasonLabel.TextTransparency = 0.32
 		end
 
 		local DisconnectLockTheme = Theme.Listen(ApplyLockTheme)
@@ -5167,8 +6228,8 @@ return LPH_JIT_MAX(function()
 		return Overlay, ReasonLabel
 	end
 
-	local AttachActionLock = function(object, config, titleLabel, getInteractables, hostFrame)
-		ApplyActionLockConfig(config)
+	Rows.AttachActionLock = function(object, config, titleLabel, getInteractables, hostFrame)
+		Rows.ApplyActionLockConfig(config)
 
 		local LockOverlay
 		local LockReasonLabel
@@ -5192,7 +6253,7 @@ return LPH_JIT_MAX(function()
 				return
 			end
 
-			LockOverlay, LockReasonLabel = CreateLockOverlay(hostFrame, Reason)
+			LockOverlay, LockReasonLabel = Rows.CreateLockOverlay(hostFrame, Reason)
 		end
 
 		object.UpdateLockState = function(self)
@@ -5200,7 +6261,7 @@ return LPH_JIT_MAX(function()
 			local instances = getInteractables()
 
 			for index = 1, #instances do
-				SetGuiLocked(instances[index], locked)
+				Helpers.SetGuiLocked(instances[index], locked)
 			end
 
 			if locked and hostFrame then
@@ -5211,7 +6272,7 @@ return LPH_JIT_MAX(function()
 				LockOverlay.Visible = locked
 			end
 
-			LockHostInputs(hostFrame, LockOverlay, locked)
+			Rows.LockHostInputs(hostFrame, LockOverlay, locked)
 
 			if titleLabel then
 				titleLabel.TextTransparency = locked and 0.2 or 0
@@ -5245,7 +6306,8 @@ return LPH_JIT_MAX(function()
 		end
 	end
 	
-	local StartDragEvent = function(gui, inputBox, callback)
+	-- hooks (optional): Begin() runs before the drag reads the start position, End() after it ends
+	Rows.StartDragEvent = function(gui, inputBox, callback, hooks)
 		local Start
 		local ObjectPosition
 	
@@ -5263,6 +6325,10 @@ return LPH_JIT_MAX(function()
 	
 			if isDragging then
 				if not Start then
+					if hooks and hooks.Begin then
+						hooks.Begin()
+					end
+
 					Start = Vector2.new(x, y)
 					ObjectPosition = gui.Position
 				end
@@ -5276,13 +6342,19 @@ return LPH_JIT_MAX(function()
 					ObjectPosition.Y.Offset + Delta.Y
 				)
 			else
+				local WasDragging = Start ~= nil
+
 				Start = nil
 				ObjectPosition = nil
+
+				if WasDragging and hooks and hooks.End then
+					hooks.End()
+				end
 			end
 		end)
 	end
 	
-	local CreateSignal = function()
+	Rows.CreateSignal = function()
 		local Listeners = {}
 
 		return {
@@ -5313,34 +6385,735 @@ return LPH_JIT_MAX(function()
 
 	local Library = {}
 	Library.__index = Library
-	Library.OnWindowVisibilityChanged = CreateSignal()
+	Library.OnWindowVisibilityChanged = Rows.CreateSignal()
 
 	local AccentColor = function()
 		return Theme.GetAccent()
 	end
 
-	local AccentHover = function()
+	Helpers.AccentHover = function()
 		return AccentColor():Lerp(Color3.new(1, 1, 1), 0.16)
 	end
 
+	local AccentSecond = function()
+		return AccentColor():Lerp(Color3.fromRGB(255, 196, 107), 0.42)
+	end
+
+	local AccentGradient = function()
+		return ColorSequence.new(AccentColor(), AccentSecond())
+	end
+
+	-- Acrylic (2026-12-15): blurs the 3D world behind a window, like the mockup's backdrop blur.
+	-- Thin glass plates sit a hair in front of the camera, cut to the window's rounded shape, and a
+	-- near-only depth-of-field effect blurs what is seen through them. Roblox cannot blur other GUI,
+	-- only the world. Glass needs a graphics level that renders the Glass material.
+	Helpers.Acrylic = {}
+
+	do
+		local GuiService = game:GetService("GuiService")
+		local Lighting = game:GetService("Lighting")
+		local PlateDistance = 0.001
+		local CornerSlices = 4
+		local Effect = nil
+		local Users = 0
+		local Muted = {}
+		local Serial = 0
+		-- Roblox merges every enabled depth-of-field effect into one pass. A game effect left on
+		-- next to ours (Fisch switches its own back on) blurred the whole scene, also with the
+		-- window minimized. So while the blur shows, the other effects in Lighting and the camera
+		-- are kept off, checked every frame, and they come back as soon as nothing is blurred.
+		local Watch = {
+			List = {},
+			Links = {},
+			Camera = nil,
+			Showing = false,
+		}
+
+		Watch.Add = function(child)
+			if child ~= Effect and child:IsA("DepthOfFieldEffect") then
+				Watch.List[child] = true
+			end
+		end
+
+		Watch.Stop = function()
+			for index = 1, #Watch.Links do
+				Watch.Links[index]:Disconnect()
+			end
+
+			table.clear(Watch.Links)
+			table.clear(Watch.List)
+			Watch.Camera = nil
+		end
+
+		Watch.Start = function()
+			Watch.Stop()
+			Watch.Camera = workspace.CurrentCamera
+
+			for _, Holder in { Lighting, Watch.Camera } do
+				for _, Child in Holder:GetChildren() do
+					Watch.Add(Child)
+				end
+
+				Watch.Links[#Watch.Links + 1] = Holder.ChildAdded:Connect(Watch.Add)
+			end
+		end
+
+		-- Switches the other effects off (again, if the game turned one back on) and notes them.
+		-- Effects named NativeAcrylic belong to another load of this library and are left alone.
+		local MuteOtherBlur = function()
+			if workspace.CurrentCamera ~= Watch.Camera then
+				Watch.Start()
+			end
+
+			for Child in Watch.List do
+				local Parent = Child.Parent
+
+				if Parent ~= Lighting and Parent ~= Watch.Camera then
+					Watch.List[Child] = nil
+				elseif Child.Enabled and Child.Name ~= "NativeAcrylic" then
+					Muted[Child] = true
+					Child.Enabled = false
+				end
+			end
+		end
+
+		local RestoreOtherBlur = function()
+			for Child in Muted do
+				if Child.Parent then
+					Child.Enabled = true
+				end
+			end
+
+			table.clear(Muted)
+		end
+
+		-- Near-only blur: the plates sit 0.001 studs out, in front of the focus at 0.05, and
+		-- nothing past 0.15 studs is touched. Off until a surface actually blurs.
+		local MakeEffect = function(camera)
+			Effect = Instance.new("DepthOfFieldEffect")
+			Effect.Name = "NativeAcrylic"
+			Effect.Enabled = false
+			Effect.FarIntensity = 0
+			Effect.FocusDistance = 0.05
+			Effect.InFocusRadius = 0.1
+			Effect.NearIntensity = 0
+			Effect.Parent = camera
+			Watch.Showing = false
+		end
+
+		local Acquire = function()
+			Users += 1
+
+			if not Effect or not Effect.Parent then
+				MakeEffect(workspace.CurrentCamera)
+			end
+		end
+
+		local Release = function()
+			Users = math.max(0, Users - 1)
+
+			if Users > 0 then
+				return
+			end
+
+			if Effect then
+				Effect:Destroy()
+				Effect = nil
+			end
+
+			Watch.Showing = false
+			RestoreOtherBlur()
+			Watch.Stop()
+		end
+
+		local MakePlate = function()
+			local Part = Instance.new("Part")
+			Part.Name = "NativeAcrylic"
+			Part.Color = Color3.new(0, 0, 0)
+			Part.Material = Enum.Material.Glass
+			Part.Size = Vector3.new(1, 1, 0)
+			Part.Anchored = true
+			Part.CanCollide = false
+			Part.CanQuery = false
+			Part.CanTouch = false
+			Part.CastShadow = false
+			Part.Locked = true
+			Part.Transparency = 0.98
+
+			local Mesh = Instance.new("SpecialMesh")
+			Mesh.MeshType = Enum.MeshType.Brick
+			Mesh.Offset = Vector3.new(0, 0, -0.000001)
+			Mesh.Parent = Part
+
+			local Plate = {
+				Part = Part,
+				Mesh = Mesh,
+				Dead = false,
+			}
+
+			-- A game that clears the camera destroys the plates too; the next frame makes new ones.
+			Part.Destroying:Connect(function()
+				Plate.Dead = true
+			end)
+
+			return Plate
+		end
+
+		-- Screen rectangles that cover a rounded rectangle: one middle band, then thin slices that
+		-- step in along each corner arc. Neighbours overlap by a pixel so no sharp seam shows.
+		local CoverRects = function(x, y, w, h, radius)
+			local R = math.clamp(radius, 0, math.min(w, h) / 2)
+
+			if R < 2 then
+				return { { x, y, w, h } }
+			end
+
+			local Rects = { { x, y + R - 1, w, h - R * 2 + 2 } }
+			local Step = R / CornerSlices
+
+			for index = 0, CornerSlices - 1 do
+				local Top = index * Step
+				local Rise = R - (Top + Step * 0.5)
+				local Inset = R - math.sqrt(math.max(0, R * R - Rise * Rise))
+
+				Rects[#Rects + 1] = { x + Inset, y + Top, w - Inset * 2, Step + 1 }
+				Rects[#Rects + 1] = { x + Inset, y + h - Top - Step - 1, w - Inset * 2, Step + 1 }
+			end
+
+			return Rects
+		end
+
+		-- How strong each attached surface wants the blur this frame (0 to 1). There is one shared
+		-- depth-of-field effect, so it runs at the strongest request.
+		local Strengths = {}
+
+		local ApplyStrength = function()
+			if not Effect then
+				return
+			end
+
+			local Strongest = 0
+
+			for _, Value in Strengths do
+				if Value > Strongest then
+					Strongest = Value
+				end
+			end
+
+			if Strongest > 0 then
+				-- every frame, before the scene draws: the game may have switched its own back on
+				MuteOtherBlur()
+
+				if not Watch.Showing then
+					Watch.Showing = true
+					Effect.FocusDistance = 0.05
+					Effect.InFocusRadius = 0.1
+					Effect.FarIntensity = 0
+					Effect.Enabled = true
+				end
+			elseif Watch.Showing then
+				-- nothing is blurred: ours goes off and the game's own come back right away
+				Watch.Showing = false
+				Effect.Enabled = false
+				RestoreOtherBlur()
+			end
+
+			if Effect.NearIntensity ~= Strongest then
+				Effect.NearIntensity = Strongest
+			end
+		end
+
+		-- True while the surface and every frame above it are visible and its ScreenGui is on.
+		local OnScreen = function(gui)
+			local Node = gui
+
+			while Node do
+				if Node:IsA("LayerCollector") then
+					return Node.Enabled
+				end
+
+				if Node:IsA("GuiObject") and not Node.Visible then
+					return false
+				end
+
+				Node = Node.Parent
+			end
+
+			return false
+		end
+
+		-- Render step names must differ between loads of the library. With plain "NativeAcrylic1",
+		-- re-running a script made the old window's teardown unbind the new window's step, and the
+		-- blur stopped following the window when it was dragged.
+		local LoadTag = string.sub(HttpService:GenerateGUID(false), 1, 8)
+
+		-- Glass mirrors the sky, and a plate facing the camera mirrors what is straight behind the
+		-- camera, so with the sun (or moon) behind it a white disc showed in the blur. When that
+		-- reflection would land on the surface, the plates tilt about the camera's right axis. The
+		-- reflection then swings by twice the tilt, off the screen. Tilted plates are cut into thin
+		-- strips so their outline still matches the surface.
+		local GlintTilt = math.rad(35)
+		local StripHeight = 14
+
+		local EaseOut = function(t)
+			return 1 - (1 - t) * (1 - t)
+		end
+
+		-- Screen point where plates tilted by `tilt` show the reflection of light direction `light`,
+		-- or nil when that reflection is behind the camera.
+		local GlintPoint = function(camera, light, tilt)
+			local Cf = camera.CFrame
+			local Normal = tilt == 0 and Cf.ZVector or (Cf * CFrame.Angles(tilt, 0, 0)).ZVector
+			local View = light - 2 * light:Dot(Normal) * Normal
+
+			if View:Dot(Cf.LookVector) <= 0.05 then
+				return nil
+			end
+
+			local Point = camera:WorldToViewportPoint(Cf.Position + View)
+
+			return Point.X, Point.Y
+		end
+
+		local GlintNear = function(camera, tilt, pos, size, margin, sun, moon)
+			for index = 1, 2 do
+				local Light = index == 1 and sun or moon
+
+				-- a light under the horizon is not drawn in the sky, so glass cannot mirror it
+				if Light.Y > -0.1 then
+					local X, Y = GlintPoint(camera, Light, tilt)
+
+					if X and X > pos.X - margin and Y > pos.Y - margin and X < pos.X + size.X + margin and Y < pos.Y + size.Y + margin then
+						return true
+					end
+				end
+			end
+
+			return false
+		end
+
+		-- Pixels the plates are pulled in from the window edge. The near blur spreads a little past
+		-- whatever it blurs, so this keeps the soft edge inside the window instead of around it.
+		-- nil = automatic (0.8% of the screen height, about 8 px at 1080p).
+		Helpers.Acrylic.Inset = nil
+
+		Helpers.Acrylic.Attach = function(gui, radiusOf)
+			Serial += 1
+
+			local BindName = "NativeAcrylic_" .. LoadTag .. "_" .. Serial
+			-- A window (CanvasGroup) blurs as much as it is opaque, so its blur fades in and out with
+			-- the window's own fade instead of on a timer of its own that lagged behind.
+			local Follow = gui:IsA("CanvasGroup")
+			local Plates = {}
+			local Wanted = false
+			local Bound = false
+			local Dead = false
+			local FadeToken = 0
+			local Level, LevelFrom, LevelTo, LevelStart, LevelTime = 0, 0, 0, 0, 0
+			local Tilt = 0
+			local PlateAlpha = 0.98
+			local LastCf, LastPos, LastSize, LastView, LastFov, LastRadius, LastTilt = nil, nil, nil, nil, nil, nil, nil
+			local Handle = {
+				Shared = Helpers.Acrylic,
+			}
+			local Unbind = nil
+
+			-- AbsolutePosition is measured from under Roblox's top bar in every ScreenGui (also ones
+			-- that ignore the inset), and the plates are placed in viewport space, so add the inset.
+			local ScreenOffset = function()
+				return (GuiService:GetGuiInset())
+			end
+
+			local HidePlates = function()
+				for index = 1, #Plates do
+					local Plate = Plates[index]
+
+					-- a destroyed part's Parent is locked; setting it would throw
+					if not Plate.Dead then
+						Plate.Part.Parent = nil
+					end
+				end
+
+				LastCf = nil
+			end
+
+			-- Level eases from where it is to `target` over `duration`, starting after `delay`.
+			local SetLevel = function(target, duration, delay)
+				LevelFrom = Level
+				LevelTo = target
+				LevelStart = os.clock() + (delay or 0)
+				LevelTime = duration
+
+				if duration <= 0 and not delay then
+					Level = target
+				end
+			end
+
+			local StepLevel = function()
+				if Level == LevelTo and LevelFrom == LevelTo then
+					return
+				end
+
+				local Alpha = 1
+
+				if LevelTime > 0 then
+					Alpha = math.clamp((os.clock() - LevelStart) / LevelTime, 0, 1)
+				elseif os.clock() < LevelStart then
+					Alpha = 0
+				end
+
+				Level = LevelFrom + (LevelTo - LevelFrom) * EaseOut(Alpha)
+
+				if Alpha >= 1 then
+					Level = LevelTo
+					LevelFrom = LevelTo
+				end
+			end
+
+			local ChooseTilt = function(camera, pos, size, sun, moon)
+				local Margin = camera.ViewportSize.Y * 0.12
+
+				-- Flat unless the reflection would show on the surface. A tilt stays until the flat
+				-- reflection is clearly away again, so the plates do not flip at the edge.
+				if not GlintNear(camera, 0, pos, size, Tilt == 0 and Margin or Margin * 1.6, sun, moon) then
+					return 0
+				end
+
+				if Tilt ~= 0 and not GlintNear(camera, Tilt, pos, size, Margin, sun, moon) then
+					return Tilt
+				end
+
+				if not GlintNear(camera, GlintTilt, pos, size, Margin, sun, moon) then
+					return GlintTilt
+				end
+
+				if not GlintNear(camera, -GlintTilt, pos, size, Margin, sun, moon) then
+					return -GlintTilt
+				end
+
+				return Tilt ~= 0 and Tilt or GlintTilt
+			end
+
+			-- One plate per screen rectangle, a hair in front of the camera. Tilted plates are cut
+			-- into strips: each strip's corners sit on the rays through its screen corners, so up
+			-- close a tilted strip still covers exactly its rectangle.
+			local PlaceRects = function(camera, rects, tilt)
+				local Cf = camera.CFrame
+				local Right = Cf.XVector
+				local Normal = tilt == 0 and Cf.ZVector or (Cf * CFrame.Angles(tilt, 0, 0)).ZVector
+				local Up = Normal:Cross(Right)
+				local Count = 0
+
+				local Hit = function(x, y, origin)
+					local Ray = camera:ViewportPointToRay(x, y)
+					local Facing = Ray.Direction:Dot(Normal)
+
+					-- the ray runs (almost) along the plate; leave that strip out
+					if Facing > -0.2 then
+						return nil
+					end
+
+					return Ray.Origin + Ray.Direction * ((origin - Ray.Origin):Dot(Normal) / Facing)
+				end
+
+				for index = 1, #rects do
+					local Rect = rects[index]
+					local X, Y, W, H = Rect[1], Rect[2], Rect[3], Rect[4]
+					local Pieces = tilt == 0 and 1 or math.max(1, math.ceil(H / StripHeight))
+					local PieceHeight = H / Pieces
+
+					for piece = 0, Pieces - 1 do
+						local Top = Y + piece * PieceHeight
+						-- neighbouring strips overlap by a pixel so no seam shows
+						local Bottom = Top + PieceHeight + ((piece < Pieces - 1) and 1 or 0)
+						local MidX = X + W * 0.5
+						local MidY = (Top + Bottom) * 0.5
+						local Center = camera:ViewportPointToRay(MidX, MidY)
+						local Origin = Center.Origin + Center.Direction * PlateDistance
+						local PTop = Hit(MidX, Top, Origin)
+						local PBottom = Hit(MidX, Bottom, Origin)
+						local PLeft = Hit(X, MidY, Origin)
+						local PRight = Hit(X + W, MidY, Origin)
+
+						if PTop and PBottom and PLeft and PRight then
+							Count += 1
+
+							local Plate = Plates[Count]
+
+							if not Plate or Plate.Dead then
+								Plate = MakePlate()
+								Plates[Count] = Plate
+							end
+
+							Plate.Part.CFrame = CFrame.fromMatrix((PTop + PBottom) * 0.5, Right, Up, Normal)
+							Plate.Mesh.Scale = Vector3.new(math.abs((PRight - PLeft):Dot(Right)), math.abs((PTop - PBottom):Dot(Up)), 0)
+							Plate.Part.Transparency = PlateAlpha
+							Plate.Part.Parent = camera
+						end
+					end
+				end
+
+				for index = Count + 1, #Plates do
+					if not Plates[index].Dead then
+						Plates[index].Part.Parent = nil
+					end
+				end
+			end
+
+			local Render = function()
+				local Camera = workspace.CurrentCamera
+
+				if not gui.Parent then
+					Handle.Destroy()
+					return
+				end
+
+				if not Camera then
+					return
+				end
+
+				if Effect and not Effect.Parent then
+					-- removed or destroyed by something else: make a fresh one
+					MakeEffect(Camera)
+				elseif Effect and Effect.Parent ~= Camera then
+					Effect.Parent = Camera
+				end
+
+				StepLevel()
+
+				local Strength = Level
+
+				-- Hidden (also by a parent frame or its ScreenGui) or Acrylic switched off: no blur
+				-- this frame, instead of fading out after the surface is already gone.
+				if not Theme.GetBlur() or not OnScreen(gui) then
+					Strength = 0
+				elseif Follow then
+					Strength *= 1 - gui.GroupTransparency
+				end
+
+				Strength = math.clamp(Strength, 0, 1)
+				Strengths[Handle] = Strength
+				ApplyStrength()
+
+				if Strength <= 0.002 then
+					if not Wanted then
+						Unbind()
+						return
+					end
+
+					-- nothing to blur right now; the plates come back when the surface shows
+					local First = Plates[1]
+
+					if First and First.Part.Parent then
+						HidePlates()
+					end
+
+					return
+				end
+
+				-- The glass fades with the blur; fully clear plates draw nothing at all.
+				local Alpha = Strength <= 0.002 and 1 or 1 - 0.02 * Strength
+
+				if math.abs(Alpha - PlateAlpha) > 0.0001 then
+					PlateAlpha = Alpha
+
+					for index = 1, #Plates do
+						Plates[index].Part.Transparency = Alpha
+					end
+				end
+
+				local Inset = Handle.Inset or Helpers.Acrylic.Inset or math.max(4, math.floor(Camera.ViewportSize.Y * 0.008 + 0.5))
+				local Pos = gui.AbsolutePosition + ScreenOffset() + Vector2.new(Inset, Inset)
+				local Size = gui.AbsoluteSize - Vector2.new(Inset * 2, Inset * 2)
+				local Radius = math.max(0, (radiusOf and radiusOf() or 0) - Inset)
+				local Cf = Camera.CFrame
+				local View = Camera.ViewportSize
+				local Fov = Camera.FieldOfView
+				local First = Plates[1]
+
+				if Size.X < 2 or Size.Y < 2 then
+					HidePlates()
+					return
+				end
+
+				local NextTilt = ChooseTilt(Camera, Pos, Size, Lighting:GetSunDirection(), Lighting:GetMoonDirection())
+
+				if NextTilt == LastTilt and Cf == LastCf and Pos == LastPos and Size == LastSize and View == LastView and Fov == LastFov and Radius == LastRadius and First and First.Part.Parent == Camera then
+					return
+				end
+
+				Tilt = NextTilt
+				LastCf, LastPos, LastSize, LastView, LastFov, LastRadius, LastTilt = Cf, Pos, Size, View, Fov, Radius, NextTilt
+
+				PlaceRects(Camera, CoverRects(Pos.X, Pos.Y, Size.X, Size.Y, Radius), NextTilt)
+			end
+
+			local Bind = function()
+				if Bound then
+					return
+				end
+
+				Bound = true
+				Acquire()
+				-- After every other render step: a camera moved later (shake, a game's own camera
+				-- script) would leave the plates behind it, and the blur would drop out that frame.
+				RunService:BindToRenderStep(BindName, Enum.RenderPriority.Last.Value + 1, Render)
+				Render()
+			end
+
+			Unbind = function()
+				if not Bound then
+					return
+				end
+
+				Bound = false
+				pcall(RunService.UnbindFromRenderStep, RunService, BindName)
+				Strengths[Handle] = nil
+				ApplyStrength()
+				HidePlates()
+				Release()
+			end
+
+			-- On: the plates follow the surface and the blur comes up with it. Off: the blur goes
+			-- down first, then the plates go, so it never pops in or out.
+			local SetActive = function(on)
+				on = on == true and not Dead
+
+				if on == Wanted then
+					return
+				end
+
+				Wanted = on
+				FadeToken += 1
+
+				local Token = FadeToken
+
+				if on then
+					-- a window's blur rides on the window's own fade-in
+					SetLevel(1, Follow and 0 or 0.3)
+					Bind()
+				else
+					-- A closing window is see-through in 0.16s and the blur goes with it. The level
+					-- only matters when the blur is switched off on a window that stays open.
+					if Follow then
+						SetLevel(0, 0.25, 0.2)
+					else
+						SetLevel(0, 0.18)
+					end
+
+					task.delay(0.7, function()
+						if Token == FadeToken and not Wanted then
+							Unbind()
+						end
+					end)
+				end
+			end
+
+			Handle.SetEnabled = SetActive
+
+			Handle.IsActive = function()
+				return Wanted
+			end
+
+			Handle.Destroy = function()
+				if Dead then
+					return
+				end
+
+				Dead = true
+				Wanted = false
+				FadeToken += 1
+				Unbind()
+
+				for index = 1, #Plates do
+					Plates[index].Part:Destroy()
+				end
+
+				table.clear(Plates)
+			end
+
+			return Handle
+		end
+	end
+
+	-- Soft radial glow from one image (a smooth radial falloff), tinted and stretched to an ellipse.
+	-- Same call shape as before; returns update(color, visible, alpha) and the image.
+	Helpers.GlowImage = "rbxassetid://8992230677"
+
+	Helpers.CreateRadialGlow = function(parent, posUDim, diameterX, diameterY, color, maxAlpha, steps, zIndex)
+		local Glow = Instance.new("ImageLabel")
+		Glow.Name = "RadialGlow"
+		Glow.Active = false
+		Glow.AnchorPoint = Vector2.new(0.5, 0.5)
+		Glow.BackgroundTransparency = 1
+		Glow.BorderSizePixel = 0
+		Glow.Image = Helpers.GlowImage
+		Glow.ImageColor3 = color
+		Glow.ImageTransparency = 1 - math.clamp(maxAlpha or 0.4, 0, 1)
+		Glow.Position = posUDim
+		Glow.Size = UDim2.fromOffset(diameterX, diameterY)
+		Glow.ZIndex = zIndex or 0
+		Glow:SetAttribute("ThemeFixed", true)
+		Glow.Parent = parent
+
+		return function(nextColor, visible, nextAlpha)
+			if nextColor then
+				Glow.ImageColor3 = nextColor
+			end
+
+			if visible ~= nil then
+				Glow.Visible = visible
+			end
+
+			if nextAlpha then
+				Glow.ImageTransparency = 1 - math.clamp(nextAlpha, 0, 1)
+			end
+		end, Glow
+	end
+
+	Helpers.CreateSoftGlow = function()
+		return function() end
+	end
 	local ControlColor = function()
 		return Theme.GetPalette().Control
 	end
 
-	local TabWash = function()
+	Helpers.TabWash = function()
 		return Theme.GetPalette().Page:Lerp(Color3.new(1, 1, 1), 0.78)
+	end
+
+	-- Theme.Listen tied to a node: the listener is removed when the node is destroyed (Library.Destroy
+	-- calls :Disconnect() on everything in node.Signals). Uses the node's own Signals list, creating it
+	-- when the node has none yet, so it never lands in a parent's list through the metatable.
+	local ThemeListenFor = function(object, callback)
+		local Stop = Theme.Listen(callback)
+		local Signals = rawget(object, "Signals")
+
+		if not Signals then
+			Signals = {}
+			object.Signals = Signals
+		end
+
+		Signals[#Signals + 1] = { Disconnect = Stop }
+
+		return Stop
 	end
 
 	Library.new = function()
 		local Object = setmetatable({}, Library)
 		Object.__index = Object
-	
+
 		Object.Windows = {}
-	
+		-- Destroy walks these on every node; the root has none of its own otherwise
+		Object.Signals = {}
+		Object.References = {}
+		Object.Threads = {}
+
 		return Object
 	end
 	
 	Library.CreateWindow = function(self, config)
+		Rows.InlineDescriptionsEnabled = not (type(config) == "table" and config.InlineDescriptions == false)
 		config = config or {}
 		
 		local Object = setmetatable({config = config}, self)
@@ -5371,6 +7144,10 @@ return LPH_JIT_MAX(function()
 			References["ScreenGui"].ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 			References["ScreenGui"].Parent = Parent -- StarterGui.ScreenGui
 			Theme.UseFitRoot(References["ScreenGui"])
+
+			if config.HoverCursor ~= true then
+				Theme.GuardCursor(References["ScreenGui"])
+			end
 			do
 				References["Notifications"].Active = false
 				References["Notifications"].AnchorPoint = Vector2.new(1, 0)
@@ -5378,7 +7155,7 @@ return LPH_JIT_MAX(function()
 				References["Notifications"].BackgroundTransparency = 1
 				References["Notifications"].BorderColor3 = Color3.fromRGB(0, 0, 0)
 				References["Notifications"].BorderSizePixel = 0
-				References["Notifications"].Size = UDim2.new(0, 345, 1, -48)
+				References["Notifications"].Size = UDim2.new(0, 290, 1, -48)
 				References["Notifications"].Name = "Notifications" -- CanvasGroup
 				References["Notifications"].ZIndex = 2
 				References["Notifications"].Parent = References["ScreenGui"] -- StarterGui.ScreenGui.Notifications
@@ -5431,7 +7208,7 @@ return LPH_JIT_MAX(function()
 						References["ImageLabel_15"].Parent = References["Frame_13"] -- StarterGui.ScreenGui.Notifications.Frame.ImageLabel
 					end
 					do
-						References["TextLabel_15"].FontFace = Font.new("rbxasset://fonts/families/Sarpanch.json", Enum.FontWeight.Bold, Enum.FontStyle.Normal)
+						References["TextLabel_15"].FontFace = Font.new("rbxasset://fonts/families/Nunito.json", Enum.FontWeight.ExtraBold, Enum.FontStyle.Normal)
 						References["TextLabel_15"].FontSize = Enum.FontSize.Size14
 						References["TextLabel_15"].LineHeight = 1.25
 						References["TextLabel_15"].Text = "      dont think we found the pet, maybe its somewhere else?"
@@ -5484,7 +7261,7 @@ return LPH_JIT_MAX(function()
 					References["Navigation"].BorderColor3 = Color3.fromRGB(0, 0, 0)
 					References["Navigation"].BorderSizePixel = 0
 					References["Navigation"].LayoutOrder = 1
-					References["Navigation"].Size = UDim2.new(0, 250, 1, 0)
+					References["Navigation"].Size = UDim2.new(0, 205, 1, 0)
 					References["Navigation"].Name = "Navigation" -- Frame
 					References["Navigation"].Parent = References["CanvasGroup"] -- StarterGui.ScreenGui.CanvasGroup.Navigation
 					do
@@ -5504,7 +7281,7 @@ return LPH_JIT_MAX(function()
 							References["UIStroke"].Parent = References["Brand"] -- StarterGui.ScreenGui.CanvasGroup.Navigation.Brand.UIStroke
 						end
 						do
-							References["BrandText"].FontFace = Font.new("rbxasset://fonts/families/Sarpanch.json", Enum.FontWeight.Bold, Enum.FontStyle.Normal)
+							References["BrandText"].FontFace = Font.new("rbxasset://fonts/families/Nunito.json", Enum.FontWeight.ExtraBold, Enum.FontStyle.Normal)
 							References["BrandText"].FontSize = Enum.FontSize.Size18
 							References["BrandText"].Text = config.BrandText or "NATIVE"
 							References["BrandText"].RichText = true
@@ -5544,7 +7321,7 @@ return LPH_JIT_MAX(function()
 							References["InputBox"].Parent = References["Brand"] -- StarterGui.ScreenGui.CanvasGroup.Navigation.Brand.InputBox
 						end
 						do
-							References["VersionText"].FontFace = Font.new("rbxasset://fonts/families/Sarpanch.json", Enum.FontWeight.Bold, Enum.FontStyle.Normal)
+							References["VersionText"].FontFace = Font.new("rbxasset://fonts/families/Nunito.json", Enum.FontWeight.ExtraBold, Enum.FontStyle.Normal)
 							References["VersionText"].FontSize = Enum.FontSize.Size18
 							References["VersionText"].Text = config.VersionText or "v1.0.0"
 							References["VersionText"].RichText = true
@@ -5606,7 +7383,7 @@ return LPH_JIT_MAX(function()
 							do
 								References["TextBox"].MultiLine = false
 								References["TextBox"].ClearTextOnFocus = false
-								References["TextBox"].FontFace = Font.new("rbxasset://fonts/families/SourceSansPro.json", Enum.FontWeight.Regular, Enum.FontStyle.Normal)
+								References["TextBox"].FontFace = Font.new("rbxasset://fonts/families/Nunito.json", Enum.FontWeight.SemiBold, Enum.FontStyle.Normal)
 								References["TextBox"].FontSize = Enum.FontSize.Size14
 								References["TextBox"].PlaceholderColor3 = Theme.GetPalette().Muted
 								References["TextBox"].PlaceholderText = "Search..."
@@ -5627,6 +7404,7 @@ return LPH_JIT_MAX(function()
 								References["TextBox"].Parent = References["TextBoxFrame"] -- StarterGui.ScreenGui.CanvasGroup.Navigation.Search.TextBoxFrame.TextBox
 							end
 							do
+								References["UICorner_2"].CornerRadius = UDim.new(0, 13)
 								References["UICorner_2"].Parent = References["TextBoxFrame"] -- StarterGui.ScreenGui.CanvasGroup.Navigation.Search.TextBoxFrame.UICorner
 							end
 							do
@@ -5651,7 +7429,7 @@ return LPH_JIT_MAX(function()
 								References["ImageLabel"].Parent = References["TextBoxFrame"] -- StarterGui.ScreenGui.CanvasGroup.Navigation.Search.TextBoxFrame.ImageLabel
 							end
 
-							Theme.Listen(function()
+							ThemeListenFor(Object, function()
 								local Muted = Theme.GetPalette().Muted
 
 								References["TextBox"].PlaceholderColor3 = Muted
@@ -5778,7 +7556,7 @@ return LPH_JIT_MAX(function()
 
 								References["SettingsLabel"] = Instance.new("TextLabel")
 								References["SettingsLabel"].BackgroundTransparency = 1
-								References["SettingsLabel"].FontFace = Font.new("rbxasset://fonts/families/SourceSansPro.json", Enum.FontWeight.Regular, Enum.FontStyle.Normal)
+								References["SettingsLabel"].FontFace = Font.new("rbxasset://fonts/families/Nunito.json", Enum.FontWeight.SemiBold, Enum.FontStyle.Normal)
 								References["SettingsLabel"].Text = "Settings"
 								References["SettingsLabel"].TextSize = 16
 								References["SettingsLabel"].TextScaled = true
@@ -5813,15 +7591,17 @@ return LPH_JIT_MAX(function()
 					References["Page"].BorderColor3 = Color3.fromRGB(0, 0, 0)
 					References["Page"].BorderSizePixel = 0
 					References["Page"].LayoutOrder = 2
-					References["Page"].Position = UDim2.new(0.2070000022649765, 0, 0, 0)
-					References["Page"].Size = UDim2.new(0.7929999828338623, 0, 1, 0)
+					References["Page"].Position = UDim2.new(0, 205, 0, 0)
+					References["Page"].Size = UDim2.new(1, -205, 1, 0)
 					References["Page"].Name = "Page" -- Frame
 					References["Page"].Parent = References["CanvasGroup"] -- StarterGui.ScreenGui.CanvasGroup.Page
 					do
 						References["ScrollingFrame_2"].AutomaticCanvasSize = Enum.AutomaticSize.Y
 						References["ScrollingFrame_2"].CanvasSize = UDim2.new(0, 0, 0, 0)
 						References["ScrollingFrame_2"].ElasticBehavior = Enum.ElasticBehavior.Always
-						References["ScrollingFrame_2"].ScrollBarThickness = 4
+						References["ScrollingFrame_2"].ScrollBarThickness = 3
+						References["ScrollingFrame_2"].ScrollBarImageColor3 = Color3.fromRGB(255, 255, 255)
+						References["ScrollingFrame_2"].ScrollBarImageTransparency = 0.86
 						References["ScrollingFrame_2"].ScrollingDirection = Enum.ScrollingDirection.Y
 						References["ScrollingFrame_2"].VerticalScrollBarInset = Enum.ScrollBarInset.Always
 						References["ScrollingFrame_2"].Active = true
@@ -5868,6 +7648,7 @@ return LPH_JIT_MAX(function()
 				References["FloatingMaximize"].BorderSizePixel = 0
 				References["FloatingMaximize"].Position = UDim2.new(0.1, 36, 0.1, 36)
 				References["FloatingMaximize"].Size = UDim2.new(0, 44, 0, 44)
+				References["FloatingMaximize"].Visible = false
 				References["FloatingMaximize"].Name = "FloatingMaximize" -- CanvasGroup
 				References["FloatingMaximize"].Parent = References["ScreenGui"] -- StarterGui.ScreenGui.FloatingMaximize
 				Theme.AttachScale(References["FloatingMaximize"])
@@ -5886,7 +7667,7 @@ return LPH_JIT_MAX(function()
 					References["UIStroke_16"].Transparency = 0.82
 					References["UIStroke_16"].Parent = References["FloatingMaximize"] -- StarterGui.ScreenGui.FloatingMaximize.UIStroke
 
-					Theme.Listen(function()
+					ThemeListenFor(Object, function()
 						local Palette = Theme.GetPalette()
 
 						References["FloatingMaximize"].BackgroundColor3 = Palette.Chip
@@ -5922,142 +7703,280 @@ return LPH_JIT_MAX(function()
 			end
 		end
 
-		local StatusBarHeight = 34
+		-- Window body, title row, tab row, profile.
+		local Shell = {}
+		Shell.StatusBarHeight = 34
 		local Canvas = References["CanvasGroup"]
-		local DesignHost = Instance.new("Frame")
-		DesignHost.Name = "DesignHost"
-		DesignHost.BackgroundTransparency = 1
-		DesignHost.BorderSizePixel = 0
-		DesignHost.Size = UDim2.fromOffset(Theme.DesignWidth, Theme.DesignHeight)
-		DesignHost.Parent = Canvas
-		Theme.AttachScale(DesignHost)
+		Shell.DesignHost = Instance.new("Frame")
+		Shell.DesignHost.Name = "DesignHost"
+		Shell.DesignHost.BackgroundTransparency = 1
+		Shell.DesignHost.BorderSizePixel = 0
+		Shell.DesignHost.Size = UDim2.fromOffset(Theme.GetWindowSize())
+		Shell.DesignHost.Parent = Canvas
+		Theme.AttachScale(Shell.DesignHost)
 		Theme.BindFitWindow(Canvas)
 
-		local Body = Instance.new("Frame")
-		Body.Name = "Body"
-		Body.BackgroundTransparency = 1
-		Body.BorderSizePixel = 0
-		Body.Position = UDim2.fromScale(0, 0)
-		Body.Size = UDim2.fromScale(1, 1)
-		Body.Parent = DesignHost
+		-- Resize grip (PC only): drag the bottom-right corner to resize the whole window. The top-left
+		-- corner stays put. The size saves with the menu settings; double-click the grip for the default.
+		do
+			local Grip = Instance.new("TextButton")
+			Grip.Name = "ResizeGrip"
+			Grip.AutoButtonColor = false
+			Grip.Text = ""
+			Grip.BackgroundTransparency = 1
+			Grip.AnchorPoint = Vector2.new(1, 1)
+			Grip.Position = UDim2.new(1, -6, 1, -6)
+			Grip.Size = UDim2.fromOffset(22, 22)
+			Grip.ZIndex = 60
+			Grip.Parent = Shell.DesignHost
+			Object.ResizeGrip = Grip
 
-		References["Navigation"].Parent = Body
-		References["Page"].Parent = Body
-		References["UIListLayout_9"].Parent = Body
+			local GripLines = {}
 
-		local PageScroll = References["ScrollingFrame_2"]
-		PageScroll.Position = UDim2.new(0.5, 0, 0.5, -StatusBarHeight / 2)
-		PageScroll.Size = UDim2.new(1, -16, 1, -(16 + StatusBarHeight))
+			for index, length in { 12, 6 } do
+				local Line = Instance.new("Frame")
+				Line.Active = false
+				Line.BorderSizePixel = 0
+				Line.BackgroundColor3 = Color3.new(1, 1, 1)
+				Line.BackgroundTransparency = 0.72
+				Line.AnchorPoint = Vector2.new(0.5, 0.5)
+				Line.Rotation = -45
+				Line.Size = UDim2.fromOffset(length, 2)
+				Line.Position = index == 1 and UDim2.fromOffset(13, 13) or UDim2.fromOffset(17, 17)
+				Line.ZIndex = 61
+				Line:SetAttribute("ThemeFixed", true)
+				Line.Parent = Grip
 
-		local BodyPad = Instance.new("UIPadding")
-		BodyPad.Name = "BodyPad"
-		BodyPad.Parent = Body
+				local LineCorner = Instance.new("UICorner")
+				LineCorner.CornerRadius = UDim.new(1, 0)
+				LineCorner.Parent = Line
 
-		local TitleRow = Instance.new("Frame")
-		TitleRow.Name = "TitleRow"
-		TitleRow.BackgroundTransparency = 1
-		TitleRow.BorderSizePixel = 0
-		TitleRow.Visible = false
-		TitleRow.LayoutOrder = 1
-		TitleRow.Size = UDim2.new(1, 0, 0, 58)
+				GripLines[index] = Line
+			end
 
-		local TitleLayout = Instance.new("UIListLayout")
-		TitleLayout.FillDirection = Enum.FillDirection.Horizontal
-		TitleLayout.VerticalAlignment = Enum.VerticalAlignment.Center
-		TitleLayout.SortOrder = Enum.SortOrder.LayoutOrder
-		TitleLayout.Padding = UDim.new(0, 12)
-		TitleLayout.Parent = TitleRow
+			local GripDrag = nil
+			local GripHover = false
+			local GripLastClick = 0
 
-		local TabRow = Instance.new("Frame")
-		TabRow.Name = "TabRow"
-		TabRow.BackgroundTransparency = 1
-		TabRow.BorderSizePixel = 0
-		TabRow.Visible = false
-		TabRow.LayoutOrder = 2
-		TabRow.Size = UDim2.new(1, 0, 0, 58)
+			local PaintGrip = function()
+				Grip.Visible = UserInputService.MouseEnabled and not Theme.IsFullMax()
 
-		local TabRowLayout = Instance.new("UIListLayout")
-		TabRowLayout.FillDirection = Enum.FillDirection.Horizontal
-		TabRowLayout.VerticalAlignment = Enum.VerticalAlignment.Center
-		TabRowLayout.SortOrder = Enum.SortOrder.LayoutOrder
-		TabRowLayout.Padding = UDim.new(0, 8)
-		TabRowLayout.Parent = TabRow
+				for index = 1, #GripLines do
+					GripLines[index].BackgroundColor3 = GripDrag and AccentColor() or Color3.new(1, 1, 1)
+					SmoothTween(GripLines[index], EaseFast, {
+						BackgroundTransparency = (GripDrag and 0.1) or (GripHover and 0.38) or 0.72,
+					})
+				end
+			end
 
-		local BrandFlex = Instance.new("UIFlexItem")
-		BrandFlex.FlexMode = Enum.UIFlexMode.Fill
+			Object.Signals[#Object.Signals + 1] = Grip.MouseEnter:Connect(function()
+				GripHover = true
+				PaintGrip()
+			end)
 
-		local TabsFlex = Instance.new("UIFlexItem")
-		TabsFlex.FlexMode = Enum.UIFlexMode.Fill
+			Object.Signals[#Object.Signals + 1] = Grip.MouseLeave:Connect(function()
+				GripHover = false
+				PaintGrip()
+			end)
 
-		local Subtitle = Instance.new("TextLabel")
-		Subtitle.Name = "Subtitle"
-		Subtitle.BackgroundTransparency = 1
-		Subtitle.FontFace = BodyFace
-		Subtitle.Text = "Fisch"
-		Subtitle.TextSize = 14
-		Subtitle.TextXAlignment = Enum.TextXAlignment.Left
-		Subtitle.TextTruncate = Enum.TextTruncate.AtEnd
-		Subtitle.AnchorPoint = Vector2.new(0, 0)
-		Subtitle.Position = UDim2.fromOffset(48, 32)
-		Subtitle.Size = UDim2.new(1, -64, 0, 16)
-		Subtitle.Visible = false
-		Subtitle.ZIndex = 2
-		Subtitle.Parent = References["Brand"]
+			Object.Signals[#Object.Signals + 1] = Grip.InputBegan:Connect(function(input)
+				if input.UserInputType ~= Enum.UserInputType.MouseButton1 or Theme.IsFullMax() then
+					return
+				end
 
-		local Profile = Instance.new("Frame")
-		Profile.Name = "Profile"
-		Profile.BackgroundTransparency = 1
-		Profile.BorderSizePixel = 0
-		Profile.LayoutOrder = 2
-		Profile.Size = UDim2.fromOffset(220, 48)
-		Profile.Parent = TitleRow
+				if os.clock() - GripLastClick < 0.35 then
+					GripLastClick = 0
+					Theme.ResetWindowSize()
+					return
+				end
 
-		local ProfileLayout = Instance.new("UIListLayout")
-		ProfileLayout.FillDirection = Enum.FillDirection.Horizontal
-		ProfileLayout.HorizontalAlignment = Enum.HorizontalAlignment.Right
-		ProfileLayout.VerticalAlignment = Enum.VerticalAlignment.Center
-		ProfileLayout.Padding = UDim.new(0, 10)
-		ProfileLayout.SortOrder = Enum.SortOrder.LayoutOrder
-		ProfileLayout.Parent = Profile
+				GripLastClick = os.clock()
 
-		local NameStack = Instance.new("Frame")
-		NameStack.BackgroundTransparency = 1
-		NameStack.BorderSizePixel = 0
-		NameStack.LayoutOrder = 1
-		NameStack.Size = UDim2.fromOffset(168, 40)
-		NameStack.Parent = Profile
+				local StartW, StartH = Theme.GetWindowSize()
+				local Gui = Canvas.Parent
+				local Origin = Gui and Gui:IsA("GuiBase2d") and Gui.AbsolutePosition or Vector2.zero
 
-		local DisplayName = Instance.new("TextLabel")
-		DisplayName.BackgroundTransparency = 1
-		DisplayName.FontFace = TitleFace
-		DisplayName.Text = ""
-		DisplayName.TextSize = 16
-		DisplayName.TextXAlignment = Enum.TextXAlignment.Right
-		DisplayName.TextTruncate = Enum.TextTruncate.AtEnd
-		DisplayName.Size = UDim2.new(1, 0, 0, 18)
-		DisplayName.Parent = NameStack
+				GripDrag = {
+					Mouse = Vector2.new(input.Position.X, input.Position.Y),
+					W = StartW,
+					H = StartH,
+					TopLeft = Canvas.AbsolutePosition - Origin,
+				}
+				PaintGrip()
+			end)
 
-		local UserName = Instance.new("TextLabel")
-		UserName.BackgroundTransparency = 1
-		UserName.FontFace = BodyFace
-		UserName.Text = ""
-		UserName.TextSize = 13
-		UserName.TextXAlignment = Enum.TextXAlignment.Right
-		UserName.TextTruncate = Enum.TextTruncate.AtEnd
-		UserName.Position = UDim2.fromOffset(0, 20)
-		UserName.Size = UDim2.new(1, 0, 0, 16)
-		UserName.Parent = NameStack
+			Object.Signals[#Object.Signals + 1] = UserInputService.InputChanged:Connect(function(input)
+				if not GripDrag or input.UserInputType ~= Enum.UserInputType.MouseMovement then
+					return
+				end
 
-		local Avatar = Instance.new("ImageLabel")
-		Avatar.BackgroundTransparency = 1
-		Avatar.BorderSizePixel = 0
-		Avatar.LayoutOrder = 2
-		Avatar.Size = UDim2.fromOffset(36, 36)
-		Avatar.Parent = Profile
+				local Scale = math.max(Theme.AppliedScale(), 0.01)
+				local Delta = (Vector2.new(input.Position.X, input.Position.Y) - GripDrag.Mouse) / Scale
+				local NextW, NextH = Theme.SetWindowSize(GripDrag.W + Delta.X, GripDrag.H + Delta.Y, false)
 
-		local AvatarCorner = Instance.new("UICorner")
-		AvatarCorner.CornerRadius = UDim.new(1, 0)
-		AvatarCorner.Parent = Avatar
+				Scale = math.max(Theme.AppliedScale(), 0.01)
+
+				local PixelW = math.floor(NextW * Scale + 0.5)
+				local PixelH = math.floor(NextH * Scale + 0.5)
+
+				Canvas.Position = UDim2.fromOffset(
+					GripDrag.TopLeft.X + Canvas.AnchorPoint.X * PixelW,
+					GripDrag.TopLeft.Y + Canvas.AnchorPoint.Y * PixelH
+				)
+			end)
+
+			Object.Signals[#Object.Signals + 1] = UserInputService.InputEnded:Connect(function(input)
+				if not GripDrag or input.UserInputType ~= Enum.UserInputType.MouseButton1 then
+					return
+				end
+
+				GripDrag = nil
+
+				local FinalW, FinalH = Theme.GetWindowSize()
+
+				Theme.SetWindowSize(FinalW, FinalH, true)
+				PaintGrip()
+			end)
+
+			ThemeListenFor(Object, PaintGrip)
+			PaintGrip()
+		end
+
+		Shell.Body = Instance.new("Frame")
+		Shell.Body.Name = "Body"
+		Shell.Body.BackgroundTransparency = 1
+		Shell.Body.BorderSizePixel = 0
+		Shell.Body.Position = UDim2.fromScale(0, 0)
+		Shell.Body.Size = UDim2.fromScale(1, 1)
+		Shell.Body.Parent = Shell.DesignHost
+
+		References["Navigation"].Parent = Shell.Body
+		References["Page"].Parent = Shell.Body
+		References["UIListLayout_9"].Parent = Shell.Body
+
+		Shell.PageScroll = References["ScrollingFrame_2"]
+
+		-- Page content sits in its own group so switching tabs can fade it in.
+		Shell.PageFade = Instance.new("CanvasGroup")
+		Shell.PageFade.Name = "PageFade"
+		Shell.PageFade.BackgroundTransparency = 1
+		Shell.PageFade.BorderSizePixel = 0
+		Shell.PageFade.Size = UDim2.fromScale(1, 1)
+		Shell.PageFade.ZIndex = Shell.PageScroll.ZIndex
+		Shell.PageFade.Parent = References["Page"]
+		Shell.PageScroll.Parent = Shell.PageFade
+		Shell.PageScroll.Position = UDim2.new(0.5, 0, 0.5, -Shell.StatusBarHeight / 2)
+		Shell.PageScroll.Size = UDim2.new(1, -16, 1, -(16 + Shell.StatusBarHeight))
+
+		Shell.BodyPad = Instance.new("UIPadding")
+		Shell.BodyPad.Name = "BodyPad"
+		Shell.BodyPad.Parent = Shell.Body
+
+		Shell.TitleRow = Instance.new("Frame")
+		Shell.TitleRow.Name = "TitleRow"
+		Shell.TitleRow.BackgroundTransparency = 1
+		Shell.TitleRow.BorderSizePixel = 0
+		Shell.TitleRow.Visible = false
+		Shell.TitleRow.LayoutOrder = 1
+		Shell.TitleRow.Size = UDim2.new(1, 0, 0, 58)
+
+		Shell.TitleLayout = Instance.new("UIListLayout")
+		Shell.TitleLayout.FillDirection = Enum.FillDirection.Horizontal
+		Shell.TitleLayout.VerticalAlignment = Enum.VerticalAlignment.Center
+		Shell.TitleLayout.SortOrder = Enum.SortOrder.LayoutOrder
+		Shell.TitleLayout.Padding = UDim.new(0, 12)
+		Shell.TitleLayout.Parent = Shell.TitleRow
+
+		Shell.TabRow = Instance.new("Frame")
+		Shell.TabRow.Name = "TabRow"
+		Shell.TabRow.BackgroundTransparency = 1
+		Shell.TabRow.BorderSizePixel = 0
+		Shell.TabRow.Visible = false
+		Shell.TabRow.LayoutOrder = 2
+		Shell.TabRow.Size = UDim2.new(1, 0, 0, 58)
+
+		Shell.TabRowLayout = Instance.new("UIListLayout")
+		Shell.TabRowLayout.FillDirection = Enum.FillDirection.Horizontal
+		Shell.TabRowLayout.VerticalAlignment = Enum.VerticalAlignment.Center
+		Shell.TabRowLayout.SortOrder = Enum.SortOrder.LayoutOrder
+		Shell.TabRowLayout.Padding = UDim.new(0, 8)
+		Shell.TabRowLayout.Parent = Shell.TabRow
+
+		Shell.BrandFlex = Instance.new("UIFlexItem")
+		Shell.BrandFlex.FlexMode = Enum.UIFlexMode.Fill
+
+		Shell.TabsFlex = Instance.new("UIFlexItem")
+		Shell.TabsFlex.FlexMode = Enum.UIFlexMode.Fill
+
+		Shell.Subtitle = Instance.new("TextLabel")
+		Shell.Subtitle.Name = "Subtitle"
+		Shell.Subtitle.BackgroundTransparency = 1
+		Shell.Subtitle.FontFace = BodyFace
+		Shell.Subtitle.Text = "Fisch"
+		Shell.Subtitle.TextSize = 14
+		Shell.Subtitle.TextXAlignment = Enum.TextXAlignment.Left
+		Shell.Subtitle.TextTruncate = Enum.TextTruncate.AtEnd
+		Shell.Subtitle.AnchorPoint = Vector2.new(0, 0)
+		Shell.Subtitle.Position = UDim2.fromOffset(48, 32)
+		Shell.Subtitle.Size = UDim2.new(1, -64, 0, 16)
+		Shell.Subtitle.Visible = false
+		Shell.Subtitle.ZIndex = 2
+		Shell.Subtitle.Parent = References["Brand"]
+
+		Shell.Profile = Instance.new("Frame")
+		Shell.Profile.Name = "Profile"
+		Shell.Profile.BackgroundTransparency = 1
+		Shell.Profile.BorderSizePixel = 0
+		Shell.Profile.LayoutOrder = 2
+		Shell.Profile.Size = UDim2.fromOffset(220, 48)
+		Shell.Profile.Parent = Shell.TitleRow
+
+		Shell.ProfileLayout = Instance.new("UIListLayout")
+		Shell.ProfileLayout.FillDirection = Enum.FillDirection.Horizontal
+		Shell.ProfileLayout.HorizontalAlignment = Enum.HorizontalAlignment.Right
+		Shell.ProfileLayout.VerticalAlignment = Enum.VerticalAlignment.Center
+		Shell.ProfileLayout.Padding = UDim.new(0, 10)
+		Shell.ProfileLayout.SortOrder = Enum.SortOrder.LayoutOrder
+		Shell.ProfileLayout.Parent = Shell.Profile
+
+		Shell.NameStack = Instance.new("Frame")
+		Shell.NameStack.BackgroundTransparency = 1
+		Shell.NameStack.BorderSizePixel = 0
+		Shell.NameStack.LayoutOrder = 1
+		Shell.NameStack.Size = UDim2.fromOffset(168, 40)
+		Shell.NameStack.Parent = Shell.Profile
+
+		Shell.DisplayName = Instance.new("TextLabel")
+		Shell.DisplayName.BackgroundTransparency = 1
+		Shell.DisplayName.FontFace = TitleFace
+		Shell.DisplayName.Text = ""
+		Shell.DisplayName.TextSize = 16
+		Shell.DisplayName.TextXAlignment = Enum.TextXAlignment.Right
+		Shell.DisplayName.TextTruncate = Enum.TextTruncate.AtEnd
+		Shell.DisplayName.Size = UDim2.new(1, 0, 0, 18)
+		Shell.DisplayName.Parent = Shell.NameStack
+
+		Shell.UserName = Instance.new("TextLabel")
+		Shell.UserName.BackgroundTransparency = 1
+		Shell.UserName.FontFace = BodyFace
+		Shell.UserName.Text = ""
+		Shell.UserName.TextSize = 13
+		Shell.UserName.TextXAlignment = Enum.TextXAlignment.Right
+		Shell.UserName.TextTruncate = Enum.TextTruncate.AtEnd
+		Shell.UserName.Position = UDim2.fromOffset(0, 20)
+		Shell.UserName.Size = UDim2.new(1, 0, 0, 16)
+		Shell.UserName.Parent = Shell.NameStack
+
+		Shell.Avatar = Instance.new("ImageLabel")
+		Shell.Avatar.BackgroundTransparency = 1
+		Shell.Avatar.BorderSizePixel = 0
+		Shell.Avatar.LayoutOrder = 2
+		Shell.Avatar.Size = UDim2.fromOffset(36, 36)
+		Shell.Avatar.Parent = Shell.Profile
+
+		Shell.AvatarCorner = Instance.new("UICorner")
+		Shell.AvatarCorner.CornerRadius = UDim.new(1, 0)
+		Shell.AvatarCorner.Parent = Shell.Avatar
 
 		task.spawn(function()
 			local Player = Players.LocalPlayer
@@ -6066,216 +7985,218 @@ return LPH_JIT_MAX(function()
 				return
 			end
 
-			DisplayName.Text = Player.DisplayName
-			UserName.Text = "@" .. Player.Name
+			Shell.DisplayName.Text = Player.DisplayName
+			Shell.UserName.Text = "@" .. Player.Name
 
 			local Ok, Image = pcall(function()
 				return Players:GetUserThumbnailAsync(Player.UserId, Enum.ThumbnailType.HeadShot, Enum.ThumbnailSize.Size100x100)
 			end)
 
-			if Ok and type(Image) == "string" and Avatar.Parent then
-				Avatar.Image = Image
+			if Ok and type(Image) == "string" and Shell.Avatar.Parent then
+				Shell.Avatar.Image = Image
 			end
 		end)
 
-		local MenuLine = Instance.new("Frame")
-		MenuLine.Name = "MenuLine"
-		MenuLine.BackgroundColor3 = Color3.fromRGB(45, 45, 45)
-		MenuLine.BackgroundTransparency = 0.35
-		MenuLine.BorderSizePixel = 0
-		MenuLine.Size = UDim2.new(1, 0, 0, 1)
-		MenuLine.ZIndex = 3
-		MenuLine.Parent = References["Menu"]
+		Shell.MenuLine = Instance.new("Frame")
+		Shell.MenuLine.Name = "MenuLine"
+		Shell.MenuLine.BackgroundColor3 = Color3.fromRGB(45, 45, 45)
+		Shell.MenuLine.BackgroundTransparency = 0.35
+		Shell.MenuLine.BorderSizePixel = 0
+		Shell.MenuLine.Size = UDim2.new(1, 0, 0, 1)
+		Shell.MenuLine.ZIndex = 3
+		Shell.MenuLine.Parent = References["Menu"]
 
-		local StatusBar = Instance.new("Frame")
-		StatusBar.Name = "StatusBar"
-		StatusBar.AnchorPoint = Vector2.new(0, 1)
-		StatusBar.BackgroundColor3 = Color3.fromRGB(33, 38, 48)
-		StatusBar.BackgroundTransparency = 0.25
-		StatusBar.BorderSizePixel = 0
-		StatusBar.Position = UDim2.fromScale(0, 1)
-		StatusBar.Size = UDim2.new(1, 0, 0, StatusBarHeight)
-		StatusBar.ZIndex = 5
-		StatusBar.Parent = References["Page"]
+		-- Footer status bar and hover tips.
+		local Status = {}
+		Status.StatusBar = Instance.new("Frame")
+		Status.StatusBar.Name = "StatusBar"
+		Status.StatusBar.AnchorPoint = Vector2.new(0, 1)
+		Status.StatusBar.BackgroundColor3 = Color3.fromRGB(33, 38, 48)
+		Status.StatusBar.BackgroundTransparency = 0.25
+		Status.StatusBar.BorderSizePixel = 0
+		Status.StatusBar.Position = UDim2.fromScale(0, 1)
+		Status.StatusBar.Size = UDim2.new(1, 0, 0, Shell.StatusBarHeight)
+		Status.StatusBar.ZIndex = 5
+		Status.StatusBar.Parent = References["Page"]
 
-		local StatusLine = Instance.new("Frame")
-		StatusLine.Name = "Line"
-		StatusLine.BackgroundColor3 = Color3.fromRGB(45, 45, 45)
-		StatusLine.BackgroundTransparency = 0.35
-		StatusLine.BorderSizePixel = 0
-		StatusLine.Size = UDim2.new(1, 0, 0, 1)
-		StatusLine.Parent = StatusBar
+		Status.StatusLine = Instance.new("Frame")
+		Status.StatusLine.Name = "Line"
+		Status.StatusLine.BackgroundColor3 = Color3.fromRGB(45, 45, 45)
+		Status.StatusLine.BackgroundTransparency = 0.35
+		Status.StatusLine.BorderSizePixel = 0
+		Status.StatusLine.Size = UDim2.new(1, 0, 0, 1)
+		Status.StatusLine.Parent = Status.StatusBar
 
-		local TipIcon = Instance.new("Frame")
-		TipIcon.Name = "TipIcon"
-		TipIcon.AnchorPoint = Vector2.new(0, 0.5)
-		TipIcon.BackgroundColor3 = Color3.fromRGB(154, 164, 178)
-		TipIcon.BackgroundTransparency = 0.82
-		TipIcon.BorderSizePixel = 0
-		TipIcon.Position = UDim2.new(0, 14, 0.5, 0)
-		TipIcon.Size = UDim2.fromOffset(16, 16)
-		TipIcon.Parent = StatusBar
+		Status.TipIcon = Instance.new("Frame")
+		Status.TipIcon.Name = "TipIcon"
+		Status.TipIcon.AnchorPoint = Vector2.new(0, 0.5)
+		Status.TipIcon.BackgroundColor3 = Color3.fromRGB(154, 164, 178)
+		Status.TipIcon.BackgroundTransparency = 0.82
+		Status.TipIcon.BorderSizePixel = 0
+		Status.TipIcon.Position = UDim2.new(0, 14, 0.5, 0)
+		Status.TipIcon.Size = UDim2.fromOffset(16, 16)
+		Status.TipIcon.Parent = Status.StatusBar
 
-		local TipIconCorner = Instance.new("UICorner")
-		TipIconCorner.CornerRadius = UDim.new(1, 0)
-		TipIconCorner.Parent = TipIcon
+		Status.TipIconCorner = Instance.new("UICorner")
+		Status.TipIconCorner.CornerRadius = UDim.new(1, 0)
+		Status.TipIconCorner.Parent = Status.TipIcon
 
-		local TipMark = Instance.new("TextLabel")
-		TipMark.BackgroundTransparency = 1
-		TipMark.FontFace = TitleFace
-		TipMark.Size = UDim2.fromScale(1, 1)
-		TipMark.Text = "!"
-		TipMark.TextColor3 = Color3.fromRGB(243, 245, 247)
-		TipMark.TextSize = 12
-		TipMark.Parent = TipIcon
+		Status.TipMark = Instance.new("TextLabel")
+		Status.TipMark.BackgroundTransparency = 1
+		Status.TipMark.FontFace = TitleFace
+		Status.TipMark.Size = UDim2.fromScale(1, 1)
+		Status.TipMark.Text = "!"
+		Status.TipMark.TextColor3 = Color3.fromRGB(243, 245, 247)
+		Status.TipMark.TextSize = 12
+		Status.TipMark.Parent = Status.TipIcon
 
-		local TipLabel = Instance.new("TextLabel")
-		TipLabel.Name = "Tip"
-		TipLabel.AnchorPoint = Vector2.new(0, 0.5)
-		TipLabel.BackgroundTransparency = 1
-		TipLabel.FontFace = BodyFace
-		TipLabel.Position = UDim2.new(0, 38, 0.5, 0)
-		TipLabel.Size = UDim2.new(1, -280, 1, -8)
-		TipLabel.Text = "Tip: Click any keybind box to rebind live."
-		TipLabel.RichText = true
-		TipLabel.TextColor3 = Color3.fromRGB(154, 164, 178)
-		TipLabel.TextSize = 14
-		TipLabel.TextTruncate = Enum.TextTruncate.AtEnd
-		TipLabel.TextXAlignment = Enum.TextXAlignment.Left
-		TipLabel.Parent = StatusBar
+		Status.TipLabel = Instance.new("TextLabel")
+		Status.TipLabel.Name = "Tip"
+		Status.TipLabel.AnchorPoint = Vector2.new(0, 0.5)
+		Status.TipLabel.BackgroundTransparency = 1
+		Status.TipLabel.FontFace = BodyFace
+		Status.TipLabel.Position = UDim2.new(0, 38, 0.5, 0)
+		Status.TipLabel.Size = UDim2.new(1, -280, 1, -8)
+		Status.TipLabel.Text = "Tip: Click any keybind box to rebind live."
+		Status.TipLabel.RichText = true
+		Status.TipLabel.TextColor3 = Color3.fromRGB(154, 164, 178)
+		Status.TipLabel.TextSize = 14
+		Status.TipLabel.TextTruncate = Enum.TextTruncate.AtEnd
+		Status.TipLabel.TextXAlignment = Enum.TextXAlignment.Left
+		Status.TipLabel.Parent = Status.StatusBar
 
-		local RightCluster = Instance.new("Frame")
-		RightCluster.Name = "RightCluster"
-		RightCluster.AnchorPoint = Vector2.new(1, 0.5)
-		RightCluster.AutomaticSize = Enum.AutomaticSize.X
-		RightCluster.BackgroundTransparency = 1
-		RightCluster.ClipsDescendants = true
-		RightCluster.Position = UDim2.new(1, -14, 0.5, 0)
-		RightCluster.Size = UDim2.fromOffset(0, 22)
-		RightCluster.Parent = StatusBar
+		Status.RightCluster = Instance.new("Frame")
+		Status.RightCluster.Name = "RightCluster"
+		Status.RightCluster.AnchorPoint = Vector2.new(1, 0.5)
+		Status.RightCluster.AutomaticSize = Enum.AutomaticSize.X
+		Status.RightCluster.BackgroundTransparency = 1
+		Status.RightCluster.ClipsDescendants = true
+		Status.RightCluster.Position = UDim2.new(1, -14, 0.5, 0)
+		Status.RightCluster.Size = UDim2.fromOffset(0, 22)
+		Status.RightCluster.Parent = Status.StatusBar
 
-		local RightLimit = Instance.new("UISizeConstraint")
-		RightLimit.MaxSize = Vector2.new(280, 22)
-		RightLimit.Parent = RightCluster
+		Status.RightLimit = Instance.new("UISizeConstraint")
+		Status.RightLimit.MaxSize = Vector2.new(280, 22)
+		Status.RightLimit.Parent = Status.RightCluster
 
-		local RightLayout = Instance.new("UIListLayout")
-		RightLayout.FillDirection = Enum.FillDirection.Horizontal
-		RightLayout.VerticalAlignment = Enum.VerticalAlignment.Center
-		RightLayout.HorizontalAlignment = Enum.HorizontalAlignment.Right
-		RightLayout.Padding = UDim.new(0, 12)
-		RightLayout.SortOrder = Enum.SortOrder.LayoutOrder
-		RightLayout.Parent = RightCluster
+		Status.RightLayout = Instance.new("UIListLayout")
+		Status.RightLayout.FillDirection = Enum.FillDirection.Horizontal
+		Status.RightLayout.VerticalAlignment = Enum.VerticalAlignment.Center
+		Status.RightLayout.HorizontalAlignment = Enum.HorizontalAlignment.Right
+		Status.RightLayout.Padding = UDim.new(0, 12)
+		Status.RightLayout.SortOrder = Enum.SortOrder.LayoutOrder
+		Status.RightLayout.Parent = Status.RightCluster
 
-		local SyncPill = Instance.new("Frame")
-		SyncPill.Name = "Sync"
-		SyncPill.AutomaticSize = Enum.AutomaticSize.X
-		SyncPill.BackgroundColor3 = Color3.fromRGB(50, 24, 28)
-		SyncPill.BackgroundTransparency = 1
-		SyncPill.BorderSizePixel = 0
-		SyncPill.LayoutOrder = 1
-		SyncPill.Size = UDim2.fromOffset(0, 22)
-		SyncPill.Parent = RightCluster
+		Status.SyncPill = Instance.new("Frame")
+		Status.SyncPill.Name = "Sync"
+		Status.SyncPill.AutomaticSize = Enum.AutomaticSize.X
+		Status.SyncPill.BackgroundColor3 = Color3.fromRGB(50, 24, 28)
+		Status.SyncPill.BackgroundTransparency = 1
+		Status.SyncPill.BorderSizePixel = 0
+		Status.SyncPill.LayoutOrder = 1
+		Status.SyncPill.Size = UDim2.fromOffset(0, 22)
+		Status.SyncPill.Parent = Status.RightCluster
 
-		local SyncStroke = Instance.new("UIStroke")
-		SyncStroke.Thickness = 1
-		SyncStroke.Transparency = 1
-		SyncStroke.Color = Color3.fromRGB(45, 45, 45)
-		SyncStroke.Parent = SyncPill
+		Status.SyncStroke = Instance.new("UIStroke")
+		Status.SyncStroke.Thickness = 1
+		Status.SyncStroke.Transparency = 1
+		Status.SyncStroke.Color = Color3.fromRGB(45, 45, 45)
+		Status.SyncStroke.Parent = Status.SyncPill
 
-		local SyncCorner = Instance.new("UICorner")
-		SyncCorner.CornerRadius = UDim.new(0, 8)
-		SyncCorner.Parent = SyncPill
+		Status.SyncCorner = Instance.new("UICorner")
+		Status.SyncCorner.CornerRadius = UDim.new(0, 8)
+		Status.SyncCorner.Parent = Status.SyncPill
 
-		local SyncPad = Instance.new("UIPadding")
-		SyncPad.PaddingLeft = UDim.new(0, 0)
-		SyncPad.PaddingRight = UDim.new(0, 0)
-		SyncPad.Parent = SyncPill
+		Status.SyncPad = Instance.new("UIPadding")
+		Status.SyncPad.PaddingLeft = UDim.new(0, 0)
+		Status.SyncPad.PaddingRight = UDim.new(0, 0)
+		Status.SyncPad.Parent = Status.SyncPill
 
-		local SyncLayout = Instance.new("UIListLayout")
-		SyncLayout.FillDirection = Enum.FillDirection.Horizontal
-		SyncLayout.VerticalAlignment = Enum.VerticalAlignment.Center
-		SyncLayout.Padding = UDim.new(0, 6)
-		SyncLayout.SortOrder = Enum.SortOrder.LayoutOrder
-		SyncLayout.Parent = SyncPill
+		Status.SyncLayout = Instance.new("UIListLayout")
+		Status.SyncLayout.FillDirection = Enum.FillDirection.Horizontal
+		Status.SyncLayout.VerticalAlignment = Enum.VerticalAlignment.Center
+		Status.SyncLayout.Padding = UDim.new(0, 6)
+		Status.SyncLayout.SortOrder = Enum.SortOrder.LayoutOrder
+		Status.SyncLayout.Parent = Status.SyncPill
 
-		local SyncDot = Instance.new("Frame")
-		SyncDot.Name = "Dot"
-		SyncDot.BackgroundColor3 = Color3.fromRGB(176, 112, 112)
-		SyncDot.BorderSizePixel = 0
-		SyncDot.LayoutOrder = 1
-		SyncDot.Size = UDim2.fromOffset(6, 6)
-		SyncDot.Parent = SyncPill
+		Status.SyncDot = Instance.new("Frame")
+		Status.SyncDot.Name = "Dot"
+		Status.SyncDot.BackgroundColor3 = Color3.fromRGB(176, 112, 112)
+		Status.SyncDot.BorderSizePixel = 0
+		Status.SyncDot.LayoutOrder = 1
+		Status.SyncDot.Size = UDim2.fromOffset(6, 6)
+		Status.SyncDot.Parent = Status.SyncPill
 
-		local SyncDotCorner = Instance.new("UICorner")
-		SyncDotCorner.CornerRadius = UDim.new(1, 0)
-		SyncDotCorner.Parent = SyncDot
+		Status.SyncDotCorner = Instance.new("UICorner")
+		Status.SyncDotCorner.CornerRadius = UDim.new(1, 0)
+		Status.SyncDotCorner.Parent = Status.SyncDot
 
-		local SyncLabel = Instance.new("TextLabel")
-		SyncLabel.Name = "Label"
-		SyncLabel.AutomaticSize = Enum.AutomaticSize.X
-		SyncLabel.BackgroundTransparency = 1
-		SyncLabel.FontFace = BodyFace
-		SyncLabel.LayoutOrder = 2
-		SyncLabel.Size = UDim2.fromOffset(0, 22)
-		SyncLabel.Text = "Disconnected"
-		SyncLabel.TextColor3 = Color3.fromRGB(154, 164, 178)
-		SyncLabel.TextSize = 13
-		SyncLabel.Parent = SyncPill
+		Status.SyncLabel = Instance.new("TextLabel")
+		Status.SyncLabel.Name = "Label"
+		Status.SyncLabel.AutomaticSize = Enum.AutomaticSize.X
+		Status.SyncLabel.BackgroundTransparency = 1
+		Status.SyncLabel.FontFace = BodyFace
+		Status.SyncLabel.LayoutOrder = 2
+		Status.SyncLabel.Size = UDim2.fromOffset(0, 22)
+		Status.SyncLabel.Text = "Disconnected"
+		Status.SyncLabel.TextColor3 = Color3.fromRGB(154, 164, 178)
+		Status.SyncLabel.TextSize = 13
+		Status.SyncLabel.Parent = Status.SyncPill
 
-		local KeyHint = Instance.new("TextLabel")
-		KeyHint.Name = "KeyHint"
-		KeyHint.AutomaticSize = Enum.AutomaticSize.X
-		KeyHint.BackgroundTransparency = 1
-		KeyHint.FontFace = BodyFace
-		KeyHint.LayoutOrder = 2
-		KeyHint.Size = UDim2.fromOffset(0, 22)
-		KeyHint.Text = "RightCtrl to minimize"
-		KeyHint.TextColor3 = Color3.fromRGB(154, 164, 178)
-		KeyHint.TextSize = 13
-		KeyHint.Parent = RightCluster
+		Status.KeyHint = Instance.new("TextLabel")
+		Status.KeyHint.Name = "KeyHint"
+		Status.KeyHint.AutomaticSize = Enum.AutomaticSize.X
+		Status.KeyHint.BackgroundTransparency = 1
+		Status.KeyHint.FontFace = BodyFace
+		Status.KeyHint.LayoutOrder = 2
+		Status.KeyHint.Size = UDim2.fromOffset(0, 22)
+		Status.KeyHint.Text = "RightCtrl to minimize"
+		Status.KeyHint.TextColor3 = Color3.fromRGB(154, 164, 178)
+		Status.KeyHint.TextSize = 13
+		Status.KeyHint.Parent = Status.RightCluster
 
-		local CenterCluster = Instance.new("Frame")
-		CenterCluster.Name = "Center"
-		CenterCluster.AnchorPoint = Vector2.new(0.5, 0.5)
-		CenterCluster.AutomaticSize = Enum.AutomaticSize.X
-		CenterCluster.BackgroundTransparency = 1
-		CenterCluster.BorderSizePixel = 0
-		CenterCluster.Position = UDim2.fromScale(0.5, 0.5)
-		CenterCluster.Size = UDim2.fromOffset(0, 22)
-		CenterCluster.ZIndex = 6
-		CenterCluster.Parent = StatusBar
+		Status.CenterCluster = Instance.new("Frame")
+		Status.CenterCluster.Name = "Center"
+		Status.CenterCluster.AnchorPoint = Vector2.new(0.5, 0.5)
+		Status.CenterCluster.AutomaticSize = Enum.AutomaticSize.X
+		Status.CenterCluster.BackgroundTransparency = 1
+		Status.CenterCluster.BorderSizePixel = 0
+		Status.CenterCluster.Position = UDim2.fromScale(0.5, 0.5)
+		Status.CenterCluster.Size = UDim2.fromOffset(0, 22)
+		Status.CenterCluster.ZIndex = 6
+		Status.CenterCluster.Parent = Status.StatusBar
 
-		local CenterLayout = Instance.new("UIListLayout")
-		CenterLayout.FillDirection = Enum.FillDirection.Horizontal
-		CenterLayout.VerticalAlignment = Enum.VerticalAlignment.Center
-		CenterLayout.Padding = UDim.new(0, 8)
-		CenterLayout.SortOrder = Enum.SortOrder.LayoutOrder
-		CenterLayout.Parent = CenterCluster
+		Status.CenterLayout = Instance.new("UIListLayout")
+		Status.CenterLayout.FillDirection = Enum.FillDirection.Horizontal
+		Status.CenterLayout.VerticalAlignment = Enum.VerticalAlignment.Center
+		Status.CenterLayout.Padding = UDim.new(0, 8)
+		Status.CenterLayout.SortOrder = Enum.SortOrder.LayoutOrder
+		Status.CenterLayout.Parent = Status.CenterCluster
 
-		local LayoutButton = Instance.new("TextButton")
-		LayoutButton.Name = "Layout"
-		LayoutButton.AutoButtonColor = false
-		LayoutButton.FontFace = BodyFace
-		LayoutButton.Text = "Full"
-		LayoutButton.TextSize = 13
-		LayoutButton.LayoutOrder = 0
-		LayoutButton.Size = UDim2.fromOffset(64, 22)
-		LayoutButton.ZIndex = 7
-		LayoutButton.Parent = CenterCluster
+		Status.LayoutButton = Instance.new("TextButton")
+		Status.LayoutButton.Name = "Layout"
+		Status.LayoutButton.AutoButtonColor = false
+		Status.LayoutButton.FontFace = BodyFace
+		Status.LayoutButton.Text = "Full"
+		Status.LayoutButton.TextSize = 13
+		Status.LayoutButton.LayoutOrder = 0
+		Status.LayoutButton.Size = UDim2.fromOffset(64, 22)
+		Status.LayoutButton.ZIndex = 7
+		Status.LayoutButton.Parent = Status.CenterCluster
 
-		local LayoutCorner = Instance.new("UICorner")
-		LayoutCorner.CornerRadius = UDim.new(0, 8)
-		LayoutCorner.Parent = LayoutButton
+		Status.LayoutCorner = Instance.new("UICorner")
+		Status.LayoutCorner.CornerRadius = UDim.new(0, 8)
+		Status.LayoutCorner.Parent = Status.LayoutButton
 
-		local LayoutStroke = Instance.new("UIStroke")
-		LayoutStroke.Thickness = 1
-		LayoutStroke.Parent = LayoutButton
+		Status.LayoutStroke = Instance.new("UIStroke")
+		Status.LayoutStroke.Thickness = 1
+		Status.LayoutStroke.Parent = Status.LayoutButton
 
-		LayoutButton.MouseButton1Click:Connect(function()
+		Status.LayoutButton.MouseButton1Click:Connect(function()
 			Theme.SetFullMax(not Theme.IsFullMax(), References["ScreenGui"])
 		end)
 
-		BindHoverDescription(Object, LayoutButton, function()
+		Helpers.BindHoverDescription(Object, Status.LayoutButton, function()
 			if Theme.IsFullMax() then
 				return "Back to the sidebar menu."
 			end
@@ -6283,85 +8204,85 @@ return LPH_JIT_MAX(function()
 			return "Use the whole screen, with tabs on top and up to three columns."
 		end)
 
-		local VersionPill = Instance.new("Frame")
-		VersionPill.Name = "VersionPill"
-		VersionPill.AutomaticSize = Enum.AutomaticSize.X
-		VersionPill.BackgroundColor3 = Color3.fromRGB(41, 46, 60)
-		VersionPill.BorderSizePixel = 0
-		VersionPill.LayoutOrder = 1
-		VersionPill.Size = UDim2.fromOffset(0, 22)
-		VersionPill.Parent = CenterCluster
+		Status.VersionPill = Instance.new("Frame")
+		Status.VersionPill.Name = "VersionPill"
+		Status.VersionPill.AutomaticSize = Enum.AutomaticSize.X
+		Status.VersionPill.BackgroundColor3 = Color3.fromRGB(41, 46, 60)
+		Status.VersionPill.BorderSizePixel = 0
+		Status.VersionPill.LayoutOrder = 1
+		Status.VersionPill.Size = UDim2.fromOffset(0, 22)
+		Status.VersionPill.Parent = Status.CenterCluster
 
-		local VersionPillCorner = Instance.new("UICorner")
-		VersionPillCorner.CornerRadius = UDim.new(0, 8)
-		VersionPillCorner.Parent = VersionPill
+		Status.VersionPillCorner = Instance.new("UICorner")
+		Status.VersionPillCorner.CornerRadius = UDim.new(0, 8)
+		Status.VersionPillCorner.Parent = Status.VersionPill
 
-		local VersionPillStroke = Instance.new("UIStroke")
-		VersionPillStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
-		VersionPillStroke.Thickness = 1
-		VersionPillStroke.Transparency = 0.45
-		VersionPillStroke.Color = Color3.fromRGB(45, 45, 45)
-		VersionPillStroke.Parent = VersionPill
+		Status.VersionPillStroke = Instance.new("UIStroke")
+		Status.VersionPillStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+		Status.VersionPillStroke.Thickness = 1
+		Status.VersionPillStroke.Transparency = 0.45
+		Status.VersionPillStroke.Color = Color3.fromRGB(45, 45, 45)
+		Status.VersionPillStroke.Parent = Status.VersionPill
 
-		local VersionPad = Instance.new("UIPadding")
-		VersionPad.PaddingLeft = UDim.new(0, 8)
-		VersionPad.PaddingRight = UDim.new(0, 8)
-		VersionPad.Parent = VersionPill
+		Status.VersionPad = Instance.new("UIPadding")
+		Status.VersionPad.PaddingLeft = UDim.new(0, 8)
+		Status.VersionPad.PaddingRight = UDim.new(0, 8)
+		Status.VersionPad.Parent = Status.VersionPill
 
-		local VersionLayout = Instance.new("UIListLayout")
-		VersionLayout.FillDirection = Enum.FillDirection.Horizontal
-		VersionLayout.VerticalAlignment = Enum.VerticalAlignment.Center
-		VersionLayout.Padding = UDim.new(0, 6)
-		VersionLayout.SortOrder = Enum.SortOrder.LayoutOrder
-		VersionLayout.Parent = VersionPill
+		Status.VersionLayout = Instance.new("UIListLayout")
+		Status.VersionLayout.FillDirection = Enum.FillDirection.Horizontal
+		Status.VersionLayout.VerticalAlignment = Enum.VerticalAlignment.Center
+		Status.VersionLayout.Padding = UDim.new(0, 6)
+		Status.VersionLayout.SortOrder = Enum.SortOrder.LayoutOrder
+		Status.VersionLayout.Parent = Status.VersionPill
 
-		local VersionDot = Instance.new("Frame")
-		VersionDot.Name = "Dot"
-		VersionDot.BackgroundColor3 = Color3.fromRGB(74, 222, 128)
-		VersionDot.BorderSizePixel = 0
-		VersionDot.LayoutOrder = 1
-		VersionDot.Size = UDim2.fromOffset(6, 6)
-		VersionDot.Parent = VersionPill
+		Status.VersionDot = Instance.new("Frame")
+		Status.VersionDot.Name = "Dot"
+		Status.VersionDot.BackgroundColor3 = Color3.fromRGB(74, 222, 128)
+		Status.VersionDot.BorderSizePixel = 0
+		Status.VersionDot.LayoutOrder = 1
+		Status.VersionDot.Size = UDim2.fromOffset(6, 6)
+		Status.VersionDot.Parent = Status.VersionPill
 
-		local VersionDotCorner = Instance.new("UICorner")
-		VersionDotCorner.CornerRadius = UDim.new(1, 0)
-		VersionDotCorner.Parent = VersionDot
+		Status.VersionDotCorner = Instance.new("UICorner")
+		Status.VersionDotCorner.CornerRadius = UDim.new(1, 0)
+		Status.VersionDotCorner.Parent = Status.VersionDot
 
-		local VersionLabel = Instance.new("TextLabel")
-		VersionLabel.Name = "Version"
-		VersionLabel.AutomaticSize = Enum.AutomaticSize.X
-		VersionLabel.BackgroundTransparency = 1
-		VersionLabel.FontFace = BodyFace
-		VersionLabel.LayoutOrder = 2
-		VersionLabel.Size = UDim2.fromOffset(0, 18)
-		VersionLabel.Text = config.VersionText or "v1.0.0"
-		VersionLabel.RichText = true
-		VersionLabel.TextSize = 13
-		VersionLabel.TextXAlignment = Enum.TextXAlignment.Left
-		VersionLabel.TextTruncate = Enum.TextTruncate.AtEnd
-		VersionLabel.TextColor3 = Color3.fromRGB(243, 245, 247)
-		VersionLabel.Parent = VersionPill
+		Status.VersionLabel = Instance.new("TextLabel")
+		Status.VersionLabel.Name = "Version"
+		Status.VersionLabel.AutomaticSize = Enum.AutomaticSize.X
+		Status.VersionLabel.BackgroundTransparency = 1
+		Status.VersionLabel.FontFace = BodyFace
+		Status.VersionLabel.LayoutOrder = 2
+		Status.VersionLabel.Size = UDim2.fromOffset(0, 18)
+		Status.VersionLabel.Text = config.VersionText or "v1.0.0"
+		Status.VersionLabel.RichText = true
+		Status.VersionLabel.TextSize = 13
+		Status.VersionLabel.TextXAlignment = Enum.TextXAlignment.Left
+		Status.VersionLabel.TextTruncate = Enum.TextTruncate.AtEnd
+		Status.VersionLabel.TextColor3 = Color3.fromRGB(243, 245, 247)
+		Status.VersionLabel.Parent = Status.VersionPill
 
-		local VersionLimit = Instance.new("UISizeConstraint")
-		VersionLimit.MaxSize = Vector2.new(220, 18)
-		VersionLimit.Parent = VersionLabel
+		Status.VersionLimit = Instance.new("UISizeConstraint")
+		Status.VersionLimit.MaxSize = Vector2.new(220, 18)
+		Status.VersionLimit.Parent = Status.VersionLabel
 
-		local PingLabel = Instance.new("TextLabel")
-		PingLabel.Name = "Ping"
-		PingLabel.AutomaticSize = Enum.AutomaticSize.X
-		PingLabel.BackgroundTransparency = 1
-		PingLabel.FontFace = BodyFace
-		PingLabel.LayoutOrder = 2
-		PingLabel.Size = UDim2.fromOffset(0, 18)
-		PingLabel.Text = "--"
-		PingLabel.TextSize = 13
-		PingLabel.TextXAlignment = Enum.TextXAlignment.Left
-		PingLabel.TextColor3 = Color3.fromRGB(154, 164, 178)
-		PingLabel.Parent = CenterCluster
+		Status.PingLabel = Instance.new("TextLabel")
+		Status.PingLabel.Name = "Ping"
+		Status.PingLabel.AutomaticSize = Enum.AutomaticSize.X
+		Status.PingLabel.BackgroundTransparency = 1
+		Status.PingLabel.FontFace = BodyFace
+		Status.PingLabel.LayoutOrder = 2
+		Status.PingLabel.Size = UDim2.fromOffset(0, 18)
+		Status.PingLabel.Text = "--"
+		Status.PingLabel.TextSize = 13
+		Status.PingLabel.TextXAlignment = Enum.TextXAlignment.Left
+		Status.PingLabel.TextColor3 = Color3.fromRGB(154, 164, 178)
+		Status.PingLabel.Parent = Status.CenterCluster
 
-		local FitStatus = function()
-			local Width = StatusBar.AbsoluteSize.X
-			local CenterWidth = CenterCluster.AbsoluteSize.X
+		Status.FitStatus = function()
+			local Width = Status.StatusBar.AbsoluteSize.X
+			local CenterWidth = Status.CenterCluster.AbsoluteSize.X
 
 			if CenterWidth < 1 then
 				CenterWidth = 150
@@ -6379,65 +8300,65 @@ return LPH_JIT_MAX(function()
 				TipWidth = 0
 			end
 
-			TipLabel.Size = UDim2.fromOffset(TipWidth, 18)
-			RightLimit.MaxSize = Vector2.new(math.max(Side - 14, 0), 22)
+			Status.TipLabel.Size = UDim2.fromOffset(TipWidth, 18)
+			Status.RightLimit.MaxSize = Vector2.new(math.max(Side - 14, 0), 22)
 		end
 
-		StatusBar:GetPropertyChangedSignal("AbsoluteSize"):Connect(FitStatus)
-		CenterCluster:GetPropertyChangedSignal("AbsoluteSize"):Connect(FitStatus)
-		task.defer(FitStatus)
+		Status.StatusBar:GetPropertyChangedSignal("AbsoluteSize"):Connect(Status.FitStatus)
+		Status.CenterCluster:GetPropertyChangedSignal("AbsoluteSize"):Connect(Status.FitStatus)
+		task.defer(Status.FitStatus)
 
-		local DefaultTip = "Click any keybind box to rebind live."
-		local TipOwner = nil
-		local TextService = game:GetService("TextService")
+		Status.DefaultTip = "Click any keybind box to rebind live."
+		Status.TipOwner = nil
+		Status.TextService = game:GetService("TextService")
 
-		local DescriptionOverlay = Instance.new("Frame")
-		DescriptionOverlay.Name = "DescriptionOverlay"
-		DescriptionOverlay.AutomaticSize = Enum.AutomaticSize.XY
-		DescriptionOverlay.BackgroundColor3 = Color3.fromRGB(22, 24, 28)
-		DescriptionOverlay.BackgroundTransparency = 0.04
-		DescriptionOverlay.BorderSizePixel = 0
-		DescriptionOverlay.Visible = false
-		DescriptionOverlay.Active = false
-		DescriptionOverlay.ZIndex = 40
-		DescriptionOverlay.Parent = References["ScreenGui"]
+		Status.DescriptionOverlay = Instance.new("Frame")
+		Status.DescriptionOverlay.Name = "DescriptionOverlay"
+		Status.DescriptionOverlay.AutomaticSize = Enum.AutomaticSize.XY
+		Status.DescriptionOverlay.BackgroundColor3 = Color3.fromRGB(22, 24, 28)
+		Status.DescriptionOverlay.BackgroundTransparency = 0.04
+		Status.DescriptionOverlay.BorderSizePixel = 0
+		Status.DescriptionOverlay.Visible = false
+		Status.DescriptionOverlay.Active = false
+		Status.DescriptionOverlay.ZIndex = 40
+		Status.DescriptionOverlay.Parent = References["ScreenGui"]
 
-		local OverlayCorner = Instance.new("UICorner")
-		OverlayCorner.CornerRadius = UDim.new(0, 8)
-		OverlayCorner.Parent = DescriptionOverlay
+		Status.OverlayCorner = Instance.new("UICorner")
+		Status.OverlayCorner.CornerRadius = UDim.new(0, 8)
+		Status.OverlayCorner.Parent = Status.DescriptionOverlay
 
-		local OverlayStroke = Instance.new("UIStroke")
-		OverlayStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
-		OverlayStroke.Thickness = 1
-		OverlayStroke.Transparency = 0.45
-		OverlayStroke.Color = Color3.fromRGB(45, 45, 45)
-		OverlayStroke.Parent = DescriptionOverlay
+		Status.OverlayStroke = Instance.new("UIStroke")
+		Status.OverlayStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+		Status.OverlayStroke.Thickness = 1
+		Status.OverlayStroke.Transparency = 0.45
+		Status.OverlayStroke.Color = Color3.fromRGB(45, 45, 45)
+		Status.OverlayStroke.Parent = Status.DescriptionOverlay
 
-		local OverlayPad = Instance.new("UIPadding")
-		OverlayPad.PaddingTop = UDim.new(0, 6)
-		OverlayPad.PaddingBottom = UDim.new(0, 6)
-		OverlayPad.PaddingLeft = UDim.new(0, 8)
-		OverlayPad.PaddingRight = UDim.new(0, 8)
-		OverlayPad.Parent = DescriptionOverlay
+		Status.OverlayPad = Instance.new("UIPadding")
+		Status.OverlayPad.PaddingTop = UDim.new(0, 6)
+		Status.OverlayPad.PaddingBottom = UDim.new(0, 6)
+		Status.OverlayPad.PaddingLeft = UDim.new(0, 8)
+		Status.OverlayPad.PaddingRight = UDim.new(0, 8)
+		Status.OverlayPad.Parent = Status.DescriptionOverlay
 
-		local OverlayLabel = Instance.new("TextLabel")
-		OverlayLabel.BackgroundTransparency = 1
-		OverlayLabel.FontFace = BodyFace
-		OverlayLabel.TextSize = 13
-		OverlayLabel.RichText = true
-		OverlayLabel.TextWrapped = true
-		OverlayLabel.TextTruncate = Enum.TextTruncate.None
-		OverlayLabel.TextXAlignment = Enum.TextXAlignment.Left
-		OverlayLabel.TextYAlignment = Enum.TextYAlignment.Top
-		OverlayLabel.TextColor3 = Color3.fromRGB(243, 245, 247)
-		OverlayLabel.AutomaticSize = Enum.AutomaticSize.Y
-		OverlayLabel.Size = UDim2.fromOffset(16, 0)
-		OverlayLabel.ZIndex = 41
-		OverlayLabel.Parent = DescriptionOverlay
+		Status.OverlayLabel = Instance.new("TextLabel")
+		Status.OverlayLabel.BackgroundTransparency = 1
+		Status.OverlayLabel.FontFace = BodyFace
+		Status.OverlayLabel.TextSize = 13
+		Status.OverlayLabel.RichText = true
+		Status.OverlayLabel.TextWrapped = true
+		Status.OverlayLabel.TextTruncate = Enum.TextTruncate.None
+		Status.OverlayLabel.TextXAlignment = Enum.TextXAlignment.Left
+		Status.OverlayLabel.TextYAlignment = Enum.TextYAlignment.Top
+		Status.OverlayLabel.TextColor3 = Color3.fromRGB(243, 245, 247)
+		Status.OverlayLabel.AutomaticSize = Enum.AutomaticSize.Y
+		Status.OverlayLabel.Size = UDim2.fromOffset(16, 0)
+		Status.OverlayLabel.ZIndex = 41
+		Status.OverlayLabel.Parent = Status.DescriptionOverlay
 
-		local PlaceOverlay = function(owner)
+		Status.PlaceOverlay = function(owner)
 			if typeof(owner) ~= "Instance" or not owner:IsA("GuiObject") or not owner.Parent then
-				DescriptionOverlay.Visible = false
+				Status.DescriptionOverlay.Visible = false
 				return
 			end
 
@@ -6445,17 +8366,17 @@ return LPH_JIT_MAX(function()
 			local GuiPos = Gui.AbsolutePosition
 			local HostPos = owner.AbsolutePosition
 			local HostSize = owner.AbsoluteSize
-			local TipSize = DescriptionOverlay.AbsoluteSize
+			local TipSize = Status.DescriptionOverlay.AbsoluteSize
 			local Width = TipSize.X
 
 			if Width < 1 then
-				Width = OverlayLabel.AbsoluteSize.X + 16
+				Width = Status.OverlayLabel.AbsoluteSize.X + 16
 			end
 
 			local Height = TipSize.Y
 
 			if Height < 1 then
-				Height = OverlayLabel.AbsoluteSize.Y + 12
+				Height = Status.OverlayLabel.AbsoluteSize.Y + 12
 			end
 
 			local X = HostPos.X + HostSize.X * 0.5 - Width * 0.5 - GuiPos.X
@@ -6479,53 +8400,137 @@ return LPH_JIT_MAX(function()
 				Y = math.max(8, MaxY)
 			end
 
-			DescriptionOverlay.Position = UDim2.fromOffset(X, Y)
+			Status.DescriptionOverlay.Position = UDim2.fromOffset(X, Y)
 		end
 
-		local ApplyTip = function(text)
-			TipLabel.Text = "Tip: " .. text
+		Status.ApplyTip = function(text)
+			Status.TipLabel.Text = "Tip: " .. text
 		end
 
-		ApplyTip(DefaultTip)
+		Status.ApplyTip(Status.DefaultTip)
 
 		Object.SetHoverTip = function(_, owner, text)
-			if not TipLabel.Parent or type(text) ~= "string" or text == "" then
+			if not Status.TipLabel.Parent or type(text) ~= "string" or text == "" then
 				return
 			end
 
-			TipOwner = owner
+			Status.TipOwner = owner
 			local Clean = string.gsub(text, "\n", " ")
-			ApplyTip(Clean)
+			Status.ApplyTip(Clean)
 
 			local Plain = string.gsub(Clean, "<.->", "")
-			local Line = TextService:GetTextSize(Plain, 13, Enum.Font.SourceSans, Vector2.new(10000, 40))
+			local Line = Status.TextService:GetTextSize(Plain, 13, Enum.Font.Nunito, Vector2.new(10000, 40))
 			local Width = math.clamp(math.ceil(Line.X) + 4, 16, 280)
-			OverlayLabel.Size = UDim2.fromOffset(Width, 0)
-			OverlayLabel.Text = Clean
-			DescriptionOverlay.Visible = true
-			PlaceOverlay(owner)
+			Status.OverlayLabel.Size = UDim2.fromOffset(Width, 0)
+			Status.OverlayLabel.Text = Clean
+			Status.DescriptionOverlay.Visible = true
+			Status.PlaceOverlay(owner)
 
 			task.defer(function()
-				if TipOwner ~= owner or not DescriptionOverlay.Visible then
+				if Status.TipOwner ~= owner or not Status.DescriptionOverlay.Visible then
 					return
 				end
 
-				PlaceOverlay(owner)
+				Status.PlaceOverlay(owner)
 			end)
 		end
 
 		Object.ClearHoverTip = function(_, owner)
-			if not TipLabel.Parent or TipOwner ~= owner then
+			if not Status.TipLabel.Parent or Status.TipOwner ~= owner then
 				return
 			end
 
-			TipOwner = nil
-			DescriptionOverlay.Visible = false
-			ApplyTip(DefaultTip)
+			Status.TipOwner = nil
+			Status.DescriptionOverlay.Visible = false
+			Status.ApplyTip(Status.DefaultTip)
+		end
+
+		Object.GetHoverTipOwner = function()
+			return Status.TipOwner
+		end
+
+		-- MouseLeave never fires when a row scrolls away, its card folds, the page or section hides,
+		-- or the window minimizes, and the tip stayed on screen. While a tip shows, each frame checks
+		-- that its owner is still shown and the mouse is still over it (and inside every clipping
+		-- parent, so a row scrolled out of view does not count).
+		do
+			local GuiService = game:GetService("GuiService")
+			local TipWatch = nil
+
+			local OwnerStillHovered = function(owner)
+				if typeof(owner) ~= "Instance" or not owner:IsA("GuiObject") or not owner.Parent then
+					return false
+				end
+
+				local Gui = References["ScreenGui"]
+
+				if not Gui or not Gui.Enabled or not References["CanvasGroup"].Visible or Object.WindowClosing then
+					return false
+				end
+
+				-- A long press shows the tip on touch; lifting the finger clears it.
+				local Touch = UserInputService:GetLastInputType() == Enum.UserInputType.Touch
+				local Mouse = UserInputService:GetMouseLocation() - GuiService:GetGuiInset()
+				local Node = owner
+				local First = true
+
+				while Node and not Node:IsA("LayerCollector") do
+					if Node:IsA("GuiObject") then
+						if not Node.Visible then
+							return false
+						end
+
+						if not Touch and (First or Node.ClipsDescendants) then
+							local Pos = Node.AbsolutePosition
+							local Size = Node.AbsoluteSize
+
+							if Mouse.X < Pos.X - 2 or Mouse.Y < Pos.Y - 2 or Mouse.X > Pos.X + Size.X + 2 or Mouse.Y > Pos.Y + Size.Y + 2 then
+								return false
+							end
+						end
+					end
+
+					First = false
+					Node = Node.Parent
+				end
+
+				return Node ~= nil and (not Node:IsA("ScreenGui") or Node.Enabled)
+			end
+
+			local StopTipWatch = function()
+				if TipWatch then
+					TipWatch:Disconnect()
+					TipWatch = nil
+				end
+			end
+
+			Object.Signals[#Object.Signals + 1] = Status.DescriptionOverlay:GetPropertyChangedSignal("Visible"):Connect(function()
+				if not Status.DescriptionOverlay.Visible then
+					StopTipWatch()
+					return
+				end
+
+				if TipWatch then
+					return
+				end
+
+				TipWatch = RunService.Heartbeat:Connect(function()
+					if not Status.DescriptionOverlay.Parent then
+						StopTipWatch()
+						return
+					end
+
+					local Owner = Status.TipOwner
+
+					if Status.DescriptionOverlay.Visible and Owner and not OwnerStillHovered(Owner) then
+						Object:ClearHoverTip(Owner)
+					end
+				end)
+			end)
 		end
 
 		Object.SetMenuKeyHint = function(_, name)
-			if not KeyHint.Parent then
+			if not Status.KeyHint.Parent then
 				return
 			end
 
@@ -6533,71 +8538,887 @@ return LPH_JIT_MAX(function()
 				name = "RightCtrl"
 			end
 
-			KeyHint.Text = name .. " to minimize"
+			Status.KeyHint.Text = name .. " to minimize"
 		end
 
-		local SyncOn = Color3.fromRGB(74, 222, 128)
-		local SyncOff = Color3.fromRGB(176, 112, 112)
+		Status.SyncOn = Color3.fromRGB(74, 222, 128)
+		Status.SyncOff = Color3.fromRGB(176, 112, 112)
 
 		Object.SetSyncLink = function(_, link)
-			if not SyncPill.Parent then
+			if not Status.SyncPill.Parent then
 				return
 			end
 
 			local Connected = link == "Connected" or link == "Polling"
 
-			SyncDot.BackgroundColor3 = Connected and SyncOn or SyncOff
-			SyncLabel.Text = Connected and "Connected" or "Disconnected"
-			SyncLabel.TextColor3 = Theme.GetPalette().Muted
-			SyncPill.BackgroundTransparency = 1
+			Status.SyncDot.BackgroundColor3 = Connected and Status.SyncOn or Status.SyncOff
+			Status.SyncLabel.Text = Connected and "Connected" or "Disconnected"
+			Status.SyncLabel.TextColor3 = Theme.GetPalette().Muted
+			Status.SyncPill.BackgroundTransparency = 1
 		end
 
 		Object:SetSyncLink("Off")
 
-		local PaintStatus = function()
+		Status.PaintStatus = function()
 			local Palette = Theme.GetPalette()
 			local Accent = Theme.GetAccent()
 
-			StatusBar.BackgroundColor3 = Palette.Navigation
-			StatusBar.BackgroundTransparency = Palette.NavigationTransparency
-			StatusLine.BackgroundColor3 = Palette.SectionStroke
-			MenuLine.BackgroundColor3 = Palette.SectionStroke
-			VersionPill.BackgroundColor3 = Palette.Page
-			VersionPill.BackgroundTransparency = 0.15
-			VersionPillStroke.Color = Palette.SectionStroke
-			TipIcon.BackgroundColor3 = Accent
-			TipIcon.BackgroundTransparency = 0.82
-			TipMark.TextColor3 = Palette.Text
-			TipLabel.TextColor3 = Palette.Muted
-			KeyHint.TextColor3 = Palette.Muted
-			PingLabel.TextColor3 = Palette.Muted
-			VersionLabel.TextColor3 = Palette.Text
-			SyncPill.BackgroundTransparency = 1
-			SyncStroke.Transparency = 1
-			SyncLabel.TextColor3 = Palette.Muted
-			LayoutButton.Text = Current.FullMax and "Window" or "Full"
-			LayoutButton.TextColor3 = Palette.Text
-			LayoutButton.BackgroundColor3 = Palette.Chip
-			LayoutButton.BackgroundTransparency = Theme.Transparency(0.15)
-			LayoutStroke.Color = Palette.SectionStroke
-			LayoutStroke.Transparency = 0.35
-			DisplayName.TextColor3 = Palette.Text
-			UserName.TextColor3 = Palette.Muted
-			Subtitle.TextColor3 = Palette.Muted
-			Avatar.BackgroundColor3 = Palette.Chip
-			DescriptionOverlay.BackgroundColor3 = Palette.Chip
-			OverlayStroke.Color = Palette.SectionStroke
-			OverlayLabel.TextColor3 = Palette.Text
+			Status.StatusBar.BackgroundColor3 = Palette.Navigation
+			Status.StatusBar.BackgroundTransparency = Palette.NavigationTransparency
+			Status.StatusLine.BackgroundColor3 = Palette.SectionStroke
+			Shell.MenuLine.BackgroundColor3 = Palette.SectionStroke
+			Status.VersionPill.BackgroundColor3 = Palette.Page
+			Status.VersionPill.BackgroundTransparency = 0.15
+			Status.VersionPillStroke.Color = Palette.SectionStroke
+			Status.TipIcon.BackgroundColor3 = Accent
+			Status.TipIcon.BackgroundTransparency = 0.82
+			Status.TipMark.TextColor3 = Palette.Text
+			Status.TipLabel.TextColor3 = Palette.Muted
+			Status.KeyHint.TextColor3 = Palette.Muted
+			Status.PingLabel.TextColor3 = Palette.Muted
+			Status.VersionLabel.TextColor3 = Palette.Text
+			Status.SyncPill.BackgroundTransparency = 1
+			Status.SyncStroke.Transparency = 1
+			Status.SyncLabel.TextColor3 = Palette.Muted
+			Status.LayoutButton.Text = ThemeData.Current.FullMax and "Window" or "Full"
+			Status.LayoutButton.TextColor3 = Palette.Text
+			Status.LayoutButton.BackgroundColor3 = Palette.Chip
+			Status.LayoutButton.BackgroundTransparency = Theme.Transparency(0.15)
+			Status.LayoutStroke.Color = Palette.SectionStroke
+			Status.LayoutStroke.Transparency = 0.35
+			Shell.DisplayName.TextColor3 = Palette.Text
+			Shell.UserName.TextColor3 = Palette.Muted
+			Shell.Subtitle.TextColor3 = Palette.Muted
+			Shell.Avatar.BackgroundColor3 = Palette.Chip
+			Status.DescriptionOverlay.BackgroundColor3 = Palette.Chip
+			Status.OverlayStroke.Color = Palette.SectionStroke
+			Status.OverlayLabel.TextColor3 = Palette.Text
 		end
 
-		PaintStatus()
-		Theme.Listen(PaintStatus)
+		Status.PaintStatus()
+		ThemeListenFor(Object, Status.PaintStatus)
 
-		local ChromeSnap = nil
-		local ColumnBucket = nil
+		-- Native skin (2026-12-15): Ember 1:1 frosted glass window, radial glows, brand mark, top bar.
+		-- Native skin: open/close animation, top bar, blur.
+		local Look = {}
+		Look.NunitoFont = "rbxasset://fonts/families/Nunito.json"
+		Look.SkinTopHeight = 50
+		Look.SkinSearchOpen = false
 
-		local CaptureChrome = function()
-			if ChromeSnap then
+		Look.SkinCorner = function(parent, radius)
+			local Corner = Instance.new("UICorner")
+			Corner.CornerRadius = UDim.new(0, radius)
+			Corner.Parent = parent
+
+			return Corner
+		end
+
+		References["UICorner"].CornerRadius = UDim.new(0, 18)
+		Canvas.ZIndex = 2
+		Shell.Body.ZIndex = 2
+
+		Look.OutlineReveal = Instance.new("Frame")
+		Look.OutlineReveal.Name = "SkinOutlineReveal"
+		Look.OutlineReveal.Active = false
+		Look.OutlineReveal.BackgroundTransparency = 1
+		Look.OutlineReveal.BorderSizePixel = 0
+		Look.OutlineReveal.Visible = false
+		Look.OutlineReveal.ZIndex = 5
+		Look.OutlineReveal.Parent = References["ScreenGui"]
+		Look.SkinCorner(Look.OutlineReveal, 18)
+
+		Look.OutlineStroke = Instance.new("UIStroke")
+		Look.OutlineStroke.Name = "OutlineSweep"
+		Look.OutlineStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+		Look.OutlineStroke.Color = Color3.new(1, 1, 1)
+		Look.OutlineStroke.Thickness = 1.6
+		Look.OutlineStroke.Transparency = 1
+		Look.OutlineStroke.Parent = Look.OutlineReveal
+
+		Look.OutlineGradient = Instance.new("UIGradient")
+		Look.OutlineGradient.Rotation = 28
+		Look.OutlineGradient.Transparency = NumberSequence.new({
+			NumberSequenceKeypoint.new(0, 0.35),
+			NumberSequenceKeypoint.new(0.42, 0),
+			NumberSequenceKeypoint.new(0.5, 1),
+			NumberSequenceKeypoint.new(1, 1),
+		})
+		Look.OutlineGradient.Parent = Look.OutlineStroke
+
+		Look.SyncOutlineReveal = function()
+			Look.OutlineReveal.AnchorPoint = Canvas.AnchorPoint
+			Look.OutlineReveal.Position = Canvas.Position
+			Look.OutlineReveal.Size = Canvas.Size
+		end
+
+		Look.SyncOutlineReveal()
+		Object.Signals[#Object.Signals + 1] = Canvas:GetPropertyChangedSignal("Position"):Connect(Look.SyncOutlineReveal)
+		Object.Signals[#Object.Signals + 1] = Canvas:GetPropertyChangedSignal("Size"):Connect(Look.SyncOutlineReveal)
+		Object.Signals[#Object.Signals + 1] = Canvas:GetPropertyChangedSignal("AnchorPoint"):Connect(Look.SyncOutlineReveal)
+
+		Look.OpenScale = Instance.new("UIScale")
+		Look.OpenScale.Name = "OpenScale"
+		Look.OpenScale.Scale = 1
+		Look.OpenScale.Parent = Canvas
+
+		Look.OutlineScale = Instance.new("UIScale")
+		Look.OutlineScale.Name = "OpenScale"
+		Look.OutlineScale.Scale = 1
+		Look.OutlineScale.Parent = Look.OutlineReveal
+
+		Look.OpenAnimToken = 0
+		Look.HomePosition = nil
+		Look.ChipScale = 0.1
+		-- Off by default: tweening a UIScale on the canvas re-lays out every row in the window each
+		-- frame, which stutters on big scripts. CreateWindow WindowScaleAnimation = true keeps the zoom.
+		Object.ScaleAnimation = config.WindowScaleAnimation == true
+		Look.WindowSettle = TweenInfo.new(0.45, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
+		Look.WindowFadeIn = TweenInfo.new(0.22, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+
+		-- The Position that puts the window's centre on the restore chip once it is shrunk to
+		-- ChipScale. Nil when there is nothing to aim at (Full mode, chip not laid out).
+		Look.ChipTarget = function(home)
+			local Chip = References["FloatingMaximize"]
+			local Gui = Canvas.Parent
+
+			if Theme.IsFullMax() or not Chip or not Chip.Visible or not Gui or not Gui:IsA("LayerCollector") or Chip.AbsoluteSize.X < 1 then
+				return nil
+			end
+
+			local GuiPos = Gui.AbsolutePosition
+			local GuiSize = Gui.AbsoluteSize
+			local SizeX = Canvas.Size.X.Scale * GuiSize.X + Canvas.Size.X.Offset
+			local SizeY = Canvas.Size.Y.Scale * GuiSize.Y + Canvas.Size.Y.Offset
+			local AnchorX = GuiPos.X + home.X.Scale * GuiSize.X + home.X.Offset
+			local AnchorY = GuiPos.Y + home.Y.Scale * GuiSize.Y + home.Y.Offset
+			local ChipCenter = Chip.AbsolutePosition + Chip.AbsoluteSize / 2
+			local Anchor = Canvas.AnchorPoint
+			local EndX = ChipCenter.X - (0.5 - Anchor.X) * SizeX * Look.ChipScale
+			local EndY = ChipCenter.Y - (0.5 - Anchor.Y) * SizeY * Look.ChipScale
+
+			return home + UDim2.fromOffset(EndX - AnchorX, EndY - AnchorY)
+		end
+
+		Look.PlayOutlineDraw = function(token, startScale)
+			Look.SyncOutlineReveal()
+			Look.OutlineScale.Scale = startScale
+			SmoothTween(Look.OutlineScale, Look.WindowSettle, { Scale = 1 })
+			Look.OutlineGradient.Color = ColorSequence.new(Theme.GetAccent(), AccentSecond())
+			Look.OutlineGradient.Offset = Vector2.new(-1, 0)
+			Look.OutlineStroke.Thickness = 1.5
+			Look.OutlineStroke.Transparency = 0
+			Look.OutlineReveal.Visible = true
+			SmoothTween(Look.OutlineGradient, TweenInfo.new(0.8, Enum.EasingStyle.Cubic, Enum.EasingDirection.InOut), {
+				Offset = Vector2.new(1, 0),
+			})
+
+			task.delay(0.72, function()
+				if token ~= Look.OpenAnimToken or not Look.OutlineReveal.Parent then
+					return
+				end
+
+				local Fade = SmoothTween(Look.OutlineStroke, TweenInfo.new(0.5, Enum.EasingStyle.Sine, Enum.EasingDirection.Out), {
+					Transparency = 1,
+				})
+
+				Fade.Completed:Connect(function(state)
+					if state == Enum.PlaybackState.Completed and token == Look.OpenAnimToken and Look.OutlineReveal.Parent then
+						Look.OutlineReveal.Visible = false
+					end
+				end)
+			end)
+		end
+
+		-- Open: the window fades in while rising 10px. With ScaleAnimation it flies back out of the
+		-- restore chip, or grows from 96%. Then an accent line draws around the border and melts into
+		-- the hairline.
+		-- The window always ends exactly where it was, so dragging and saved spots are kept.
+		Look.PlayWindowOpen = function()
+			Look.OpenAnimToken += 1
+			local Token = Look.OpenAnimToken
+			local Full = Theme.IsFullMax()
+			local Chip = References["FloatingMaximize"]
+			local Home = Look.HomePosition or Canvas.Position
+			local From = Object.ScaleAnimation and Chip.Visible and Look.ChipTarget(Home) or nil
+
+			Look.HomePosition = Home
+			Object.WindowAnimating = true
+			Object.WindowClosing = false
+			Canvas.GroupTransparency = 1
+			Canvas.Visible = true
+
+			if From then
+				Canvas.Position = From
+				Look.OpenScale.Scale = Look.ChipScale
+				SmoothTween(Canvas, Look.WindowSettle, { Position = Home })
+				SmoothTween(Chip, TweenInfo.new(0.12, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { GroupTransparency = 1 })
+
+				task.delay(0.12, function()
+					if Token == Look.OpenAnimToken then
+						Chip.Visible = false
+					end
+				end)
+			elseif Object.ScaleAnimation then
+				Canvas.Position = Home
+				Look.OpenScale.Scale = Full and 0.99 or 0.96
+				Chip.Visible = false
+			else
+				-- Moving the canvas is cheap; scaling it is not.
+				Look.OpenScale.Scale = 1
+				Chip.Visible = false
+				Canvas.Position = Full and Home or Home + UDim2.fromOffset(0, 10)
+
+				if not Full then
+					SmoothTween(Canvas, Look.WindowSettle, { Position = Home })
+				end
+			end
+
+			if Object.SyncBlur then
+				Object.SyncBlur()
+			end
+
+			SmoothTween(Canvas, Look.WindowFadeIn, { GroupTransparency = 0 })
+
+			if Look.OpenScale.Scale ~= 1 then
+				SmoothTween(Look.OpenScale, Look.WindowSettle, { Scale = 1 })
+			end
+
+			task.delay(0.47, function()
+				if Token ~= Look.OpenAnimToken then
+					return
+				end
+
+				Look.HomePosition = nil
+				Object.WindowAnimating = false
+			end)
+
+			if Full then
+				Look.OutlineReveal.Visible = false
+				return
+			end
+
+			Look.PlayOutlineDraw(Token, Look.OpenScale.Scale)
+		end
+
+		-- Minimize: the window fades out while sliding 8px down, and the restore chip fades in. With
+		-- ScaleAnimation it snaps into the chip in 0.24s instead (a quick fade in Full mode).
+		Look.PlayWindowClose = function()
+			Look.OpenAnimToken += 1
+			local Token = Look.OpenAnimToken
+			local Chip = References["FloatingMaximize"]
+			local Home = Look.HomePosition or Canvas.Position
+
+			Look.HomePosition = Home
+			Object.WindowAnimating = true
+			Object.WindowClosing = true
+			Look.OutlineReveal.Visible = false
+
+			if Object.SyncBlur then
+				Object.SyncBlur()
+			end
+
+			Chip.Visible = true
+			Chip.GroupTransparency = 1
+
+			local Target = Object.ScaleAnimation and Look.ChipTarget(Home) or nil
+			local Duration = Target and 0.24 or 0.16
+
+			if Target then
+				local Motion = TweenInfo.new(Duration, Enum.EasingStyle.Quart, Enum.EasingDirection.Out)
+
+				SmoothTween(Canvas, Motion, { Position = Target })
+				SmoothTween(Look.OpenScale, Motion, { Scale = Look.ChipScale })
+				SmoothTween(Canvas, TweenInfo.new(Duration, Enum.EasingStyle.Quad, Enum.EasingDirection.In), { GroupTransparency = 1 })
+			else
+				local Motion = TweenInfo.new(Duration, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
+
+				if Object.ScaleAnimation then
+					SmoothTween(Look.OpenScale, Motion, { Scale = 0.97 })
+				elseif not Theme.IsFullMax() then
+					SmoothTween(Canvas, Motion, { Position = Home + UDim2.fromOffset(0, 8) })
+				end
+
+				SmoothTween(Canvas, Motion, { GroupTransparency = 1 })
+			end
+
+			task.delay(Duration * 0.5, function()
+				if Token ~= Look.OpenAnimToken then
+					return
+				end
+
+				SmoothTween(Chip, TweenInfo.new(0.22, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), { GroupTransparency = 0 })
+			end)
+
+			task.delay(Duration + 0.02, function()
+				if Token ~= Look.OpenAnimToken or not Canvas.Parent then
+					return
+				end
+
+				Canvas.Visible = false
+				Canvas.GroupTransparency = 0
+				Look.OpenScale.Scale = 1
+				Canvas.Position = Home
+				Look.HomePosition = nil
+				Object.WindowAnimating = false
+			end)
+		end
+
+		Object.PlayWindowOpen = Look.PlayWindowOpen
+		Object.PlayWindowClose = Look.PlayWindowClose
+
+		Look.WindowStroke = Instance.new("UIStroke")
+		Look.WindowStroke.Name = "SkinStroke"
+		Look.WindowStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+		Look.WindowStroke.Color = Color3.new(1, 1, 1)
+		Look.WindowStroke.Transparency = 0.90
+		Look.WindowStroke.Thickness = 1
+		Look.WindowStroke.Parent = Canvas
+
+		Look.SkinBackdrop = Instance.new("Frame")
+		Look.SkinBackdrop.Name = "SkinBackdrop"
+		Look.SkinBackdrop.Active = false
+		Look.SkinBackdrop.BackgroundColor3 = Color3.new(1, 1, 1)
+		Look.SkinBackdrop.BackgroundTransparency = 0.08
+		Look.SkinBackdrop.BorderSizePixel = 0
+		Look.SkinBackdrop.Size = UDim2.fromScale(1, 1)
+		Look.SkinBackdrop.ZIndex = 0
+		Look.SkinBackdrop.Parent = Canvas
+
+		Look.BackdropGradient = Instance.new("UIGradient")
+		Look.BackdropGradient.Rotation = 102
+		Look.BackdropGradient.Color = ColorSequence.new({
+			ColorSequenceKeypoint.new(0, Color3.fromRGB(52, 46, 54)),
+			ColorSequenceKeypoint.new(0.45, Color3.fromRGB(43, 39, 46)),
+			ColorSequenceKeypoint.new(0.78, Color3.fromRGB(32, 34, 43)),
+			ColorSequenceKeypoint.new(1, Color3.fromRGB(26, 32, 42)),
+		})
+		Look.BackdropGradient.Parent = Look.SkinBackdrop
+
+		Look.GlowHost = Instance.new("Frame")
+		Look.GlowHost.Name = "SkinGlow"
+		Look.GlowHost.Active = false
+		Look.GlowHost.BackgroundTransparency = 1
+		Look.GlowHost.BorderSizePixel = 0
+		Look.GlowHost.Size = UDim2.fromScale(1, 1)
+		Look.GlowHost.ZIndex = 1
+		Look.GlowHost.Parent = Shell.DesignHost
+
+		Look.UpdateTopLeftGlow = Helpers.CreateRadialGlow(Look.GlowHost, UDim2.fromScale(0, 0), 820, 500, Theme.GetAccent(), 0.44, 22, 1)
+		Look.UpdateBottomRightGlow = Helpers.CreateRadialGlow(Look.GlowHost, UDim2.fromScale(1, 1), 540, 380, AccentSecond(), 0.14, 16, 1)
+
+		Look.TopSheen = Instance.new("Frame")
+		Look.TopSheen.Name = "SkinTopSheen"
+		Look.TopSheen.Active = false
+		Look.TopSheen.BackgroundColor3 = Color3.new(1, 1, 1)
+		Look.TopSheen.BackgroundTransparency = 0.93
+		Look.TopSheen.BorderSizePixel = 0
+		Look.TopSheen.Position = UDim2.fromOffset(0, 0)
+		Look.TopSheen.Size = UDim2.new(1, 0, 0, 1)
+		Look.TopSheen.ZIndex = 6
+		Look.TopSheen.Parent = Canvas
+
+		Look.NavLine = Instance.new("Frame")
+		Look.NavLine.Name = "SkinDivider"
+		Look.NavLine.Active = false
+		Look.NavLine.BackgroundColor3 = Color3.new(1, 1, 1)
+		Look.NavLine.BackgroundTransparency = 0.92
+		Look.NavLine.BorderSizePixel = 0
+		Look.NavLine.Size = UDim2.new(0, 1, 1, 0)
+		Look.NavLine.ZIndex = 4
+		Look.NavLine.Parent = References["Page"]
+
+		References["UISizeConstraint_2"].MaxSize = Vector2.new(1/0, 68)
+		References["UISizeConstraint_2"].MinSize = Vector2.new(0, 68)
+		References["Brand"].Size = UDim2.new(1, 0, 0, 68)
+
+		Look.Mark = Instance.new("Frame")
+		Look.Mark.Name = "Mark"
+		Look.Mark.AnchorPoint = Vector2.new(0, 0)
+		Look.Mark.BackgroundColor3 = Color3.new(1, 1, 1)
+		Look.Mark.BorderSizePixel = 0
+		Look.Mark.Position = UDim2.fromOffset(18, 18)
+		Look.Mark.Size = UDim2.fromOffset(32, 32)
+		Look.Mark.ZIndex = 2
+		Look.Mark.Parent = References["Brand"]
+		Look.SkinCorner(Look.Mark, 10)
+
+		Look.ChipGradient = Instance.new("UIGradient")
+		Look.ChipGradient.Rotation = 45
+		Look.ChipGradient.Parent = References["FloatingMaximize"]
+
+		Look.MarkGradient = Instance.new("UIGradient")
+		Look.MarkGradient.Rotation = 45
+		Look.MarkGradient.Parent = Look.Mark
+
+		Look.Logo = References["ImageLabel_14"]
+		Look.Logo.Parent = Look.Mark
+		Look.Logo.AnchorPoint = Vector2.new(0.5, 0.5)
+		Look.Logo.Position = UDim2.fromScale(0.5, 0.5)
+		Look.Logo.SizeConstraint = Enum.SizeConstraint.RelativeXY
+		Look.Logo.Size = UDim2.fromOffset(18, 18)
+		Look.Logo.ImageColor3 = Color3.new(1, 1, 1)
+		Look.Logo.ZIndex = 3
+
+		Look.SkinBrandText = References["BrandText"]
+		Look.SkinBrandText.FontFace = Font.new(Look.NunitoFont, Enum.FontWeight.ExtraBold, Enum.FontStyle.Normal)
+		Look.SkinBrandText.TextScaled = false
+		Look.SkinBrandText.TextWrapped = false
+		Look.SkinBrandText.TextSize = 20
+		Look.SkinBrandText.TextTruncate = Enum.TextTruncate.AtEnd
+		Look.SkinBrandText.TextXAlignment = Enum.TextXAlignment.Left
+		Look.SkinBrandText.AnchorPoint = Vector2.new(0, 0)
+		Look.SkinBrandText.Position = UDim2.fromOffset(61, 16)
+		Look.SkinBrandText.Size = UDim2.new(1, -72, 0, 21)
+
+		Look.SkinVersionText = References["VersionText"]
+		Look.SkinVersionText.FontFace = Font.new(Look.NunitoFont, Enum.FontWeight.Bold, Enum.FontStyle.Normal)
+		Look.SkinVersionText.TextScaled = false
+		Look.SkinVersionText.TextWrapped = false
+		Look.SkinVersionText.TextSize = 15
+		Look.SkinVersionText.TextTruncate = Enum.TextTruncate.AtEnd
+		Look.SkinVersionText.TextXAlignment = Enum.TextXAlignment.Left
+		Look.SkinVersionText.AnchorPoint = Vector2.new(0, 0)
+		Look.SkinVersionText.Position = UDim2.fromOffset(61, 35)
+		Look.SkinVersionText.Size = UDim2.new(1, -72, 0, 16)
+
+		References["UIListLayout"].Padding = UDim.new(0, 3)
+		References["UIPadding"].PaddingTop = UDim.new(0, 0)
+		References["UIPadding"].PaddingBottom = UDim.new(0, 6)
+
+		References["UISizeConstraint_5"].MaxSize = Vector2.new(1/0, 52)
+		References["UISizeConstraint_5"].MinSize = Vector2.new(0, 52)
+		References["Menu"].Size = UDim2.new(1, 0, 0, 52)
+		References["InputBox_13"].AnchorPoint = Vector2.new(0, 0.5)
+		References["InputBox_13"].Position = UDim2.new(0, 12, 0.5, -2)
+		References["InputBox_13"].Size = UDim2.new(1, -24, 0, 39)
+		References["SettingsCorner"].CornerRadius = UDim.new(0, 12)
+		References["SettingsLabel"].TextScaled = false
+		References["SettingsLabel"].TextSize = 18
+		References["SettingsLabel"].AnchorPoint = Vector2.new(0, 0.5)
+		References["SettingsLabel"].Position = UDim2.new(0, 41, 0.5, 0)
+		References["SettingsLabel"].Size = UDim2.new(1, -52, 0, 22)
+		References["ImageLabel_12"].AnchorPoint = Vector2.new(0, 0.5)
+		References["ImageLabel_12"].Position = UDim2.new(0, 12, 0.5, 0)
+		References["ImageLabel_12"].Size = UDim2.fromOffset(18, 18)
+		Shell.MenuLine.Visible = false
+
+		Look.SettingsGradient = Instance.new("UIGradient")
+		Look.SettingsGradient.Rotation = 18
+		Look.SettingsGradient.Enabled = false
+		Look.SettingsGradient.Parent = References["InputBox_13"]
+
+		Look.TopBar = Instance.new("Frame")
+		Look.TopBar.Name = "TopBar"
+		Look.TopBar.BackgroundTransparency = 1
+		Look.TopBar.BorderSizePixel = 0
+		Look.TopBar.Size = UDim2.new(1, 0, 0, Look.SkinTopHeight)
+		Look.TopBar.ZIndex = 3
+		Look.TopBar.Parent = References["Page"]
+
+		Look.TopBarDrag = Instance.new("ImageButton")
+		Look.TopBarDrag.Name = "TopBarDrag"
+		Look.TopBarDrag.AutoButtonColor = false
+		Look.TopBarDrag.BackgroundTransparency = 1
+		Look.TopBarDrag.ImageTransparency = 1
+		Look.TopBarDrag.Size = UDim2.fromScale(1, 1)
+		Look.TopBarDrag.ZIndex = 2
+		Look.TopBarDrag.Parent = Look.TopBar
+
+		-- Window drags: grabbing the window during its open slide stops the slide where it was
+		-- headed (it used to pull the window back until it ended, and a quick minimize snapped to
+		-- the old spot); letting go keeps the whole window on screen.
+		Look.WindowDragHooks = {
+			Begin = function()
+				if Look.HomePosition and not Object.WindowClosing then
+					SmoothTween(Canvas, TweenInfo.new(0), { Position = Look.HomePosition })
+					Canvas.Position = Look.HomePosition
+					Look.HomePosition = nil
+				end
+			end,
+			End = function()
+				if Theme.ApplyScale and not Theme.IsFullMax() then
+					Theme.ApplyScale()
+				end
+			end,
+		}
+		Object.WindowDragHooks = Look.WindowDragHooks
+
+		for _, signal in { Rows.StartDragEvent(References["CanvasGroup"], Look.TopBarDrag, nil, Look.WindowDragHooks) } do
+			Object.Signals[#Object.Signals + 1] = signal
+		end
+
+		Look.PageTitle = Instance.new("TextLabel")
+		Look.PageTitle.Name = "Title"
+		Look.PageTitle.BackgroundTransparency = 1
+		Look.PageTitle.FontFace = Font.new(Look.NunitoFont, Enum.FontWeight.ExtraBold, Enum.FontStyle.Normal)
+		Look.PageTitle.RichText = true
+		Look.PageTitle.Text = ""
+		Look.PageTitle.TextSize = 28
+		Look.PageTitle.TextXAlignment = Enum.TextXAlignment.Left
+		Look.PageTitle.TextTruncate = Enum.TextTruncate.AtEnd
+		Look.PageTitle.AnchorPoint = Vector2.new(0, 0.5)
+		Look.PageTitle.Position = UDim2.new(0, 23, 0, 30)
+		Look.PageTitle.Size = UDim2.new(1, -180, 0, 32)
+		Look.PageTitle.ZIndex = 3
+		Look.PageTitle.Parent = Look.TopBar
+
+		Look.TopIcons = Instance.new("Frame")
+		Look.TopIcons.Name = "Buttons"
+		Look.TopIcons.AnchorPoint = Vector2.new(1, 0.5)
+		Look.TopIcons.AutomaticSize = Enum.AutomaticSize.X
+		Look.TopIcons.BackgroundTransparency = 1
+		Look.TopIcons.Position = UDim2.new(1, -14, 0, 30)
+		Look.TopIcons.Size = UDim2.fromOffset(0, 34)
+		Look.TopIcons.ZIndex = 3
+		Look.TopIcons.Parent = Look.TopBar
+
+		Look.TopIconsLayout = Instance.new("UIListLayout")
+		Look.TopIconsLayout.FillDirection = Enum.FillDirection.Horizontal
+		Look.TopIconsLayout.HorizontalAlignment = Enum.HorizontalAlignment.Right
+		Look.TopIconsLayout.VerticalAlignment = Enum.VerticalAlignment.Center
+		Look.TopIconsLayout.SortOrder = Enum.SortOrder.LayoutOrder
+		Look.TopIconsLayout.Padding = UDim.new(0, 6)
+		Look.TopIconsLayout.Parent = Look.TopIcons
+
+		Look.TopButtons = {}
+
+		Look.TopButton = function(order, name)
+			local Button = Instance.new("ImageButton")
+			Button.Name = name
+			Button.AutoButtonColor = false
+			Button.BackgroundColor3 = Color3.new(1, 1, 1)
+			Button.BackgroundTransparency = 1
+			Button.BorderSizePixel = 0
+			Button.Image = ""
+			Button.LayoutOrder = order
+			Button.Size = UDim2.fromOffset(34, 34)
+			Button.ZIndex = 3
+			Button.Parent = Look.TopIcons
+			Look.SkinCorner(Button, 10)
+
+			local Entry = { Button = Button, Glyphs = {}, Hover = false }
+			Look.TopButtons[#Look.TopButtons + 1] = Entry
+
+			return Entry
+		end
+
+		Look.GlyphLine = function(entry, width, rotation)
+			local Line = Instance.new("Frame")
+			Line.AnchorPoint = Vector2.new(0.5, 0.5)
+			Line.BorderSizePixel = 0
+			Line.Position = UDim2.fromScale(0.5, 0.5)
+			Line.Rotation = rotation
+			Line.Size = UDim2.fromOffset(width, 2)
+			Line.ZIndex = 4
+			Line.Parent = entry.Button
+			Look.SkinCorner(Line, 1)
+			entry.Glyphs[#entry.Glyphs + 1] = Line
+		end
+
+		Look.SearchEntry = Look.TopButton(1, "SearchButton")
+		Look.SearchGlyph = Instance.new("ImageLabel")
+		Look.SearchGlyph.AnchorPoint = Vector2.new(0.5, 0.5)
+		Look.SearchGlyph.BackgroundTransparency = 1
+		Look.SearchGlyph.Image = MenuIcons.Search
+		Look.SearchGlyph.Position = UDim2.fromScale(0.5, 0.5)
+		Look.SearchGlyph.Size = UDim2.fromOffset(17, 17)
+		Look.SearchGlyph.ZIndex = 4
+		Look.SearchGlyph.Parent = Look.SearchEntry.Button
+		Look.SearchEntry.Image = Look.SearchGlyph
+
+		Look.MinimizeEntry = Look.TopButton(2, "MinimizeButton")
+		Look.GlyphLine(Look.MinimizeEntry, 13, 0)
+
+		Look.CloseEntry = Look.TopButton(3, "CloseButton")
+		Look.GlyphLine(Look.CloseEntry, 14, 45)
+		Look.GlyphLine(Look.CloseEntry, 14, -45)
+
+		References["Search"].Parent = Look.TopIcons
+		References["Search"].LayoutOrder = 0
+		References["Search"].Size = UDim2.fromOffset(220, 34)
+		References["Search"].Visible = false
+		References["UISizeConstraint_3"].MaxSize = Vector2.new(1/0, 58)
+		References["UISizeConstraint_3"].MinSize = Vector2.new(0, 0)
+		References["TextBox"].TextSize = 16
+		References["TextBox"].Size = UDim2.new(1, -46, 0, 20)
+		References["TextBox"].PlaceholderText = "Search features..."
+
+		Look.PaintTopButtons = function()
+			local Palette = Theme.GetPalette()
+
+			for index = 1, #Look.TopButtons do
+				local Entry = Look.TopButtons[index]
+				local Color = Entry.Hover and Palette.Text or Color3.fromRGB(255, 240, 240)
+				local Trans = Entry.Hover and 0 or 0.38
+
+				SmoothTween(Entry.Button, EaseFast, {
+					BackgroundTransparency = Entry.Hover and (Entry.HoverFill or 0.945) or (Entry.RestFill or 1),
+				})
+
+				if Entry.Label then
+					SmoothTween(Entry.Label, EaseFast, {
+						TextTransparency = Entry.Hover and 0.2 or 0.45,
+					})
+				end
+
+				if Entry.Image then
+					SmoothTween(Entry.Image, EaseFast, {
+						ImageColor3 = Color,
+						ImageTransparency = Trans,
+					})
+				end
+
+				for glyphIndex = 1, #Entry.Glyphs do
+					SmoothTween(Entry.Glyphs[glyphIndex], EaseFast, {
+						BackgroundColor3 = Color,
+						BackgroundTransparency = Trans,
+					})
+				end
+			end
+		end
+
+		for index = 1, #Look.TopButtons do
+			local Entry = Look.TopButtons[index]
+
+			Object.Signals[#Object.Signals + 1] = Entry.Button.MouseEnter:Connect(function()
+				Entry.Hover = true
+				Look.PaintTopButtons()
+			end)
+
+			Object.Signals[#Object.Signals + 1] = Entry.Button.MouseLeave:Connect(function()
+				Entry.Hover = false
+				Look.PaintTopButtons()
+			end)
+		end
+
+		Look.PaintSkin = nil
+
+		Look.SetSearchOpen = function(open)
+			Look.SkinSearchOpen = open == true
+			Look.PaintSkin()
+		end
+
+		Object.Signals[#Object.Signals + 1] = Look.SearchEntry.Button.MouseButton1Click:Connect(function()
+			if Object.SearchStyle == "Spotlight" and Object.OpenSearch then
+				Object:OpenSearch()
+				return
+			end
+
+			Look.SetSearchOpen(true)
+			References["TextBox"]:CaptureFocus()
+		end)
+
+		Object.Signals[#Object.Signals + 1] = References["TextBox"].FocusLost:Connect(function()
+			task.delay(0.15, function()
+				if References["TextBox"]:IsFocused() or References["TextBox"].Text ~= "" then
+					return
+				end
+
+				Look.SetSearchOpen(false)
+			end)
+		end)
+
+		Object.Signals[#Object.Signals + 1] = Look.MinimizeEntry.Button.MouseButton1Click:Connect(function()
+			Look.MinimizeEntry.Hover = false
+			Look.PaintTopButtons()
+			Object:Minimize()
+		end)
+
+		Object.Signals[#Object.Signals + 1] = Look.CloseEntry.Button.MouseButton1Click:Connect(function()
+			Look.CloseEntry.Hover = false
+			Look.PaintTopButtons()
+
+			if type(config.OnCloseClick) == "function" then
+				task.spawn(config.OnCloseClick, Object)
+			else
+				Object:Minimize()
+			end
+		end)
+
+		Object.SetPageTitle = function(text)
+			Look.PageTitle.Text = text or ""
+		end
+
+		Object.PlayPageTransition = function(withTitle)
+			local Settle = TweenInfo.new(0.32, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
+
+			Shell.PageFade.GroupTransparency = 1
+			SmoothTween(Shell.PageFade, TweenInfo.new(0.2, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+				GroupTransparency = 0,
+			})
+
+			if Theme.IsFullMax() then
+				return
+			end
+
+			if withTitle then
+				Look.PageTitle.TextTransparency = 1
+				Look.PageTitle.Position = UDim2.new(0, 23, 0, 34)
+				SmoothTween(Look.PageTitle, Settle, {
+					Position = UDim2.new(0, 23, 0, 30),
+					TextTransparency = 0,
+				})
+			end
+
+			Shell.PageScroll.Position = UDim2.new(0, 15, 0, Look.SkinTopHeight + 10)
+			SmoothTween(Shell.PageScroll, Settle, {
+				Position = UDim2.new(0, 15, 0, Look.SkinTopHeight),
+			})
+		end
+
+		Object.Skin = {
+			TopBar = Look.TopBar,
+			TopHeight = Look.SkinTopHeight,
+			Title = Look.PageTitle,
+			Mark = Look.Mark,
+			SettingsGradient = Look.SettingsGradient,
+		}
+
+		-- Background blur (Acrylic). CreateWindow Blur = false (or Acrylic = false) turns it off for
+		-- this window; Settings > Acrylic or Library.SetAcrylic(false) turns it off everywhere.
+		Look.WindowBlur = Helpers.Acrylic.Attach(Canvas, function()
+			return References["UICorner"].CornerRadius.Offset
+		end)
+
+		Object.Acrylic = Look.WindowBlur
+
+		Look.BlurWanted = function()
+			return config.Blur ~= false and config.Acrylic ~= false and Theme.GetBlur()
+		end
+
+		Look.SyncBlur = function()
+			local Gui = References["ScreenGui"]
+			local Show = Look.BlurWanted()
+				and Canvas.Visible
+				and not Object.WindowClosing
+				and Gui ~= nil
+				and Gui.Enabled
+
+			Look.WindowBlur.SetEnabled(Show)
+		end
+
+		Object.Signals[#Object.Signals + 1] = Canvas:GetPropertyChangedSignal("Visible"):Connect(Look.SyncBlur)
+		Object.SyncBlur = Look.SyncBlur
+		Object.Signals[#Object.Signals + 1] = References["ScreenGui"]:GetPropertyChangedSignal("Enabled"):Connect(Look.SyncBlur)
+		Canvas.Destroying:Connect(Look.WindowBlur.Destroy)
+
+		Object.SetBlur = function(_, enabled)
+			config.Blur = enabled ~= false
+			config.Acrylic = nil
+
+			if Look.PaintSkin then
+				Look.PaintSkin()
+			end
+		end
+
+		Object.SetAcrylic = Object.SetBlur
+
+		Look.PaintSkin = function()
+			local Palette = Theme.GetPalette()
+			local Accent = Theme.GetAccent()
+			local Second = AccentSecond()
+			local Full = Theme.IsFullMax()
+			local Glass = Theme.IsGlass()
+			local Base = Look.BlurWanted() and (Palette.BlurTransparency or 0.2) or (Palette.WindowTransparency or 0.08)
+
+			if Full and Object.CloseSearch then
+				Object:CloseSearch(true)
+			end
+
+			Look.SkinBackdrop.Visible = Glass
+			Look.SkinBackdrop.BackgroundTransparency = Theme.Transparency(Base)
+			Look.BackdropGradient.Color = ColorSequence.new({
+				ColorSequenceKeypoint.new(0, Palette.Backdrop1 or Palette.Window),
+				ColorSequenceKeypoint.new(0.45, Palette.Backdrop2 or Palette.Window),
+				ColorSequenceKeypoint.new(0.78, Palette.Backdrop3 or Palette.Window),
+				ColorSequenceKeypoint.new(1, Palette.Backdrop4 or Palette.Window),
+			})
+
+			if Glass then
+				Canvas.BackgroundTransparency = 1
+			end
+
+			Look.UpdateTopLeftGlow(Accent, Glass, Palette.GlowAlpha or 0.44)
+			Look.UpdateBottomRightGlow(Second, Glass, Palette.GlowSecondAlpha or 0.14)
+			Look.SyncBlur()
+
+			Look.MarkGradient.Color = ColorSequence.new(Accent, Second)
+			Look.SettingsGradient.Color = ColorSequence.new(Accent, Second)
+
+			Look.SkinBrandText.TextColor3 = Palette.Text
+			Look.SkinVersionText.TextColor3 = Color3.fromRGB(255, 235, 235)
+			Look.SkinVersionText.TextTransparency = 0.62
+			Look.SkinVersionText.Visible = not Full
+			Look.PageTitle.TextColor3 = Palette.Text
+			-- Settings hides the page's own parts while it is open (Theme.Mount HidePageContent) and
+			-- calls PaintSkin again once they are back, so a theme or layout change made in Settings
+			-- neither shows them over the panel nor gets undone on close
+			local Covered = Object.SettingsPanel ~= nil and Object.SettingsPanel.IsOpen()
+
+			Look.NavLine.Visible = not Full and not Covered
+			Look.TopBar.Visible = not Full
+			Status.StatusBar.Visible = Full and not Covered
+			Look.TopSheen.Visible = not Full
+			Look.SyncOutlineReveal()
+
+			if Full then
+				Look.Mark.AnchorPoint = Vector2.new(0, 0.5)
+				Look.Mark.Position = UDim2.new(0, 0, 0.5, 0)
+				Look.Mark.Size = UDim2.fromOffset(34, 34)
+				References["Search"].Visible = true
+				References["TextBoxFrame"].Size = UDim2.new(1, -32, 1, -16)
+				Shell.PageScroll.AnchorPoint = Vector2.new(0.5, 0.5)
+				Shell.PageScroll.Position = UDim2.new(0.5, 0, 0.5, -Shell.StatusBarHeight / 2)
+				Shell.PageScroll.Size = UDim2.new(1, -16, 1, -(16 + Shell.StatusBarHeight))
+				References["UIPadding_2"].PaddingTop = UDim.new(0, 8)
+				References["UIPadding_2"].PaddingBottom = UDim.new(0, 8)
+				References["UIPadding_2"].PaddingLeft = UDim.new(0, 8)
+				References["UIPadding_2"].PaddingRight = UDim.new(0, 8)
+			else
+				Look.Mark.AnchorPoint = Vector2.new(0, 0)
+				Look.Mark.Position = UDim2.fromOffset(18, 18)
+				Look.Mark.Size = UDim2.fromOffset(32, 32)
+				References["Search"].Visible = Look.SkinSearchOpen
+				References["TextBoxFrame"].Size = UDim2.fromScale(1, 1)
+				Look.SearchEntry.Button.Visible = not Look.SkinSearchOpen
+				Shell.PageScroll.AnchorPoint = Vector2.new(0, 0)
+				Shell.PageScroll.Position = UDim2.new(0, 15, 0, Look.SkinTopHeight)
+				Shell.PageScroll.Size = UDim2.new(1, -30, 1, -Look.SkinTopHeight)
+				References["UIPadding_2"].PaddingTop = UDim.new(0, 2)
+				References["UIPadding_2"].PaddingBottom = UDim.new(0, 14)
+				References["UIPadding_2"].PaddingLeft = UDim.new(0, 8)
+				References["UIPadding_2"].PaddingRight = UDim.new(0, 8)
+			end
+
+			References["TextBoxFrame"].BackgroundColor3 = Color3.new(1, 1, 1)
+			References["TextBoxFrame"].BackgroundTransparency = 0.94
+			References["UIStroke_2"].Color = Color3.new(1, 1, 1)
+			References["UIStroke_2"].Transparency = 0.92
+			References["UIStroke_2"].Thickness = 1
+			References["TextBox"].TextColor3 = Palette.Text
+
+			Look.PaintTopButtons()
+
+			-- The restore chip is a dark glass tile with a white logo in every state. It used to be a
+			-- white fill under an accent gradient, which fought the theme's Chip colour and the hover
+			-- tween, so the chip and its logo flipped between bright and dark red.
+			References["FloatingMaximize"].BackgroundColor3 = Palette.Chip
+			References["FloatingMaximize"].BackgroundTransparency = 0
+			References["UIStroke_16"].Color = Color3.new(1, 1, 1)
+			References["UIStroke_16"].Transparency = 0.86
+			References["ImageLabel_13"].ImageColor3 = Color3.fromRGB(255, 240, 240)
+			Look.ChipGradient.Enabled = false
+		end
+
+		Look.PaintSkin()
+		ThemeListenFor(Object, Look.PaintSkin)
+		-- Full max chrome, section columns, restore chip.
+		local Chrome = {}
+		Chrome.ChromeSnap = nil
+		Chrome.ColumnBucket = nil
+
+		Chrome.CaptureChrome = function()
+			if Chrome.ChromeSnap then
 				return
 			end
 
@@ -6606,13 +9427,13 @@ return LPH_JIT_MAX(function()
 			local TabPad = References["UIPadding"]
 			local TabScroll = References["ScrollingFrame"]
 
-			ChromeSnap = {
+			Chrome.ChromeSnap = {
 				BodyDirection = References["UIListLayout_9"].FillDirection,
 				BodyVertical = References["UIListLayout_9"].VerticalFlex,
 				BodyHorizontal = References["UIListLayout_9"].HorizontalFlex,
 				NavSize = References["Navigation"].Size,
 				PageSize = References["Page"].Size,
-				HostSize = DesignHost.Size,
+				HostSize = Shell.DesignHost.Size,
 				Corner = References["UICorner"].CornerRadius,
 				NavFlex = References["UIListLayout_2"].VerticalFlex,
 				BrandSize = References["Brand"].Size,
@@ -6650,8 +9471,8 @@ return LPH_JIT_MAX(function()
 			}
 		end
 
-		local RestoreChrome = function()
-			local Snap = ChromeSnap
+		Chrome.RestoreChrome = function()
+			local Snap = Chrome.ChromeSnap
 			local BrandText = References["BrandText"]
 			local TabList = References["UIListLayout"]
 			local TabPad = References["UIPadding"]
@@ -6662,7 +9483,9 @@ return LPH_JIT_MAX(function()
 			References["UIListLayout_9"].HorizontalFlex = Snap.BodyHorizontal
 			References["Navigation"].Size = Snap.NavSize
 			References["Page"].Size = Snap.PageSize
-			DesignHost.Size = Snap.HostSize
+			-- the window's current design size, not the one from the snapshot: the grip may have
+			-- resized it since, and the outer frame already has the new size
+			Shell.DesignHost.Size = UDim2.fromOffset(Theme.GetWindowSize())
 			References["UICorner"].CornerRadius = Snap.Corner
 			References["UIListLayout_2"].VerticalFlex = Snap.NavFlex
 
@@ -6706,20 +9529,20 @@ return LPH_JIT_MAX(function()
 			References["ImageLabel_12"].Position = Snap.GearPos
 			References["ImageLabel_12"].Size = Snap.GearSize
 
-			TitleRow.Visible = false
-			TabRow.Visible = false
-			TitleRow.Parent = nil
-			TabRow.Parent = nil
-			Subtitle.Visible = false
-			BrandFlex.Parent = nil
-			TabsFlex.Parent = nil
-			BodyPad.PaddingTop = UDim.new(0, 0)
-			BodyPad.PaddingBottom = UDim.new(0, 0)
-			BodyPad.PaddingLeft = UDim.new(0, 0)
-			BodyPad.PaddingRight = UDim.new(0, 0)
+			Shell.TitleRow.Visible = false
+			Shell.TabRow.Visible = false
+			Shell.TitleRow.Parent = nil
+			Shell.TabRow.Parent = nil
+			Shell.Subtitle.Visible = false
+			Shell.BrandFlex.Parent = nil
+			Shell.TabsFlex.Parent = nil
+			Shell.BodyPad.PaddingTop = UDim.new(0, 0)
+			Shell.BodyPad.PaddingBottom = UDim.new(0, 0)
+			Shell.BodyPad.PaddingLeft = UDim.new(0, 0)
+			Shell.BodyPad.PaddingRight = UDim.new(0, 0)
 		end
 
-		local ApplyFullChrome = function()
+		Chrome.ApplyFullChrome = function()
 			local BrandText = References["BrandText"]
 
 			References["UIListLayout_9"].FillDirection = Enum.FillDirection.Vertical
@@ -6731,42 +9554,42 @@ return LPH_JIT_MAX(function()
 			References["Navigation"].BackgroundTransparency = 1
 			References["Page"].Size = UDim2.new(1, 0, 1, -116)
 			References["Page"].BackgroundTransparency = 1
-			DesignHost.Size = UDim2.fromScale(1, 1)
+			Shell.DesignHost.Size = UDim2.fromScale(1, 1)
 			References["UICorner"].CornerRadius = UDim.new(0, 0)
 
-			BodyPad.PaddingTop = UDim.new(0, 12)
-			BodyPad.PaddingBottom = UDim.new(0, 8)
-			BodyPad.PaddingLeft = UDim.new(0, 28)
-			BodyPad.PaddingRight = UDim.new(0, 28)
+			Shell.BodyPad.PaddingTop = UDim.new(0, 12)
+			Shell.BodyPad.PaddingBottom = UDim.new(0, 8)
+			Shell.BodyPad.PaddingLeft = UDim.new(0, 28)
+			Shell.BodyPad.PaddingRight = UDim.new(0, 28)
 
-			TitleRow.Visible = true
-			TabRow.Visible = true
-			TitleRow.Parent = References["Navigation"]
-			TabRow.Parent = References["Navigation"]
-			BrandFlex.Parent = References["Brand"]
-			TabsFlex.Parent = References["Tabs"]
+			Shell.TitleRow.Visible = true
+			Shell.TabRow.Visible = true
+			Shell.TitleRow.Parent = References["Navigation"]
+			Shell.TabRow.Parent = References["Navigation"]
+			Shell.BrandFlex.Parent = References["Brand"]
+			Shell.TabsFlex.Parent = References["Tabs"]
 
-			References["Brand"].Parent = TitleRow
+			References["Brand"].Parent = Shell.TitleRow
 			References["Brand"].LayoutOrder = 1
 			References["Brand"].Size = UDim2.new(0, 280, 1, 0)
-			BrandFlex.FlexMode = Enum.UIFlexMode.Fill
+			Shell.BrandFlex.FlexMode = Enum.UIFlexMode.Fill
 			BrandText.TextScaled = false
 			BrandText.TextSize = 22
 			BrandText.AnchorPoint = Vector2.new(0, 0)
 			BrandText.Position = UDim2.fromOffset(48, 6)
 			BrandText.Size = UDim2.new(1, -16, 0, 24)
-			Subtitle.Visible = true
+			Shell.Subtitle.Visible = true
 
-			References["Tabs"].Parent = TabRow
+			References["Tabs"].Parent = Shell.TabRow
 			References["Tabs"].LayoutOrder = 1
 			References["Tabs"].Size = UDim2.new(0, 200, 1, 0)
-			TabsFlex.FlexMode = Enum.UIFlexMode.Fill
+			Shell.TabsFlex.FlexMode = Enum.UIFlexMode.Fill
 
-			References["Search"].Parent = TabRow
+			References["Search"].Parent = Shell.TabRow
 			References["Search"].LayoutOrder = 2
 			References["Search"].Size = UDim2.fromOffset(210, 58)
 
-			References["Menu"].Parent = TabRow
+			References["Menu"].Parent = Shell.TabRow
 			References["Menu"].LayoutOrder = 3
 			References["Menu"].Size = UDim2.fromOffset(132, 54)
 
@@ -6795,7 +9618,7 @@ return LPH_JIT_MAX(function()
 			References["ImageLabel_12"].Size = UDim2.fromOffset(18, 18)
 		end
 
-		local FlowSpans = {
+		Chrome.FlowSpans = {
 			ActionLabel = true,
 			ActionLabelGroupGap = true,
 			ActionSeparator = true,
@@ -6803,8 +9626,8 @@ return LPH_JIT_MAX(function()
 			ActionDropdown2 = true,
 		}
 
-		local ApplySectionFlow
-		ApplySectionFlow = function(section)
+		Chrome.ApplySectionFlow = nil
+		Chrome.ApplySectionFlow = function(section)
 			if not section or not section.References then
 				return
 			end
@@ -6814,7 +9637,7 @@ return LPH_JIT_MAX(function()
 			local RowOffset = 0
 
 			if Full then
-				RowScale, RowOffset = PageColumnMetrics(PageScroll)
+				RowScale, RowOffset = Helpers.PageColumnMetrics(Shell.PageScroll)
 				section.ColumnScale = 1
 				section.ColumnOffset = -8
 			else
@@ -6825,7 +9648,7 @@ return LPH_JIT_MAX(function()
 			local Limit = section.References["UISizeConstraint_7"]
 
 			if Limit then
-				Limit.MinSize = Vector2.new(Full and 0 or 400, 0)
+				Limit.MinSize = Vector2.new(Full and 0 or 340, 0)
 			end
 
 			local Frame = section.References["SectionFrame"]
@@ -6843,7 +9666,7 @@ return LPH_JIT_MAX(function()
 			local SectionStroke = section.References["UIStroke_7"]
 
 			if SectionStroke then
-				SectionStroke.Transparency = Full and 1 or 0
+				SectionStroke.Transparency = 1
 			end
 
 			local Layout = section.References["UIListLayout_6"]
@@ -6857,7 +9680,7 @@ return LPH_JIT_MAX(function()
 				else
 					Layout.FillDirection = Enum.FillDirection.Vertical
 					Layout.Wraps = false
-					Layout.Padding = UDim.new(0, ActionsListLayoutPadding)
+					Layout.Padding = UDim.new(0, Rows.ActionsListLayoutPadding)
 				end
 			end
 
@@ -6878,7 +9701,7 @@ return LPH_JIT_MAX(function()
 							return
 						end
 
-						ApplySectionFlow(section)
+						Chrome.ApplySectionFlow(section)
 					end)
 				end)
 			end
@@ -6899,7 +9722,7 @@ return LPH_JIT_MAX(function()
 					Child:SetAttribute("FlowTransparency", Child.BackgroundTransparency)
 				end
 
-				local Span = FlowSpans[Child.Name]
+				local Span = Chrome.FlowSpans[Child.Name]
 				local ScaleX = Child:GetAttribute("FlowXScale")
 				local OffsetX = Child:GetAttribute("FlowXOffset")
 
@@ -6976,27 +9799,27 @@ return LPH_JIT_MAX(function()
 		end
 
 		Object.ApplySectionFlow = function(_, section)
-			ApplySectionFlow(section)
+			Chrome.ApplySectionFlow(section)
 		end
 
-		local RefreshColumns = function(force)
-			if not DesignHost.Parent then
+		Chrome.RefreshColumns = function(force)
+			if not Shell.DesignHost.Parent then
 				return
 			end
 
 			local Scale = nil
 
 			if Theme.IsFullMax() then
-				Scale = PageColumnMetrics(PageScroll)
+				Scale = Helpers.PageColumnMetrics(Shell.PageScroll)
 			end
 
 			local Bucket = Scale or 0
 
-			if not force and Bucket == ColumnBucket then
+			if not force and Bucket == Chrome.ColumnBucket then
 				return
 			end
 
-			ColumnBucket = Bucket
+			Chrome.ColumnBucket = Bucket
 
 			for tabIndex = 1, #Object.Tabs do
 				local Tab = Object.Tabs[tabIndex]
@@ -7009,7 +9832,7 @@ return LPH_JIT_MAX(function()
 
 				for sectionIndex = 1, #Sections do
 					local Section = Sections[sectionIndex]
-					ApplySectionFlow(Section)
+					Chrome.ApplySectionFlow(Section)
 
 					local Options = Section.SectionOptions
 
@@ -7032,27 +9855,28 @@ return LPH_JIT_MAX(function()
 			end
 		end
 
-		local ApplyChrome = function()
-			if not DesignHost.Parent then
+		Chrome.ApplyChrome = function()
+			if not Shell.DesignHost.Parent then
 				return
 			end
 
-			CaptureChrome()
-			RestoreChrome()
+			Chrome.CaptureChrome()
+			Chrome.RestoreChrome()
 
 			if Theme.IsFullMax() then
-				ApplyFullChrome()
+				Chrome.ApplyFullChrome()
 			end
 
-			RefreshColumns(true)
-			PaintStatus()
+			Chrome.RefreshColumns(true)
+			Status.PaintStatus()
+			Look.PaintSkin()
 		end
 
-		Theme.Listen(ApplyChrome)
+		ThemeListenFor(Object, Chrome.ApplyChrome)
 
-		Object.Signals[#Object.Signals + 1] = TrackInterfaceConnection(PageScroll:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
+		Object.Signals[#Object.Signals + 1] = Runtime.TrackInterfaceConnection(Shell.PageScroll:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
 			if Theme.IsFullMax() then
-				RefreshColumns(false)
+				Chrome.RefreshColumns(false)
 			end
 		end))
 
@@ -7060,16 +9884,16 @@ return LPH_JIT_MAX(function()
 			local MarketplaceService = game:GetService("MarketplaceService")
 			local Ok, Info = pcall(MarketplaceService.GetProductInfo, MarketplaceService, game.PlaceId)
 
-			if Ok and type(Info) == "table" and type(Info.Name) == "string" and Subtitle.Parent then
-				Subtitle.Text = Info.Name
+			if Ok and type(Info) == "table" and type(Info.Name) == "string" and Shell.Subtitle.Parent then
+				Shell.Subtitle.Text = Info.Name
 			end
 		end)
 
-		local Stats = game:GetService("Stats")
+		Chrome.Stats = game:GetService("Stats")
 
-		local ReadPing = function()
+		Chrome.ReadPing = function()
 			local Ok, Value = pcall(function()
-				return Stats.Network.ServerStatsItem["Data Ping"]:GetValue()
+				return Chrome.Stats.Network.ServerStatsItem["Data Ping"]:GetValue()
 			end)
 
 			if Ok and type(Value) == "number" and Value >= 0 then
@@ -7095,48 +9919,77 @@ return LPH_JIT_MAX(function()
 
 		Object.Threads[#Object.Threads + 1] = task.spawn(function()
 			while Canvas.Parent do
-				local Ping = ReadPing()
+				local Ping = Chrome.ReadPing()
 
 				if Ping then
-					PingLabel.Text = string.format("%dms", Ping)
+					Status.PingLabel.Text = string.format("%dms", Ping)
 				end
 
 				task.wait(1)
 			end
 		end)
 
-		local HoverState = {}
-		local FrameTweenObject = CreateTween(References["FloatingMaximize"])
-		local DragStartedPosition = nil
-		local DragEndedPosition = nil
+		Chrome.HoverState = {}
+		Chrome.FrameTweenObject = CreateTween(References["FloatingMaximize"])
+		Chrome.DragStartedPosition = nil
+		Chrome.DragEndedPosition = nil
 	
-		FrameTweenObject.UpdateProperty({
+		Chrome.FrameTweenObject.UpdateProperty({
 			BackgroundColor3 = true;
 			Size = true;
 		})
 	
-		local MouseModal = Instance.new("TextButton")
-		MouseModal.Name = "MouseModal"
-		MouseModal.Modal = true
-		MouseModal.AutoButtonColor = false
-		MouseModal.Active = false
-		MouseModal.BackgroundTransparency = 1
-		MouseModal.Text = ""
-		MouseModal.Size = UDim2.fromOffset(0, 0)
-		MouseModal.Visible = References["CanvasGroup"].Visible
-		MouseModal.Parent = References["ScreenGui"]
+		Chrome.MouseModal = Instance.new("TextButton")
+		Chrome.MouseModal.Name = "MouseModal"
+		Chrome.MouseModal.Modal = true
+		Chrome.MouseModal.AutoButtonColor = false
+		Chrome.MouseModal.Active = false
+		Chrome.MouseModal.BackgroundTransparency = 1
+		Chrome.MouseModal.Text = ""
+		Chrome.MouseModal.Size = UDim2.fromOffset(0, 0)
+		Chrome.MouseModal.Visible = References["CanvasGroup"].Visible
+		Chrome.MouseModal.Parent = References["ScreenGui"]
+
+		-- Open means visible and not in the middle of its close animation: the CanvasGroup stays
+		-- Visible until the fade-out ends, so a quick second press of the menu key used to close again.
+		Chrome.IsWindowShown = function()
+			return References["CanvasGroup"].Visible and not Object.WindowClosing
+		end
 
 		Object.Maximize = function(self)
-			References["CanvasGroup"].Visible = true
+			if Chrome.IsWindowShown() then
+				return
+			end
+
+			if Object.PlayWindowOpen then
+				Object.PlayWindowOpen()
+			else
+				References["CanvasGroup"].Visible = true
+				References["FloatingMaximize"].Visible = false
+			end
 			Library.OnWindowVisibilityChanged:Fire(Object, true)
 		end
 	
 		Object.Minimize = function(self)
+			if not Chrome.IsWindowShown() then
+				return
+			end
+
 			Object:SearchHideSuggestions()
-			References["CanvasGroup"].Visible = false
+
+			if Library.CloseOpenMiniDropdown then
+				Library.CloseOpenMiniDropdown()
+			end
 
 			if Object.SettingsPanel then
 				Object.SettingsPanel.Close()
+			end
+
+			if Object.PlayWindowClose then
+				Object.PlayWindowClose()
+			else
+				References["CanvasGroup"].Visible = false
+				References["FloatingMaximize"].Visible = true
 			end
 
 			Library.OnWindowVisibilityChanged:Fire(Object, false)
@@ -7151,26 +10004,26 @@ return LPH_JIT_MAX(function()
 		end
 		
 		Object.Updated = function(self)
-			HoverState.Hovering = false
+			Chrome.HoverState.Hovering = false
 			
-			FrameTweenObject.SetProperty({
+			Chrome.FrameTweenObject.SetProperty({
 				BackgroundColor3 = Theme.GetPalette().Chip;
 				Size = UDim2.new(0, 44, 0, 44)
 			})
 	
-			FrameTweenObject.RestoreProperty()
+			Chrome.FrameTweenObject.RestoreProperty()
 	
-			if not References["CanvasGroup"].Visible then
+			if not Chrome.IsWindowShown() then
 				Object:Maximize()
 			else
 				Object:Minimize()
 			end
 		end
 	
-		local MaximizeChipMoved = false
+		Chrome.MaximizeChipMoved = false
 
-		local PlaceMaximizeChip = function()
-			if MaximizeChipMoved or not References["FloatingMaximize"].Parent then
+		Chrome.PlaceMaximizeChip = function()
+			if Chrome.MaximizeChipMoved or Object.WindowAnimating or not References["FloatingMaximize"].Parent then
 				return
 			end
 
@@ -7200,351 +10053,923 @@ return LPH_JIT_MAX(function()
 			)
 		end
 
-		PlaceMaximizeChip()
-		References["CanvasGroup"]:GetPropertyChangedSignal("AbsolutePosition"):Connect(PlaceMaximizeChip)
-		References["CanvasGroup"]:GetPropertyChangedSignal("AbsoluteSize"):Connect(PlaceMaximizeChip)
+		Chrome.PlaceMaximizeChip()
+		References["CanvasGroup"]:GetPropertyChangedSignal("AbsolutePosition"):Connect(Chrome.PlaceMaximizeChip)
+		References["CanvasGroup"]:GetPropertyChangedSignal("AbsoluteSize"):Connect(Chrome.PlaceMaximizeChip)
 	
 		Object.SearchFilteredInstances = {}
 		Object.SearchVisibleInstances = {}
 
-		local SearchSuggestMaxRows = 7
-		local SearchSuggestVisibleRows = 5
-		local SearchSuggestRowHeight = function()
-			return math.max(28, math.floor(42 * LayoutScale(References["TextBoxFrame"]) + 0.5))
+		-- Search suggestions.
+		local Search = {}
+		Search.SuggestMaxRows = 10
+		Search.SuggestVisibleRows = 5
+		Search.SuggestRowHeight = function()
+			return math.max(30, math.floor(44 * LayoutScale(References["TextBoxFrame"]) + 0.5))
 		end
 
-		local SearchSuggestTitleSize = function()
-			return math.max(12, math.floor(14 * LayoutScale(References["TextBoxFrame"]) + 0.5))
+		Search.SuggestTitleSize = function()
+			return math.max(12, math.floor(15 * LayoutScale(References["TextBoxFrame"]) + 0.5))
 		end
 
-		local SearchSuggestPathSize = function()
+		Search.SuggestPathSize = function()
 			return math.max(10, math.floor(12 * LayoutScale(References["TextBoxFrame"]) + 0.5))
 		end
-		local SearchSuggestRows = {}
-		local SearchCurrentEntries = {}
-		local SearchSelectedIndex = 0
-		local SearchTeardown = false
+		Search.SuggestRows = {}
+		Search.CurrentEntries = {}
+		Search.SelectedIndex = 0
+		Search.Teardown = false
 
-		Theme.Listen(function()
+		ThemeListenFor(Object, function()
 			local Palette = Theme.GetPalette()
 
-			for index = 1, #SearchSuggestRows do
-				local Row = SearchSuggestRows[index]
+			for index = 1, #Search.SuggestRows do
+				local Row = Search.SuggestRows[index]
 
 				Row.Path.TextColor3 = Palette.Muted
 				Row.Title.TextColor3 = Palette.Text
 			end
 		end)
 
-		local SearchApplyRowHighlight = function()
-			for index = 1, #SearchSuggestRows do
-				local Row = SearchSuggestRows[index]
+		Search.ApplyRowHighlight = function()
+			for index = 1, #Search.SuggestRows do
+				local Row = Search.SuggestRows[index]
 
 				if not Row.Button.Visible then
 					continue
 				end
 
-				Row.Button.BackgroundTransparency = index == SearchSelectedIndex and 0.82 or 1
+				Row.Button.BackgroundColor3 = Color3.new(1, 1, 1)
+				Row.Button.BackgroundTransparency = index == Search.SelectedIndex and 0.93 or 1
 			end
 		end
 
-		local SearchSuggestPanel = Instance.new("Frame")
-		SearchSuggestPanel.Name = "SearchSuggestions"
-		SearchSuggestPanel.Visible = false
-		SearchSuggestPanel.Active = false
-		SearchSuggestPanel.BackgroundColor3 = References["Navigation"].BackgroundColor3
-		SearchSuggestPanel.BackgroundTransparency = 0
-		SearchSuggestPanel.BorderSizePixel = 0
-		SearchSuggestPanel.AnchorPoint = Vector2.new(0, 0)
-		SearchSuggestPanel.Position = UDim2.fromOffset(0, 0)
-		SearchSuggestPanel.Size = UDim2.fromOffset(0, 0)
-		SearchSuggestPanel.ZIndex = 5
-		SearchSuggestPanel.ClipsDescendants = true
-		SearchSuggestPanel.Parent = References["ScreenGui"]
-		Object.SearchSuggestPanel = SearchSuggestPanel
+		Search.SuggestPanel = Instance.new("CanvasGroup")
+		Search.SuggestPanel.Name = "SearchSuggestions"
+		Search.SuggestPanel.Visible = false
+		Search.SuggestPanel.Active = false
+		Search.SuggestPanel.BackgroundColor3 = Theme.GetPalette().Popover or References["Navigation"].BackgroundColor3
+		Search.SuggestPanel.BackgroundTransparency = 0.04
+		Search.SuggestPanel.BorderSizePixel = 0
+		Search.SuggestPanel.AnchorPoint = Vector2.new(0, 0)
+		Search.SuggestPanel.Position = UDim2.fromOffset(0, 0)
+		Search.SuggestPanel.Size = UDim2.fromOffset(0, 0)
+		Search.SuggestPanel.ZIndex = 5
+		Search.SuggestPanel.ClipsDescendants = true
+		Search.SuggestPanel.Parent = References["ScreenGui"]
+		Object.SearchSuggestPanel = Search.SuggestPanel
 
-		local ColorPickerOverlayGui = Instance.new("ScreenGui")
-		ColorPickerOverlayGui.Name = "NativeColorPickerOverlay"
-		ColorPickerOverlayGui.ResetOnSpawn = false
-		ColorPickerOverlayGui.DisplayOrder = 1001
-		ColorPickerOverlayGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
-		ColorPickerOverlayGui.IgnoreGuiInset = true
-		ColorPickerOverlayGui.Enabled = true
-		ColorPickerOverlayGui.Parent = Parent
+		-- Color picker popover.
+		local Picker = {}
+		Picker.OverlayGui = Instance.new("ScreenGui")
+		Picker.OverlayGui.Name = "NativeColorPickerOverlay"
+		Picker.OverlayGui.ResetOnSpawn = false
+		Picker.OverlayGui.DisplayOrder = 1001
+		Picker.OverlayGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+		Picker.OverlayGui.IgnoreGuiInset = true
+		Picker.OverlayGui.Enabled = true
+		Picker.OverlayGui.Parent = Parent
 
-		local ColorPickerModalVeil = Instance.new("Frame")
-		ColorPickerModalVeil.Name = "ColorPickerVeil"
-		ColorPickerModalVeil.Visible = false
-		ColorPickerModalVeil.Active = true
-		ColorPickerModalVeil.BackgroundTransparency = 1
-		ColorPickerModalVeil.BorderSizePixel = 0
-		ColorPickerModalVeil.Size = UDim2.fromScale(1, 1)
-		ColorPickerModalVeil.ZIndex = 1
-		ColorPickerModalVeil.Parent = ColorPickerOverlayGui
+		Picker.ModalVeil = Instance.new("Frame")
+		Picker.ModalVeil.Name = "ColorPickerVeil"
+		Picker.ModalVeil.Visible = false
+		Picker.ModalVeil.Active = true
+		Picker.ModalVeil.BackgroundTransparency = 1
+		Picker.ModalVeil.BorderSizePixel = 0
+		Picker.ModalVeil.Size = UDim2.fromScale(1, 1)
+		Picker.ModalVeil.ZIndex = 1
+		Picker.ModalVeil.Parent = Picker.OverlayGui
 
-		Object.ColorPickerOverlayGui = ColorPickerOverlayGui
-		Object.ColorPickerModalVeil = ColorPickerModalVeil
+		-- blocks the world while the picker is open; an inactive button, so no hover cursor
+		do
+			local Sink = Instance.new("TextButton")
+			Sink.Name = "InputSink"
+			Sink.Active = false
+			Sink.Selectable = false
+			Sink.AutoButtonColor = false
+			Sink.BackgroundTransparency = 1
+			Sink.BorderSizePixel = 0
+			Sink.Text = ""
+			Sink.Size = UDim2.fromScale(1, 1)
+			Sink.Parent = Picker.ModalVeil
+			Object.ColorPickerVeilSink = Sink
+		end
 
-		local ColorPickerPopoverRoot = Instance.new("Frame")
-		ColorPickerPopoverRoot.Name = "ColorPickerPopover"
-		ColorPickerPopoverRoot.Visible = false
-		ColorPickerPopoverRoot.Active = true
-		ColorPickerPopoverRoot.BackgroundColor3 = Color3.fromRGB(31, 35, 43)
-		ColorPickerPopoverRoot.BackgroundTransparency = 0
-		ColorPickerPopoverRoot.BorderSizePixel = 0
-		ColorPickerPopoverRoot.ClipsDescendants = true
-		ColorPickerPopoverRoot.AnchorPoint = Vector2.new(1, 0)
-		ColorPickerPopoverRoot.Position = UDim2.fromOffset(0, 0)
-		ColorPickerPopoverRoot.Size = UDim2.fromOffset(ColorPickerPopoverWidth, ColorPickerPopoverHeight)
-		ColorPickerPopoverRoot.ZIndex = 2
-		ColorPickerPopoverRoot.Parent = ColorPickerOverlayGui
+		if config.HoverCursor ~= true then
+			Theme.GuardCursor(Picker.OverlayGui)
+		end
 
-		local ColorPickerPopoverCorner = Instance.new("UICorner")
-		ColorPickerPopoverCorner.CornerRadius = UDim.new(0, 8)
-		ColorPickerPopoverCorner.Parent = ColorPickerPopoverRoot
+		Object.ColorPickerOverlayGui = Picker.OverlayGui
 
-		local ColorPickerPopoverStroke = Instance.new("UIStroke")
-		ColorPickerPopoverStroke.Color = Color3.fromRGB(255, 255, 255)
-		ColorPickerPopoverStroke.Transparency = 0.5
-		ColorPickerPopoverStroke.Thickness = 1
-		ColorPickerPopoverStroke.Parent = ColorPickerPopoverRoot
+		-- Watermark: a glass pill with the brand mark, the site, FPS, ping, and the time.
+		-- Settings > Watermark turns it off or moves it. CreateWindow{ Watermark = false } leaves it out;
+		-- Watermark = "BottomLeft" (or another spot) is the starting spot until the player picks one.
+		do
+			local WatermarkFont = "rbxasset://fonts/families/Nunito.json"
+			local WatermarkAllowed = config.Watermark ~= false
 
-		local ColorPickerPreviewTop = ColorPickerRootPadding
-		local ColorPickerPreviewHeight = 20
-		local ColorPickerPickerTop = ColorPickerPreviewTop + ColorPickerPreviewHeight + 10
-		local ColorPickerRgbTop = ColorPickerPickerTop + ColorPickerSvSize + 10
+			if type(config.Watermark) == "string" then
+				Theme.SetWatermarkDefault(config.Watermark)
+			end
 
-		local ColorPickerPreview = Instance.new("Frame")
-		ColorPickerPreview.Name = "Preview"
-		ColorPickerPreview.BorderSizePixel = 0
-		ColorPickerPreview.Position = UDim2.fromOffset(ColorPickerRootPadding, ColorPickerPreviewTop)
-		ColorPickerPreview.Size = UDim2.new(1, -ColorPickerRootPadding * 2, 0, ColorPickerPreviewHeight)
-		ColorPickerPreview.ZIndex = 3
-		ColorPickerPreview.Parent = ColorPickerPopoverRoot
+			local WatermarkGui = Instance.new("ScreenGui")
+			WatermarkGui.Name = "NativeWatermark"
+			WatermarkGui.ResetOnSpawn = false
+			WatermarkGui.DisplayOrder = 999
+			WatermarkGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+			WatermarkGui.IgnoreGuiInset = true
+			WatermarkGui.Enabled = false
+			WatermarkGui.Parent = Parent
+			Object.WatermarkGui = WatermarkGui
 
-		local ColorPickerPreviewCorner = Instance.new("UICorner")
-		ColorPickerPreviewCorner.CornerRadius = UDim.new(0, 4)
-		ColorPickerPreviewCorner.Parent = ColorPickerPreview
+			local Pill = Instance.new("Frame")
+			Pill.Name = "Watermark"
+			Pill.AutomaticSize = Enum.AutomaticSize.X
+			Pill.BackgroundColor3 = Color3.new(1, 1, 1)
+			Pill.BorderSizePixel = 0
+			Pill.Size = UDim2.fromOffset(0, Theme.WatermarkHeight)
+			Pill.Parent = WatermarkGui
+			Object.Watermark = Pill
 
-		local ColorPickerPreviewStroke = Instance.new("UIStroke")
-		ColorPickerPreviewStroke.Color = Color3.fromRGB(45, 45, 45)
-		ColorPickerPreviewStroke.Thickness = 0.75
-		ColorPickerPreviewStroke.Parent = ColorPickerPreview
+			local PillCorner = Instance.new("UICorner")
+			PillCorner.CornerRadius = UDim.new(1, 0)
+			PillCorner.Parent = Pill
 
-		local ColorPickerPickerRow = Instance.new("Frame")
-		ColorPickerPickerRow.BackgroundTransparency = 1
-		ColorPickerPickerRow.Position = UDim2.fromOffset(ColorPickerRootPadding, ColorPickerPickerTop)
-		ColorPickerPickerRow.Size = UDim2.fromOffset(ColorPickerSvSize + ColorPickerPanelGap + ColorPickerHueWidth, ColorPickerSvSize)
-		ColorPickerPickerRow.ZIndex = 3
-		ColorPickerPickerRow.Parent = ColorPickerPopoverRoot
+			local PillStroke = Instance.new("UIStroke")
+			PillStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+			PillStroke.Color = Color3.new(1, 1, 1)
+			PillStroke.Transparency = 0
+			PillStroke.Parent = Pill
 
-		local ColorPickerSvBase = Instance.new("ImageButton")
-		ColorPickerSvBase.Name = "SvPlane"
-		ColorPickerSvBase.AutoButtonColor = false
-		ColorPickerSvBase.BorderSizePixel = 0
-		ColorPickerSvBase.Size = UDim2.fromOffset(ColorPickerSvSize, ColorPickerSvSize)
-		ColorPickerSvBase.ZIndex = 3
-		ColorPickerSvBase.Parent = ColorPickerPickerRow
+			-- the edge fades from rose on the left to a faint white on the right
+			local PillStrokeGradient = Instance.new("UIGradient")
+			PillStrokeGradient.Parent = PillStroke
 
-		local ColorPickerSvCorner = Instance.new("UICorner")
-		ColorPickerSvCorner.CornerRadius = UDim.new(0, 6)
-		ColorPickerSvCorner.Parent = ColorPickerSvBase
+			-- soft accent halo under the pill
+			local PillGlow = Instance.new("ImageLabel")
+			PillGlow.Name = "Glow"
+			PillGlow.Active = false
+			PillGlow.BackgroundTransparency = 1
+			PillGlow.Image = "rbxassetid://8992230677"
+			PillGlow.ImageTransparency = 0.84
+			PillGlow.ZIndex = 0
+			PillGlow.Parent = WatermarkGui
+			Pill.ZIndex = 1
 
-		local ColorPickerSvWhite = Instance.new("Frame")
-		ColorPickerSvWhite.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
-		ColorPickerSvWhite.BorderSizePixel = 0
-		ColorPickerSvWhite.Size = UDim2.fromScale(1, 1)
-		ColorPickerSvWhite.Active = false
-		ColorPickerSvWhite.ZIndex = 4
-		ColorPickerSvWhite.Parent = ColorPickerSvBase
+			local SyncGlow = function()
+				local Anchor = Pill.AnchorPoint
+				local Size = Pill.AbsoluteSize
 
-		local ColorPickerSvWhiteGrad = Instance.new("UIGradient")
-		ColorPickerSvWhiteGrad.Transparency = NumberSequence.new({
-			NumberSequenceKeypoint.new(0, 0),
-			NumberSequenceKeypoint.new(1, 1),
-		})
-		ColorPickerSvWhiteGrad.Parent = ColorPickerSvWhite
+				PillGlow.AnchorPoint = Anchor
+				PillGlow.Position = Pill.Position + UDim2.fromOffset(Anchor.X * 40 - 20, Anchor.Y * 40 - 20)
+				PillGlow.Size = UDim2.fromOffset(Size.X + 40, Size.Y + 40)
+			end
 
-		local ColorPickerSvBlack = Instance.new("Frame")
-		ColorPickerSvBlack.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
-		ColorPickerSvBlack.BorderSizePixel = 0
-		ColorPickerSvBlack.Size = UDim2.fromScale(1, 1)
-		ColorPickerSvBlack.Active = false
-		ColorPickerSvBlack.ZIndex = 5
-		ColorPickerSvBlack.Parent = ColorPickerSvBase
+			Pill:GetPropertyChangedSignal("AbsoluteSize"):Connect(SyncGlow)
+			Pill:GetPropertyChangedSignal("Position"):Connect(SyncGlow)
+			Pill:GetPropertyChangedSignal("AnchorPoint"):Connect(SyncGlow)
 
-		local ColorPickerSvBlackGrad = Instance.new("UIGradient")
-		ColorPickerSvBlackGrad.Rotation = 90
-		ColorPickerSvBlackGrad.Transparency = NumberSequence.new({
-			NumberSequenceKeypoint.new(0, 1),
-			NumberSequenceKeypoint.new(1, 0),
-		})
-		ColorPickerSvBlackGrad.Parent = ColorPickerSvBlack
+			-- Ember glass: see-through fill with the accent glowing in from the left, over the blur
+			local PillGradient = Instance.new("UIGradient")
+			PillGradient.Parent = Pill
 
-		local ColorPickerReticle = Instance.new("Frame")
-		ColorPickerReticle.Name = "Reticle"
-		ColorPickerReticle.AnchorPoint = Vector2.new(0.5, 0.5)
-		ColorPickerReticle.BackgroundTransparency = 1
-		ColorPickerReticle.Size = UDim2.fromOffset(12, 12)
-		ColorPickerReticle.Active = false
-		ColorPickerReticle.ZIndex = 6
-		ColorPickerReticle.Parent = ColorPickerSvBase
+			local PillPad = Instance.new("UIPadding")
+			PillPad.PaddingLeft = UDim.new(0, 15)
+			PillPad.PaddingRight = UDim.new(0, 15)
+			PillPad.Parent = Pill
 
-		local ColorPickerReticleCorner = Instance.new("UICorner")
-		ColorPickerReticleCorner.CornerRadius = UDim.new(1, 0)
-		ColorPickerReticleCorner.Parent = ColorPickerReticle
+			local PillLayout = Instance.new("UIListLayout")
+			PillLayout.FillDirection = Enum.FillDirection.Horizontal
+			PillLayout.VerticalAlignment = Enum.VerticalAlignment.Center
+			PillLayout.SortOrder = Enum.SortOrder.LayoutOrder
+			PillLayout.Padding = UDim.new(0, 11)
+			PillLayout.Parent = Pill
 
-		local ColorPickerReticleStroke = Instance.new("UIStroke")
-		ColorPickerReticleStroke.Color = Color3.fromRGB(255, 255, 255)
-		ColorPickerReticleStroke.Thickness = 2
-		ColorPickerReticleStroke.Parent = ColorPickerReticle
+			local WatermarkText = function(name, order, weight, text)
+				local Label = Instance.new("TextLabel")
+				Label.Name = name
+				Label.AutomaticSize = Enum.AutomaticSize.X
+				Label.BackgroundTransparency = 1
+				Label.FontFace = Font.new(WatermarkFont, weight, Enum.FontStyle.Normal)
+				Label.LayoutOrder = order
+				Label.RichText = true
+				Label.Size = UDim2.fromOffset(0, 20)
+				Label.Text = text
+				Label.TextColor3 = Color3.new(1, 1, 1)
+				Label.TextSize = 13
+				Label.Parent = Pill
 
-		local ColorPickerHueStrip = Instance.new("ImageButton")
-		ColorPickerHueStrip.Name = "HueStrip"
-		ColorPickerHueStrip.AutoButtonColor = false
-		ColorPickerHueStrip.AnchorPoint = Vector2.new(1, 0)
-		ColorPickerHueStrip.Position = UDim2.new(1, 0, 0, 0)
-		ColorPickerHueStrip.Size = UDim2.fromOffset(ColorPickerHueWidth, ColorPickerSvSize)
-		ColorPickerHueStrip.BorderSizePixel = 0
-		ColorPickerHueStrip.ZIndex = 3
-		ColorPickerHueStrip.Parent = ColorPickerPickerRow
+				return Label
+			end
 
-		local ColorPickerHueCorner = Instance.new("UICorner")
-		ColorPickerHueCorner.CornerRadius = UDim.new(0, 4)
-		ColorPickerHueCorner.Parent = ColorPickerHueStrip
+			local WatermarkDivider = function(order)
+				local Divider = Instance.new("Frame")
+				Divider.BackgroundColor3 = Color3.new(1, 1, 1)
+				Divider.BackgroundTransparency = 0.76
+				Divider.BorderSizePixel = 0
+				Divider.LayoutOrder = order
+				Divider.Size = UDim2.fromOffset(1, 14)
+				Divider.Parent = Pill
 
-		local ColorPickerHueGrad = Instance.new("UIGradient")
-		ColorPickerHueGrad.Rotation = 90
-		ColorPickerHueGrad.Color = ColorSequence.new({
-			ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 0, 0)),
-			ColorSequenceKeypoint.new(0.17, Color3.fromRGB(255, 255, 0)),
-			ColorSequenceKeypoint.new(0.33, Color3.fromRGB(0, 255, 0)),
-			ColorSequenceKeypoint.new(0.5, Color3.fromRGB(0, 255, 255)),
-			ColorSequenceKeypoint.new(0.67, Color3.fromRGB(0, 0, 255)),
-			ColorSequenceKeypoint.new(0.83, Color3.fromRGB(255, 0, 255)),
-			ColorSequenceKeypoint.new(1, Color3.fromRGB(255, 0, 0)),
-		})
-		ColorPickerHueGrad.Parent = ColorPickerHueStrip
+				return Divider
+			end
 
-		local ColorPickerHueCursor = Instance.new("Frame")
-		ColorPickerHueCursor.AnchorPoint = Vector2.new(0.5, 0.5)
-		ColorPickerHueCursor.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
-		ColorPickerHueCursor.BorderSizePixel = 0
-		ColorPickerHueCursor.Size = UDim2.new(1, 4, 0, 4)
-		ColorPickerHueCursor.Active = false
-		ColorPickerHueCursor.ZIndex = 4
-		ColorPickerHueCursor.Parent = ColorPickerHueStrip
+			local SiteText = type(config.WatermarkText) == "string" and config.WatermarkText or "getnative.cc"
+			local SiteLabel = WatermarkText("Site", 2, Enum.FontWeight.ExtraBold, SiteText)
 
-		local ColorPickerHueCursorStroke = Instance.new("UIStroke")
-		ColorPickerHueCursorStroke.Color = Color3.fromRGB(45, 45, 45)
-		ColorPickerHueCursorStroke.Thickness = 1
-		ColorPickerHueCursorStroke.Parent = ColorPickerHueCursor
+			-- "get<native>.cc": the name between "get" and the domain ending is picked out in rose.
+			local PaintSite = function(accent)
+				local Head, Middle, Tail = string.match(SiteText, "^(get)(.-)(%.[%w%.]+)$")
 
-		local ColorPickerRgbRow = Instance.new("Frame")
-		ColorPickerRgbRow.BackgroundTransparency = 1
-		ColorPickerRgbRow.Position = UDim2.fromOffset(ColorPickerRootPadding, ColorPickerRgbTop)
-		ColorPickerRgbRow.Size = UDim2.new(1, -ColorPickerRootPadding * 2, 0, 52)
-		ColorPickerRgbRow.ZIndex = 3
-		ColorPickerRgbRow.Parent = ColorPickerPopoverRoot
+				if not Head or Middle == "" then
+					SiteLabel.Text = SiteText
+					return
+				end
 
-		local ColorPickerRgbLayout = Instance.new("UIListLayout")
-		ColorPickerRgbLayout.FillDirection = Enum.FillDirection.Horizontal
-		ColorPickerRgbLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center
-		ColorPickerRgbLayout.Padding = UDim.new(0, 6)
-		ColorPickerRgbLayout.SortOrder = Enum.SortOrder.LayoutOrder
-		ColorPickerRgbLayout.Parent = ColorPickerRgbRow
+				local Rose = accent:Lerp(Color3.new(1, 1, 1), 0.62)
 
-		local ColorPickerChannelBoxes = {}
-		local ColorPickerChannelFields = {}
-		local ColorPickerChannelLabels = { "R", "G", "B" }
+				SiteLabel.Text = string.format(
+					'%s<font color="#%02X%02X%02X">%s</font>%s',
+					Head,
+					math.floor(Rose.R * 255 + 0.5),
+					math.floor(Rose.G * 255 + 0.5),
+					math.floor(Rose.B * 255 + 0.5),
+					Middle,
+					Tail
+				)
+			end
+			WatermarkDivider(3)
+			local FpsLabel = WatermarkText("Fps", 4, Enum.FontWeight.SemiBold, "")
+			WatermarkDivider(5)
+			local PingLabel = WatermarkText("Ping", 6, Enum.FontWeight.SemiBold, "")
+			WatermarkDivider(7)
+			local TimeLabel = WatermarkText("Time", 8, Enum.FontWeight.SemiBold, "")
 
-		for ChannelIndex = 1, 3 do
-			local ChannelWrap = Instance.new("Frame")
-			ChannelWrap.BackgroundTransparency = 1
-			ChannelWrap.LayoutOrder = ChannelIndex
-			ChannelWrap.Size = UDim2.fromOffset(68, 52)
-			ChannelWrap.Parent = ColorPickerRgbRow
+			-- room for 3 digits so the pill does not twitch as the numbers change
+			for _, Pair in { { FpsLabel, 46 }, { PingLabel, 40 }, { TimeLabel, config.WatermarkClock == "24h" and 34 or 50 } } do
+				local Floor = Instance.new("UISizeConstraint")
+				Floor.MinSize = Vector2.new(Pair[2], 0)
+				Floor.Parent = Pair[1]
+			end
 
-			local ChannelLabel = Instance.new("TextLabel")
-			ChannelLabel.BackgroundTransparency = 1
-			ChannelLabel.FontFace = Font.new("rbxasset://fonts/families/SourceSansPro.json", Enum.FontWeight.SemiBold, Enum.FontStyle.Normal)
-			ChannelLabel.Text = ColorPickerChannelLabels[ChannelIndex]
-			ChannelLabel.TextColor3 = ColorPickerMuted
-			ChannelLabel.TextSize = 12
-			ChannelLabel.Size = UDim2.new(1, 0, 0, 14)
-			ChannelLabel.Parent = ChannelWrap
+			local WatermarkBlur = Helpers.Acrylic.Attach(Pill, function()
+				return Theme.WatermarkHeight / 2
+			end)
 
-			local ChannelField = Instance.new("Frame")
-			ChannelField.BackgroundColor3 = ColorPickerFieldFill
-			ChannelField.BackgroundTransparency = 0.88
-			ChannelField.BorderSizePixel = 0
-			ChannelField.Position = UDim2.fromOffset(0, 18)
-			ChannelField.Size = UDim2.new(1, 0, 0, 22)
-			ChannelField.Parent = ChannelWrap
+			-- the pill is thin, so blur nearly all of it
+			WatermarkBlur.Inset = 2
 
-			local ChannelCorner = Instance.new("UICorner")
-			ChannelCorner.CornerRadius = UDim.new(0, 4)
-			ChannelCorner.Parent = ChannelField
+			local WatermarkStats = game:GetService("Stats")
+			local WatermarkGuiService = game:GetService("GuiService")
 
-			local ChannelStroke = Instance.new("UIStroke")
-			ChannelStroke.Color = Color3.fromRGB(45, 45, 45)
-			ChannelStroke.Thickness = 0.75
-			ChannelStroke.Parent = ChannelField
+			local WatermarkPlace = function()
+				local On, Corner = Theme.GetWatermark()
+				local Inset = WatermarkGuiService:GetGuiInset().Y
+				local TopRow = Inset > 0 and Inset / 2 or 0
 
-			local ChannelBox = Instance.new("TextBox")
-			ChannelBox.ClearTextOnFocus = false
-			ChannelBox.FontFace = Font.new("rbxasset://fonts/families/SourceSansPro.json", Enum.FontWeight.SemiBold, Enum.FontStyle.Normal)
-			ChannelBox.Text = "0"
-			ChannelBox.TextColor3 = Color3.fromRGB(255, 255, 255)
-			ChannelBox.TextSize = 14
-			ChannelBox.BackgroundTransparency = 1
-			ChannelBox.BorderSizePixel = 0
-			ChannelBox.Size = UDim2.new(1, -8, 1, 0)
-			ChannelBox.Position = UDim2.fromOffset(4, 0)
-			ChannelBox.Parent = ChannelField
+				WatermarkGui.Enabled = WatermarkAllowed and On
 
-			ColorPickerChannelBoxes[ChannelIndex] = ChannelBox
-			ColorPickerChannelFields[#ColorPickerChannelFields + 1] = {
-				Field = ChannelField,
-				Stroke = ChannelStroke,
-				Label = ChannelLabel,
+				if Corner == "TopLeft" then
+					-- under Roblox's buttons
+					Pill.AnchorPoint = Vector2.new(0, 0)
+					Pill.Position = UDim2.new(0, 16, 0, Inset > 0 and Inset + 8 or 12)
+				elseif Corner == "BottomLeft" then
+					Pill.AnchorPoint = Vector2.new(0, 1)
+					Pill.Position = UDim2.new(0, 16, 1, -16)
+				elseif Corner == "BottomRight" then
+					Pill.AnchorPoint = Vector2.new(1, 1)
+					Pill.Position = UDim2.new(1, -16, 1, -16)
+				elseif TopRow > 0 then
+					-- in Roblox's top bar row, level with its buttons
+					Pill.AnchorPoint = Vector2.new(Corner == "Center" and 0.5 or 1, 0.5)
+					Pill.Position = UDim2.new(Corner == "Center" and 0.5 or 1, Corner == "Center" and 0 or -16, 0, TopRow)
+				else
+					Pill.AnchorPoint = Vector2.new(Corner == "Center" and 0.5 or 1, 0)
+					Pill.Position = UDim2.new(Corner == "Center" and 0.5 or 1, Corner == "Center" and 0 or -16, 0, 12)
+				end
+
+				WatermarkBlur.SetEnabled(WatermarkGui.Enabled and Theme.GetBlur())
+			end
+
+			local WatermarkPaint = function()
+				if not Pill.Parent then
+					return
+				end
+
+				local Palette = Theme.GetPalette()
+				local Accent = AccentColor()
+				local Dark = Palette.Popover or Palette.Navigation
+
+				PillGradient.Color = ColorSequence.new({
+					ColorSequenceKeypoint.new(0, Accent),
+					ColorSequenceKeypoint.new(0.45, Dark:Lerp(Accent, 0.1)),
+					ColorSequenceKeypoint.new(1, Dark),
+				})
+				PillGradient.Transparency = NumberSequence.new({
+					NumberSequenceKeypoint.new(0, Theme.GetBlur() and 0.56 or 0.36),
+					NumberSequenceKeypoint.new(0.45, Theme.GetBlur() and 0.48 or 0.28),
+					NumberSequenceKeypoint.new(1, Theme.GetBlur() and 0.42 or 0.22),
+				})
+				Pill.BackgroundTransparency = 0
+				PillStroke.Color = Color3.new(1, 1, 1)
+				PillStrokeGradient.Color = ColorSequence.new(Accent:Lerp(Color3.new(1, 1, 1), 0.35), Color3.new(1, 1, 1))
+				PillStrokeGradient.Transparency = NumberSequence.new({
+					NumberSequenceKeypoint.new(0, 0.5),
+					NumberSequenceKeypoint.new(1, 0.82),
+				})
+				PillGlow.ImageColor3 = Accent
+				PillGlow.Visible = WatermarkGui.Enabled
+				PaintSite(Accent)
+
+				WatermarkPlace()
+			end
+
+			local WatermarkTick = function(fps)
+				local PingMs = nil
+				local Ok, Value = pcall(function()
+					return WatermarkStats.Network.ServerStatsItem["Data Ping"]:GetValue()
+				end)
+
+				if Ok and type(Value) == "number" then
+					PingMs = Value
+				else
+					local PingOk, Seconds = pcall(function()
+						return Players.LocalPlayer:GetNetworkPing()
+					end)
+
+					PingMs = PingOk and type(Seconds) == "number" and Seconds * 2000 or 0
+				end
+
+				FpsLabel.Text = string.format('<b>%d</b> <font transparency="0.45">fps</font>', math.floor(fps + 0.5))
+				PingLabel.Text = string.format('<b>%d</b> <font transparency="0.45">ms</font>', math.floor(PingMs + 0.5))
+
+				local Now = os.date("*t")
+
+				if config.WatermarkClock == "24h" then
+					TimeLabel.Text = string.format("<b>%02d:%02d</b>", Now.hour, Now.min)
+				else
+					local Hour = Now.hour % 12
+
+					TimeLabel.Text = string.format('<b>%d:%02d</b> <font transparency="0.45">%s</font>', Hour == 0 and 12 or Hour, Now.min, Now.hour < 12 and "AM" or "PM")
+				end
+
+				WatermarkPlace()
+			end
+
+			local WatermarkFrames, WatermarkElapsed = 0, 0
+			local WatermarkBeat = nil
+
+			WatermarkBeat = RunService.Heartbeat:Connect(function(deltaTime)
+				if not WatermarkGui.Parent then
+					WatermarkBeat:Disconnect()
+					WatermarkBlur.Destroy()
+					return
+				end
+
+				WatermarkFrames += 1
+				WatermarkElapsed += deltaTime
+
+				if WatermarkElapsed >= 0.5 then
+					WatermarkTick(WatermarkFrames / WatermarkElapsed)
+					WatermarkFrames, WatermarkElapsed = 0, 0
+				end
+			end)
+			Object.Signals[#Object.Signals + 1] = WatermarkBeat
+
+			Object.WatermarkUnlisten = Theme.ListenWatermark(function()
+				WatermarkPlace()
+
+				if References["Notifications"] then
+					Theme.PlaceNoticeHost(References["Notifications"])
+				end
+			end)
+			ThemeListenFor(Object, WatermarkPaint)
+
+			-- Window:SetWatermark(false) hides it, (true) shows it, ("BottomLeft") shows it there.
+			-- Saved like the Settings pick.
+			Object.SetWatermark = function(_, value, corner)
+				if type(value) == "string" then
+					Theme.SetWatermark(true, value)
+				else
+					Theme.SetWatermark(value ~= false, corner)
+				end
+			end
+
+			Object.SetWatermarkText = function(_, text)
+				SiteText = tostring(text or "getnative.cc")
+				PaintSite(AccentColor())
+			end
+
+			WatermarkTick(60)
+			WatermarkPaint()
+
+			if References["Notifications"] then
+				Theme.PlaceNoticeHost(References["Notifications"])
+			end
+		end
+		Object.ColorPickerModalVeil = Picker.ModalVeil
+
+		Picker.PopoverRoot, Picker.SvBase, Picker.Reticle, Picker.HueStrip, Picker.HueCursor, Picker.Preview, Picker.ChannelBoxes = nil
+
+		do
+			-- Frost color picker: a glass sheet with a rounded colour square, a pill hue slider, a preview
+			-- dot with the hex field (the RGB chip swaps it for R / G / B fields), and quick colour dots
+			-- (the theme accent first, or the picker's own config.Swatches). The Host table keeps every
+			-- field the old popover had (Root, Preview, SvBase, Reticle, HueStrip, HueCursor, ChannelBoxes).
+			local ColorPickerPad = 12
+			local ColorPickerInner = Helpers.ColorPickerPopoverWidth - ColorPickerPad * 2
+			local ColorPickerSvHeight = 124
+			local ColorPickerHueTop = ColorPickerPad + ColorPickerSvHeight + 8
+			local ColorPickerRowTop = ColorPickerHueTop + 22 + 8
+			local ColorPickerDotsTop = ColorPickerRowTop + 30 + 12
+			local ColorPickerFont = "rbxasset://fonts/families/Nunito.json"
+			local ColorPickerQuickColors = {
+				Color3.fromRGB(255, 122, 198),
+				Color3.fromRGB(111, 139, 255),
+				Color3.fromRGB(167, 123, 255),
+				Color3.fromRGB(54, 211, 154),
+				Color3.fromRGB(255, 181, 71),
 			}
-		end
 
-		Theme.Listen(function()
-			local Palette = Theme.GetPalette()
+			local ColorPickerRound = function(parent, radius)
+				local Corner = Instance.new("UICorner")
+				Corner.CornerRadius = radius and UDim.new(0, radius) or UDim.new(1, 0)
+				Corner.Parent = parent
 
-			ColorPickerPopoverRoot.BackgroundColor3 = Palette.Section
-			ColorPickerPopoverRoot.BackgroundTransparency = Theme.Transparency(0.04)
-			ColorPickerPopoverStroke.Color = Palette.SectionStroke
-			ColorPickerPreviewStroke.Color = Palette.SectionStroke
-			ColorPickerHueCursorStroke.Color = Palette.Text
-
-			for index = 1, #ColorPickerChannelFields do
-				local Channel = ColorPickerChannelFields[index]
-
-				Channel.Field.BackgroundColor3 = Palette.Control
-				Channel.Stroke.Color = Palette.SectionStroke
-				Channel.Label.TextColor3 = Palette.Muted
-				ColorPickerChannelBoxes[index].TextColor3 = Palette.Text
+				return Corner
 			end
-		end)
+
+			local ColorPickerEdge = function(parent, transparency, thickness)
+				local Stroke = Instance.new("UIStroke")
+				Stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+				Stroke.Color = Color3.new(1, 1, 1)
+				Stroke.Transparency = transparency
+				Stroke.Thickness = thickness or 1
+				Stroke.Parent = parent
+
+				return Stroke
+			end
+
+			local ColorPickerWell = function(parent, name, position, size)
+				local Well = Instance.new("Frame")
+				Well.Name = name
+				Well.BackgroundColor3 = Color3.new(0, 0, 0)
+				Well.BackgroundTransparency = 0.78
+				Well.BorderSizePixel = 0
+				Well.Position = position
+				Well.Size = size
+				Well.ZIndex = 3
+				Well.Parent = parent
+				ColorPickerRound(Well, 9)
+
+				return Well, ColorPickerEdge(Well, 0.93)
+			end
+
+			Picker.PopoverRoot = Instance.new("CanvasGroup")
+			Picker.PopoverRoot.Name = "ColorPickerPopover"
+			Picker.PopoverRoot.Visible = false
+			Picker.PopoverRoot.Active = true
+			Picker.PopoverRoot.BackgroundColor3 = Color3.fromRGB(36, 28, 36)
+			Picker.PopoverRoot.BackgroundTransparency = 0.04
+			Picker.PopoverRoot.BorderSizePixel = 0
+			Picker.PopoverRoot.AnchorPoint = Vector2.new(1, 0)
+			Picker.PopoverRoot.Position = UDim2.fromOffset(0, 0)
+			Picker.PopoverRoot.Size = UDim2.fromOffset(Helpers.ColorPickerPopoverWidth, Helpers.ColorPickerPopoverHeight)
+			Picker.PopoverRoot.ZIndex = 2
+			Picker.PopoverRoot.Parent = Picker.OverlayGui
+
+			ColorPickerRound(Picker.PopoverRoot, 16)
+			local ColorPickerPopoverStroke = ColorPickerEdge(Picker.PopoverRoot, 0.9)
+
+			-- Glass like the dropdown sheet: blurred world behind, see-through tint with an accent wash.
+			local ColorPickerBlur = Helpers.Acrylic.Attach(Picker.PopoverRoot, function()
+				return 16
+			end)
+
+			local ColorPickerTint = Instance.new("Frame")
+			ColorPickerTint.Name = "Tint"
+			ColorPickerTint.Active = false
+			ColorPickerTint.BackgroundColor3 = AccentColor()
+			ColorPickerTint.BorderSizePixel = 0
+			ColorPickerTint.Size = UDim2.fromScale(1, 1)
+			ColorPickerTint.ZIndex = 2
+			ColorPickerTint.Parent = Picker.PopoverRoot
+
+			local ColorPickerTintCorner = Instance.new("UICorner")
+			ColorPickerTintCorner.CornerRadius = UDim.new(0, 16)
+			ColorPickerTintCorner.Parent = ColorPickerTint
+
+			local ColorPickerTintGradient = Instance.new("UIGradient")
+			ColorPickerTintGradient.Rotation = 35
+			ColorPickerTintGradient.Transparency = NumberSequence.new({
+				NumberSequenceKeypoint.new(0, 0.8),
+				NumberSequenceKeypoint.new(0.55, 1),
+				NumberSequenceKeypoint.new(1, 1),
+			})
+			ColorPickerTintGradient.Parent = ColorPickerTint
+
+			Picker.PopoverRoot.Destroying:Connect(ColorPickerBlur.Destroy)
+
+			Picker.PopoverRoot:GetPropertyChangedSignal("Visible"):Connect(function()
+				ColorPickerBlur.SetEnabled(Picker.PopoverRoot.Visible and Theme.GetBlur())
+
+				if Picker.PopoverRoot.Visible then
+					Picker.PopoverRoot.GroupTransparency = 1
+					SmoothTween(Picker.PopoverRoot, EaseFast, { GroupTransparency = 0 })
+				end
+			end)
+
+			-- Colour square: hue fill, white fade from the left, black fade from the bottom.
+			Picker.SvBase = Instance.new("ImageButton")
+			Picker.SvBase.Name = "SvPlane"
+			Picker.SvBase.AutoButtonColor = false
+			Picker.SvBase.ImageTransparency = 1
+			Picker.SvBase.BorderSizePixel = 0
+			Picker.SvBase.Position = UDim2.fromOffset(ColorPickerPad, ColorPickerPad)
+			Picker.SvBase.Size = UDim2.fromOffset(ColorPickerInner, ColorPickerSvHeight)
+			Picker.SvBase.ZIndex = 3
+			Picker.SvBase.Parent = Picker.PopoverRoot
+			ColorPickerRound(Picker.SvBase, 11)
+
+			local ColorPickerSvWhite = Instance.new("Frame")
+			ColorPickerSvWhite.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+			ColorPickerSvWhite.BorderSizePixel = 0
+			ColorPickerSvWhite.Size = UDim2.fromScale(1, 1)
+			ColorPickerSvWhite.Active = false
+			ColorPickerSvWhite.ZIndex = 4
+			ColorPickerSvWhite.Parent = Picker.SvBase
+			ColorPickerRound(ColorPickerSvWhite, 11)
+
+			local ColorPickerSvWhiteGrad = Instance.new("UIGradient")
+			ColorPickerSvWhiteGrad.Transparency = NumberSequence.new({
+				NumberSequenceKeypoint.new(0, 0),
+				NumberSequenceKeypoint.new(1, 1),
+			})
+			ColorPickerSvWhiteGrad.Parent = ColorPickerSvWhite
+
+			local ColorPickerSvBlack = Instance.new("Frame")
+			ColorPickerSvBlack.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
+			ColorPickerSvBlack.BorderSizePixel = 0
+			ColorPickerSvBlack.Size = UDim2.fromScale(1, 1)
+			ColorPickerSvBlack.Active = false
+			ColorPickerSvBlack.ZIndex = 5
+			ColorPickerSvBlack.Parent = Picker.SvBase
+			ColorPickerRound(ColorPickerSvBlack, 11)
+
+			local ColorPickerSvBlackGrad = Instance.new("UIGradient")
+			ColorPickerSvBlackGrad.Rotation = 90
+			ColorPickerSvBlackGrad.Transparency = NumberSequence.new({
+				NumberSequenceKeypoint.new(0, 1),
+				NumberSequenceKeypoint.new(1, 0),
+			})
+			ColorPickerSvBlackGrad.Parent = ColorPickerSvBlack
+
+			Picker.Reticle = Instance.new("Frame")
+			Picker.Reticle.Name = "Reticle"
+			Picker.Reticle.AnchorPoint = Vector2.new(0.5, 0.5)
+			Picker.Reticle.BackgroundColor3 = Color3.new(1, 0, 0)
+			Picker.Reticle.BackgroundTransparency = 0
+			Picker.Reticle.Size = UDim2.fromOffset(16, 16)
+			Picker.Reticle.Active = false
+			Picker.Reticle.ZIndex = 6
+			Picker.Reticle.Parent = Picker.SvBase
+			ColorPickerRound(Picker.Reticle)
+			ColorPickerEdge(Picker.Reticle, 0, 2.5)
+
+			-- Hue: a pill slider. The strip is a 22 px hit area; the visible bar is 12 px tall.
+			Picker.HueStrip = Instance.new("ImageButton")
+			Picker.HueStrip.Name = "HueStrip"
+			Picker.HueStrip.AutoButtonColor = false
+			Picker.HueStrip.BackgroundTransparency = 1
+			Picker.HueStrip.ImageTransparency = 1
+			Picker.HueStrip.BorderSizePixel = 0
+			Picker.HueStrip.Position = UDim2.fromOffset(ColorPickerPad + 4, ColorPickerHueTop)
+			Picker.HueStrip.Size = UDim2.fromOffset(ColorPickerInner - 8, 22)
+			Picker.HueStrip.ZIndex = 3
+			Picker.HueStrip.Parent = Picker.PopoverRoot
+
+			local ColorPickerHueBar = Instance.new("Frame")
+			ColorPickerHueBar.Name = "Bar"
+			ColorPickerHueBar.AnchorPoint = Vector2.new(0, 0.5)
+			ColorPickerHueBar.BackgroundColor3 = Color3.new(1, 1, 1)
+			ColorPickerHueBar.BorderSizePixel = 0
+			ColorPickerHueBar.Position = UDim2.fromScale(0, 0.5)
+			ColorPickerHueBar.Size = UDim2.new(1, 0, 0, 12)
+			ColorPickerHueBar.Active = false
+			ColorPickerHueBar.ZIndex = 3
+			ColorPickerHueBar.Parent = Picker.HueStrip
+			ColorPickerRound(ColorPickerHueBar)
+
+			local ColorPickerHueGrad = Instance.new("UIGradient")
+			ColorPickerHueGrad.Color = ColorSequence.new({
+				ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 0, 0)),
+				ColorSequenceKeypoint.new(0.17, Color3.fromRGB(255, 255, 0)),
+				ColorSequenceKeypoint.new(0.33, Color3.fromRGB(0, 255, 0)),
+				ColorSequenceKeypoint.new(0.5, Color3.fromRGB(0, 255, 255)),
+				ColorSequenceKeypoint.new(0.67, Color3.fromRGB(0, 0, 255)),
+				ColorSequenceKeypoint.new(0.83, Color3.fromRGB(255, 0, 255)),
+				ColorSequenceKeypoint.new(1, Color3.fromRGB(255, 0, 0)),
+			})
+			ColorPickerHueGrad.Parent = ColorPickerHueBar
+
+			Picker.HueCursor = Instance.new("Frame")
+			Picker.HueCursor.Name = "Knob"
+			Picker.HueCursor.AnchorPoint = Vector2.new(0.5, 0.5)
+			Picker.HueCursor.BackgroundColor3 = Color3.fromRGB(255, 0, 0)
+			Picker.HueCursor.BorderSizePixel = 0
+			Picker.HueCursor.Position = UDim2.fromScale(0, 0.5)
+			Picker.HueCursor.Size = UDim2.fromOffset(18, 18)
+			Picker.HueCursor.Active = false
+			Picker.HueCursor.ZIndex = 5
+			Picker.HueCursor.Parent = Picker.HueStrip
+			ColorPickerRound(Picker.HueCursor)
+			ColorPickerEdge(Picker.HueCursor, 0, 3)
+
+			-- Value row: preview dot, hex field (or R / G / B fields) and the RGB / HEX chip.
+			Picker.Preview = Instance.new("Frame")
+			Picker.Preview.Name = "Preview"
+			Picker.Preview.BorderSizePixel = 0
+			Picker.Preview.Position = UDim2.fromOffset(ColorPickerPad, ColorPickerRowTop)
+			Picker.Preview.Size = UDim2.fromOffset(30, 30)
+			Picker.Preview.ZIndex = 3
+			Picker.Preview.Parent = Picker.PopoverRoot
+			ColorPickerRound(Picker.Preview)
+			local ColorPickerPreviewStroke = ColorPickerEdge(Picker.Preview, 0.8)
+
+			local ColorPickerFieldWidth = ColorPickerInner - 36 - 58
+			local ColorPickerHexField = ColorPickerWell(Picker.PopoverRoot, "HexField", UDim2.fromOffset(ColorPickerPad + 36, ColorPickerRowTop), UDim2.fromOffset(ColorPickerFieldWidth, 30))
+
+			local ColorPickerHash = Instance.new("TextLabel")
+			ColorPickerHash.BackgroundTransparency = 1
+			ColorPickerHash.FontFace = Font.new(ColorPickerFont, Enum.FontWeight.Bold, Enum.FontStyle.Normal)
+			ColorPickerHash.Text = "#"
+			ColorPickerHash.TextColor3 = Color3.fromRGB(255, 240, 240)
+			ColorPickerHash.TextTransparency = 0.6
+			ColorPickerHash.TextSize = 12
+			ColorPickerHash.Position = UDim2.fromOffset(8, 0)
+			ColorPickerHash.Size = UDim2.new(0, 12, 1, 0)
+			ColorPickerHash.ZIndex = 4
+			ColorPickerHash.Parent = ColorPickerHexField
+
+			local ColorPickerHexBox = Instance.new("TextBox")
+			ColorPickerHexBox.Name = "Hex"
+			ColorPickerHexBox.BackgroundTransparency = 1
+			ColorPickerHexBox.ClearTextOnFocus = false
+			ColorPickerHexBox.FontFace = Font.new(ColorPickerFont, Enum.FontWeight.Bold, Enum.FontStyle.Normal)
+			ColorPickerHexBox.Text = "FFFFFF"
+			ColorPickerHexBox.TextColor3 = Color3.fromRGB(255, 255, 255)
+			ColorPickerHexBox.TextSize = 13
+			ColorPickerHexBox.TextXAlignment = Enum.TextXAlignment.Left
+			ColorPickerHexBox.Position = UDim2.fromOffset(22, 0)
+			ColorPickerHexBox.Size = UDim2.new(1, -26, 1, 0)
+			ColorPickerHexBox.ZIndex = 4
+			ColorPickerHexBox.Parent = ColorPickerHexField
+
+			local ColorPickerRgbRow = Instance.new("Frame")
+			ColorPickerRgbRow.Name = "RgbFields"
+			ColorPickerRgbRow.BackgroundTransparency = 1
+			ColorPickerRgbRow.Position = UDim2.fromOffset(ColorPickerPad + 36, ColorPickerRowTop)
+			ColorPickerRgbRow.Size = UDim2.fromOffset(ColorPickerFieldWidth, 30)
+			ColorPickerRgbRow.Visible = false
+			ColorPickerRgbRow.ZIndex = 3
+			ColorPickerRgbRow.Parent = Picker.PopoverRoot
+
+			local ColorPickerRgbLayout = Instance.new("UIListLayout")
+			ColorPickerRgbLayout.FillDirection = Enum.FillDirection.Horizontal
+			ColorPickerRgbLayout.Padding = UDim.new(0, 4)
+			ColorPickerRgbLayout.SortOrder = Enum.SortOrder.LayoutOrder
+			ColorPickerRgbLayout.Parent = ColorPickerRgbRow
+
+			Picker.ChannelBoxes = {}
+			local ColorPickerChannelFields = {}
+			local ColorPickerChannelLabels = { "R", "G", "B" }
+			local ColorPickerChannelWidth = math.floor((ColorPickerFieldWidth - 8) / 3)
+
+			for ChannelIndex = 1, 3 do
+				local ChannelField, ChannelStroke = ColorPickerWell(ColorPickerRgbRow, ColorPickerChannelLabels[ChannelIndex], UDim2.new(), UDim2.fromOffset(ColorPickerChannelWidth, 30))
+				ChannelField.LayoutOrder = ChannelIndex
+
+				local ChannelBox = Instance.new("TextBox")
+				ChannelBox.ClearTextOnFocus = false
+				ChannelBox.FontFace = Font.new(ColorPickerFont, Enum.FontWeight.Bold, Enum.FontStyle.Normal)
+				ChannelBox.PlaceholderText = ColorPickerChannelLabels[ChannelIndex]
+				ChannelBox.Text = "0"
+				ChannelBox.TextColor3 = Color3.fromRGB(255, 255, 255)
+				ChannelBox.TextSize = 13
+				ChannelBox.BackgroundTransparency = 1
+				ChannelBox.BorderSizePixel = 0
+				ChannelBox.Size = UDim2.fromScale(1, 1)
+				ChannelBox.ZIndex = 4
+				ChannelBox.Parent = ChannelField
+
+				Picker.ChannelBoxes[ChannelIndex] = ChannelBox
+				ColorPickerChannelFields[#ColorPickerChannelFields + 1] = {
+					Field = ChannelField,
+					Stroke = ChannelStroke,
+				}
+			end
+
+			local ColorPickerModeChip = Instance.new("TextButton")
+			ColorPickerModeChip.Name = "ModeChip"
+			ColorPickerModeChip.AutoButtonColor = false
+			ColorPickerModeChip.BackgroundColor3 = Color3.new(0, 0, 0)
+			ColorPickerModeChip.BackgroundTransparency = 0.78
+			ColorPickerModeChip.BorderSizePixel = 0
+			ColorPickerModeChip.FontFace = Font.new(ColorPickerFont, Enum.FontWeight.Bold, Enum.FontStyle.Normal)
+			ColorPickerModeChip.Text = "RGB"
+			ColorPickerModeChip.TextColor3 = Color3.fromRGB(255, 240, 240)
+			ColorPickerModeChip.TextTransparency = 0.4
+			ColorPickerModeChip.TextSize = 11
+			ColorPickerModeChip.Position = UDim2.fromOffset(ColorPickerPad + ColorPickerInner - 52, ColorPickerRowTop)
+			ColorPickerModeChip.Size = UDim2.fromOffset(52, 30)
+			ColorPickerModeChip.ZIndex = 3
+			ColorPickerModeChip.Parent = Picker.PopoverRoot
+			ColorPickerRound(ColorPickerModeChip, 9)
+			ColorPickerEdge(ColorPickerModeChip, 0.93)
+
+			ColorPickerModeChip.MouseButton1Click:Connect(function()
+				local Rgb = not ColorPickerRgbRow.Visible
+
+				ColorPickerRgbRow.Visible = Rgb
+				ColorPickerHexField.Visible = not Rgb
+				ColorPickerModeChip.Text = Rgb and "HEX" or "RGB"
+			end)
+
+			ColorPickerModeChip.MouseEnter:Connect(function()
+				SmoothTween(ColorPickerModeChip, EaseFast, { TextTransparency = 0.1, BackgroundTransparency = 0.7 })
+			end)
+
+			ColorPickerModeChip.MouseLeave:Connect(function()
+				SmoothTween(ColorPickerModeChip, EaseFast, { TextTransparency = 0.4, BackgroundTransparency = 0.78 })
+			end)
+
+			-- Quick colours: the theme accent, then the picker's config.Swatches or five bright defaults.
+			local ColorPickerDotRow = Instance.new("Frame")
+			ColorPickerDotRow.Name = "Swatches"
+			ColorPickerDotRow.BackgroundTransparency = 1
+			ColorPickerDotRow.Position = UDim2.fromOffset(ColorPickerPad, ColorPickerDotsTop)
+			ColorPickerDotRow.Size = UDim2.fromOffset(ColorPickerInner, 20)
+			ColorPickerDotRow.ZIndex = 3
+			ColorPickerDotRow.Parent = Picker.PopoverRoot
+
+			local ColorPickerDotLayout = Instance.new("UIListLayout")
+			ColorPickerDotLayout.FillDirection = Enum.FillDirection.Horizontal
+			ColorPickerDotLayout.Padding = UDim.new(0, 7)
+			ColorPickerDotLayout.SortOrder = Enum.SortOrder.LayoutOrder
+			ColorPickerDotLayout.VerticalAlignment = Enum.VerticalAlignment.Center
+			ColorPickerDotLayout.Parent = ColorPickerDotRow
+
+			local ColorPickerDots = {}
+
+			for DotIndex = 1, 8 do
+				local Holder = Instance.new("Frame")
+				Holder.BackgroundTransparency = 1
+				Holder.LayoutOrder = DotIndex
+				Holder.Size = UDim2.fromOffset(20, 20)
+				Holder.Visible = false
+				Holder.ZIndex = 3
+				Holder.Parent = ColorPickerDotRow
+				ColorPickerRound(Holder)
+
+				local Ring = Instance.new("UIStroke")
+				Ring.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+				Ring.Thickness = 1.5
+				Ring.Enabled = false
+				Ring.Parent = Holder
+
+				local Dot = Instance.new("TextButton")
+				Dot.AutoButtonColor = false
+				Dot.Text = ""
+				Dot.AnchorPoint = Vector2.new(0.5, 0.5)
+				Dot.BorderSizePixel = 0
+				Dot.Position = UDim2.fromScale(0.5, 0.5)
+				Dot.Size = UDim2.fromScale(1, 1)
+				Dot.ZIndex = 4
+				Dot.Parent = Holder
+				ColorPickerRound(Dot)
+				ColorPickerEdge(Dot, 0.85)
+
+				local Entry = { Holder = Holder, Ring = Ring, Dot = Dot, Color = nil }
+				ColorPickerDots[DotIndex] = Entry
+
+				Dot.MouseButton1Click:Connect(function()
+					local Host = Object.ColorPickerPopover
+					local Owner = Host and Host.Owner
+
+					if Owner and Entry.Color and not (Owner.config and Owner.config.Locked) then
+						Owner:SetValue(Entry.Color, true)
+					end
+				end)
+			end
+
+			local ColorPickerNear = function(a, b)
+				return math.abs(a.R - b.R) < 0.012 and math.abs(a.G - b.G) < 0.012 and math.abs(a.B - b.B) < 0.012
+			end
+
+			local ColorPickerPaintDots = function()
+				local Host = Object.ColorPickerPopover
+				local Owner = Host and Host.Owner
+				local Custom = Owner and Owner.config and Owner.config.Swatches
+				local Colors = { Theme.GetAccent() }
+				local Source = type(Custom) == "table" and #Custom > 0 and Custom or ColorPickerQuickColors
+
+				for index = 1, #Source do
+					local Value = Persist.ColorRgb.UnpackRgb(Source[index], nil)
+
+					if typeof(Value) == "Color3" and #Colors < #ColorPickerDots then
+						Colors[#Colors + 1] = Value
+					end
+				end
+
+				local Current = Picker.Preview.BackgroundColor3
+
+				for index = 1, #ColorPickerDots do
+					local Entry = ColorPickerDots[index]
+					local Value = Colors[index]
+
+					Entry.Color = Value
+					Entry.Holder.Visible = Value ~= nil
+
+					if Value then
+						local Picked = ColorPickerNear(Value, Current)
+
+						Entry.Dot.BackgroundColor3 = Value
+						Entry.Ring.Color = Value
+						Entry.Ring.Enabled = Picked
+						Entry.Dot.Size = Picked and UDim2.fromOffset(14, 14) or UDim2.fromScale(1, 1)
+					end
+				end
+			end
+
+			-- Every sync writes Preview and SvBase, so the knobs, hex field and dots follow from here.
+			Picker.Preview:GetPropertyChangedSignal("BackgroundColor3"):Connect(function()
+				local Color = Picker.Preview.BackgroundColor3
+
+				Picker.Reticle.BackgroundColor3 = Color
+
+				if not ColorPickerHexBox:IsFocused() then
+					ColorPickerHexBox.Text = string.sub(Persist.ColorRgb.FormatHex(Color), 2)
+				end
+
+				ColorPickerPaintDots()
+			end)
+
+			Picker.SvBase:GetPropertyChangedSignal("BackgroundColor3"):Connect(function()
+				Picker.HueCursor.BackgroundColor3 = Picker.SvBase.BackgroundColor3
+			end)
+
+			ColorPickerHexBox.FocusLost:Connect(function()
+				local Host = Object.ColorPickerPopover
+				local Owner = Host and Host.Owner
+				local Parsed = Persist.ColorRgb.ParseHex(ColorPickerHexBox.Text)
+
+				if Owner and Parsed and not (Owner.config and Owner.config.Locked) then
+					Owner:SetValue(Parsed, true)
+				end
+
+				ColorPickerHexBox.Text = string.sub(Persist.ColorRgb.FormatHex(Picker.Preview.BackgroundColor3), 2)
+			end)
+
+			Picker.PopoverRoot:GetPropertyChangedSignal("Visible"):Connect(function()
+				if Picker.PopoverRoot.Visible then
+					ColorPickerPaintDots()
+				end
+			end)
+
+			ThemeListenFor(Object, function()
+				local Palette = Theme.GetPalette()
+
+				Picker.PopoverRoot.BackgroundColor3 = Palette.Popover or Palette.Section
+				Picker.PopoverRoot.BackgroundTransparency = Theme.Transparency(Theme.GetBlur() and 0.2 or 0.04)
+				ColorPickerBlur.SetEnabled(Picker.PopoverRoot.Visible and Theme.GetBlur())
+				ColorPickerTint.BackgroundColor3 = Theme.GetAccent()
+				ColorPickerPopoverStroke.Color = Color3.new(1, 1, 1)
+				ColorPickerHexBox.TextColor3 = Palette.Text
+
+				for index = 1, #Picker.ChannelBoxes do
+					Picker.ChannelBoxes[index].TextColor3 = Palette.Text
+					Picker.ChannelBoxes[index].PlaceholderColor3 = Palette.Muted
+				end
+
+				ColorPickerPaintDots()
+			end)
+		end
 
 		Object.ColorPickerPopover = {
-			Root = ColorPickerPopoverRoot,
-			Preview = ColorPickerPreview,
-			SvBase = ColorPickerSvBase,
-			Reticle = ColorPickerReticle,
-			HueStrip = ColorPickerHueStrip,
-			HueCursor = ColorPickerHueCursor,
-			ChannelBoxes = ColorPickerChannelBoxes,
+			Root = Picker.PopoverRoot,
+			Preview = Picker.Preview,
+			SvBase = Picker.SvBase,
+			Reticle = Picker.Reticle,
+			HueStrip = Picker.HueStrip,
+			HueCursor = Picker.HueCursor,
+			ChannelBoxes = Picker.ChannelBoxes,
 			Owner = nil,
 			DragMode = nil,
 			Syncing = false,
-			Veil = ColorPickerModalVeil,
+			Veil = Picker.ModalVeil,
 		}
 
-		Object.ColorPickerPopoverRoot = ColorPickerPopoverRoot
+		Object.ColorPickerPopoverRoot = Picker.PopoverRoot
 
 		Object.SetColorPickerOverlayVisible = function(self, visible)
 			if self.ColorPickerModalVeil then
@@ -7552,11 +10977,11 @@ return LPH_JIT_MAX(function()
 			end
 		end
 
-		local ColorPickerRefreshPosition = function()
+		Picker.RefreshPosition = function()
 			local Host = Object.ColorPickerPopover
 			local Owner = Host and Host.Owner
 
-			if not Host or not Owner or not ColorPickerPopoverRoot.Visible then
+			if not Host or not Owner or not Picker.PopoverRoot.Visible then
 				return
 			end
 
@@ -7577,40 +11002,40 @@ return LPH_JIT_MAX(function()
 			local RightEdge = AnchorPos.X + AnchorSize.X
 			local OffsetY = AnchorPos.Y + AnchorSize.Y + Gap
 
-			ColorPickerPopoverRoot.AnchorPoint = Vector2.new(1, 0)
+			Picker.PopoverRoot.AnchorPoint = Vector2.new(1, 0)
 
-			if OffsetY + ColorPickerPopoverHeight > Viewport.Y - Gap then
-				OffsetY = AnchorPos.Y - ColorPickerPopoverHeight - Gap
+			if OffsetY + Helpers.ColorPickerPopoverHeight > Viewport.Y - Gap then
+				OffsetY = AnchorPos.Y - Helpers.ColorPickerPopoverHeight - Gap
 			end
 
-			OffsetY = math.clamp(OffsetY, Gap, math.max(Gap, Viewport.Y - ColorPickerPopoverHeight - Gap))
+			OffsetY = math.clamp(OffsetY, Gap, math.max(Gap, Viewport.Y - Helpers.ColorPickerPopoverHeight - Gap))
 
 			local PopoverRight = RightEdge
-			local PopoverLeft = PopoverRight - ColorPickerPopoverWidth
+			local PopoverLeft = PopoverRight - Helpers.ColorPickerPopoverWidth
 
 			if PopoverLeft < PageLeft + PagePadding then
 				PopoverLeft = PageLeft + PagePadding
-				PopoverRight = PopoverLeft + ColorPickerPopoverWidth
+				PopoverRight = PopoverLeft + Helpers.ColorPickerPopoverWidth
 			end
 
 			if PopoverRight > PageRight - PagePadding then
 				PopoverRight = PageRight - PagePadding
-				PopoverLeft = PopoverRight - ColorPickerPopoverWidth
+				PopoverLeft = PopoverRight - Helpers.ColorPickerPopoverWidth
 			end
 
-			ColorPickerPopoverRoot.Position = UDim2.fromOffset(PopoverRight, OffsetY)
+			Picker.PopoverRoot.Position = UDim2.fromOffset(PopoverRight, OffsetY)
 		end
 
-		Object.ColorPickerRefreshPosition = ColorPickerRefreshPosition
+		Object.ColorPickerRefreshPosition = Picker.RefreshPosition
 
-		local RefreshColorPickerWithWindow = function()
-			if ColorPickerPopoverRoot.Visible then
-				ColorPickerRefreshPosition()
+		Picker.RefreshColorPickerWithWindow = function()
+			if Picker.PopoverRoot.Visible then
+				Picker.RefreshPosition()
 			end
 		end
 
-		References["CanvasGroup"]:GetPropertyChangedSignal("AbsolutePosition"):Connect(RefreshColorPickerWithWindow)
-		References["CanvasGroup"]:GetPropertyChangedSignal("AbsoluteSize"):Connect(RefreshColorPickerWithWindow)
+		References["CanvasGroup"]:GetPropertyChangedSignal("AbsolutePosition"):Connect(Picker.RefreshColorPickerWithWindow)
+		References["CanvasGroup"]:GetPropertyChangedSignal("AbsoluteSize"):Connect(Picker.RefreshColorPickerWithWindow)
 
 		Object.HideColorPickerPopover = function(self)
 			local Host = self.ColorPickerPopover
@@ -7630,38 +11055,49 @@ return LPH_JIT_MAX(function()
 			self:SetColorPickerOverlayVisible(false)
 		end
 
-		local SearchSuggestCorner = Instance.new("UICorner")
-		SearchSuggestCorner.CornerRadius = UDim.new(0, 6)
-		SearchSuggestCorner.Parent = SearchSuggestPanel
+		Search.SuggestCorner = Instance.new("UICorner")
+		Search.SuggestCorner.CornerRadius = UDim.new(0, 12)
+		Search.SuggestCorner.Parent = Search.SuggestPanel
 
-		local SearchSuggestStroke = Instance.new("UIStroke")
-		SearchSuggestStroke.Color = References["UIStroke_2"].Color
-		SearchSuggestStroke.Thickness = References["UIStroke_2"].Thickness
-		SearchSuggestStroke.Parent = SearchSuggestPanel
+		Search.SuggestStroke = Instance.new("UIStroke")
+		Search.SuggestStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+		Search.SuggestStroke.Color = Color3.new(1, 1, 1)
+		Search.SuggestStroke.Transparency = 0.9
+		Search.SuggestStroke.Thickness = 1
+		Search.SuggestStroke.Parent = Search.SuggestPanel
 
-		Theme.Listen(function()
+		ThemeListenFor(Object, function()
 			local Palette = Theme.GetPalette()
 
-			SearchSuggestPanel.BackgroundColor3 = Palette.Navigation
-			SearchSuggestStroke.Color = Palette.SectionStroke
+			Search.SuggestPanel.BackgroundColor3 = Palette.Popover or Palette.Navigation
+			Search.SuggestStroke.Color = Color3.new(1, 1, 1)
+			Search.SuggestStroke.Transparency = 0.9
 		end)
 
-		local SearchSuggestList = Instance.new("ScrollingFrame")
-		SearchSuggestList.Name = "List"
-		SearchSuggestList.Size = UDim2.fromScale(1, 1)
-		SearchSuggestList.Active = false
-		SearchSuggestList.BackgroundTransparency = 1
-		SearchSuggestList.BorderSizePixel = 0
-		SearchSuggestList.ScrollBarThickness = 3
-		SearchSuggestList.CanvasSize = UDim2.fromOffset(0, 0)
-		SearchSuggestList.AutomaticCanvasSize = Enum.AutomaticSize.Y
-		SearchSuggestList.Parent = SearchSuggestPanel
+		Search.SuggestList = Instance.new("ScrollingFrame")
+		Search.SuggestList.Name = "List"
+		Search.SuggestList.Size = UDim2.fromScale(1, 1)
+		Search.SuggestList.Active = false
+		Search.SuggestList.BackgroundTransparency = 1
+		Search.SuggestList.BorderSizePixel = 0
+		Search.SuggestList.ScrollBarThickness = 3
+		Search.SuggestList.CanvasSize = UDim2.fromOffset(0, 0)
+		Search.SuggestList.AutomaticCanvasSize = Enum.AutomaticSize.Y
+		Search.SuggestList.Parent = Search.SuggestPanel
 
-		local SearchSuggestLayout = Instance.new("UIListLayout")
-		SearchSuggestLayout.SortOrder = Enum.SortOrder.LayoutOrder
-		SearchSuggestLayout.Parent = SearchSuggestList
+		Search.SuggestPad = Instance.new("UIPadding")
+		Search.SuggestPad.PaddingTop = UDim.new(0, 4)
+		Search.SuggestPad.PaddingBottom = UDim.new(0, 4)
+		Search.SuggestPad.PaddingLeft = UDim.new(0, 4)
+		Search.SuggestPad.PaddingRight = UDim.new(0, 4)
+		Search.SuggestPad.Parent = Search.SuggestList
 
-		local SearchConfigMatches = function(actionConfig, query, pathText)
+		Search.SuggestLayout = Instance.new("UIListLayout")
+		Search.SuggestLayout.SortOrder = Enum.SortOrder.LayoutOrder
+		Search.SuggestLayout.Padding = UDim.new(0, 2)
+		Search.SuggestLayout.Parent = Search.SuggestList
+
+		Search.ConfigMatches = function(actionConfig, query, pathText)
 			if query == "" then
 				return false
 			end
@@ -7691,80 +11127,78 @@ return LPH_JIT_MAX(function()
 			return false
 		end
 
-		local SearchBuildPath = function(tab, sectionOption, label)
+		Search.BuildPath = function(tab, sectionOption, label)
 			local TabText = tab.config.Text or "Tab"
 			local OptionText = sectionOption.config.Text or "Section"
 			local HeaderText = label.config.Header or "Group"
 
-			return TabText .. " > " .. OptionText .. " > " .. HeaderText
+			return TabText .. " · " .. OptionText .. " · " .. HeaderText
 		end
 
-		local SearchSuggestGap = 10
+		Search.SuggestGap = 10
 
-		local SearchUpdateSuggestPosition = function(rowCount)
+		Search.UpdateSuggestPosition = function(rowCount)
 			rowCount = rowCount or 0
 
-			if SearchTeardown or not SearchSuggestPanel.Parent then
+			if Search.Teardown or not Search.SuggestPanel.Parent then
 				return
 			end
 
 			if not References["CanvasGroup"].Visible then
-				SearchSuggestPanel.Visible = false
+				Search.SuggestPanel.Visible = false
 				return
 			end
 
 			local TextBoxFrame = References["TextBoxFrame"]
-			local SearchFrame = References["Search"]
 			local FramePosition = TextBoxFrame.AbsolutePosition
 			local FrameSize = TextBoxFrame.AbsoluteSize
-			local VisibleRows = math.min(rowCount, SearchSuggestVisibleRows)
-			local Height = math.max(0, VisibleRows) * SearchSuggestRowHeight() + 4
-			local OffsetY = SearchFrame.AbsolutePosition.Y
-				+ SearchFrame.AbsoluteSize.Y
-				+ SearchSuggestGap
-				+ FrameSize.Y
+			local Scale = LayoutScale(TextBoxFrame)
+			local VisibleRows = math.max(0, math.min(rowCount, Search.SuggestVisibleRows))
+			local Height = VisibleRows * Search.SuggestRowHeight() + math.max(0, VisibleRows - 1) * 2 + 8
+			local Width = math.max(FrameSize.X, math.floor(280 * Scale + 0.5))
 
-			SearchSuggestPanel.Position = UDim2.fromOffset(FramePosition.X, OffsetY)
-			SearchSuggestPanel.Size = UDim2.fromOffset(FrameSize.X, Height)
+			-- Right edges line up with the search field, a small gap below it.
+			Search.SuggestPanel.Position = UDim2.fromOffset(FramePosition.X + FrameSize.X - Width, FramePosition.Y + FrameSize.Y + math.floor(6 * Scale + 0.5))
+			Search.SuggestPanel.Size = UDim2.fromOffset(Width, Height)
 		end
 
-		local SearchRefreshSuggestPosition = function()
-			if SearchTeardown or not SearchSuggestPanel.Visible then
+		Search.RefreshSuggestPosition = function()
+			if Search.Teardown or not Search.SuggestPanel.Visible then
 				return
 			end
 
 			local VisibleCount = 0
 
-			for index = 1, #SearchSuggestRows do
-				if SearchSuggestRows[index].Button.Visible then
+			for index = 1, #Search.SuggestRows do
+				if Search.SuggestRows[index].Button.Visible then
 					VisibleCount += 1
 				end
 			end
 
-			SearchUpdateSuggestPosition(VisibleCount)
+			Search.UpdateSuggestPosition(VisibleCount)
 		end
 
 		Theme.ListenScale(function()
-			local RowHeight = SearchSuggestRowHeight()
-			local TitleSize = SearchSuggestTitleSize()
-			local PathSize = SearchSuggestPathSize()
+			local RowHeight = Search.SuggestRowHeight()
+			local TitleSize = Search.SuggestTitleSize()
+			local PathSize = Search.SuggestPathSize()
 
-			for index = 1, #SearchSuggestRows do
-				local Row = SearchSuggestRows[index]
+			for index = 1, #Search.SuggestRows do
+				local Row = Search.SuggestRows[index]
 
-				Row.Button.Size = UDim2.new(1, -4, 0, RowHeight)
+				Row.Button.Size = UDim2.new(1, 0, 0, RowHeight)
 				Row.Title.TextSize = TitleSize
 				Row.Path.TextSize = PathSize
 			end
 
-			SearchRefreshSuggestPosition()
+			Search.RefreshSuggestPosition()
 
 			if Object.ColorPickerRefreshPosition then
 				Object:ColorPickerRefreshPosition()
 			end
 		end)
 
-		local SearchPointInside = function(guiObject, point)
+		Search.PointInside = function(guiObject, point)
 			if not guiObject or not guiObject.Visible then
 				return false
 			end
@@ -7779,59 +11213,62 @@ return LPH_JIT_MAX(function()
 		end
 
 		Object.SearchHideSuggestions = function(_self)
-			if SearchTeardown then
+			if Search.Teardown then
 				return
 			end
 
-			SearchSuggestPanel.Visible = false
-			SearchSelectedIndex = 0
-			SearchCurrentEntries = {}
+			Search.SuggestPanel.Visible = false
+			Search.SelectedIndex = 0
+			Search.CurrentEntries = {}
 		end
 
 		Object.SearchRenderSuggestions = function(self, entries)
-			for index = 1, #SearchSuggestRows do
-				SearchSuggestRows[index].Button.Visible = false
+			for index = 1, #Search.SuggestRows do
+				Search.SuggestRows[index].Button.Visible = false
 			end
 
-			SearchCurrentEntries = entries
-			SearchSelectedIndex = #entries > 0 and 1 or 0
+			Search.CurrentEntries = entries
+			Search.SelectedIndex = #entries > 0 and 1 or 0
 
 			if #entries == 0 then
-				SearchSuggestPanel.Visible = false
+				Search.SuggestPanel.Visible = false
 				return
 			end
 
-			SearchUpdateSuggestPosition(#entries)
+			Search.UpdateSuggestPosition(#entries)
 
 			for index = 1, #entries do
 				local Entry = entries[index]
-				local Row = SearchSuggestRows[index]
+				local Row = Search.SuggestRows[index]
 
 				if not Row then
 					local RowIndex = index
 					local Button = Instance.new("TextButton")
 					Button.AutoButtonColor = false
-					Button.BackgroundColor3 = ControlColor()
-					Theme.Bind(Button, "Control")
+					Button.BackgroundColor3 = Color3.new(1, 1, 1)
 					Button.BackgroundTransparency = 1
 					Button.BorderSizePixel = 0
-					Button.Size = UDim2.new(1, -4, 0, SearchSuggestRowHeight())
+					Button.Size = UDim2.new(1, 0, 0, Search.SuggestRowHeight())
 					Button.Text = ""
+
+					local ButtonCorner = Instance.new("UICorner")
+					ButtonCorner.CornerRadius = UDim.new(0, 9)
+					ButtonCorner.Parent = Button
 					Button.Active = true
 					Button.ZIndex = 2
-					Button.Parent = SearchSuggestList
+					Button.Parent = Search.SuggestList
 
 					local Title = Instance.new("TextLabel")
 					Title.Name = "Title"
 					Title.BackgroundTransparency = 1
-					Title.FontFace = Font.new("rbxasset://fonts/families/SourceSansPro.json", Enum.FontWeight.SemiBold, Enum.FontStyle.Normal)
+					Title.FontFace = Font.new("rbxasset://fonts/families/Nunito.json", Enum.FontWeight.Bold, Enum.FontStyle.Normal)
 					Title.TextColor3 = Theme.GetPalette().Text
-					Title.TextSize = SearchSuggestTitleSize()
+					Title.TextSize = Search.SuggestTitleSize()
 					Title.RichText = true
 					Title.TextXAlignment = Enum.TextXAlignment.Left
 					Title.TextTruncate = Enum.TextTruncate.AtEnd
-					Title.Position = UDim2.new(0, 10, 0, 8)
-					Title.Size = UDim2.new(1, -20, 0, 16)
+					Title.Position = UDim2.new(0, 12, 0, 7)
+					Title.Size = UDim2.new(1, -24, 0, 17)
 					Title.Active = false
 					Title.ZIndex = 3
 					Title.Parent = Button
@@ -7839,28 +11276,28 @@ return LPH_JIT_MAX(function()
 					local Path = Instance.new("TextLabel")
 					Path.Name = "Path"
 					Path.BackgroundTransparency = 1
-					Path.FontFace = Font.new("rbxasset://fonts/families/SourceSansPro.json", Enum.FontWeight.Regular, Enum.FontStyle.Normal)
+					Path.FontFace = Font.new("rbxasset://fonts/families/Nunito.json", Enum.FontWeight.SemiBold, Enum.FontStyle.Normal)
 					Path.TextColor3 = Theme.GetPalette().Muted
-					Path.TextSize = SearchSuggestPathSize()
+					Path.TextSize = Search.SuggestPathSize()
 					Path.RichText = true
 					Path.TextXAlignment = Enum.TextXAlignment.Left
 					Path.TextTruncate = Enum.TextTruncate.AtEnd
-					Path.Position = UDim2.new(0, 10, 0, 24)
-					Path.Size = UDim2.new(1, -20, 0, 14)
+					Path.Position = UDim2.new(0, 12, 0, 25)
+					Path.Size = UDim2.new(1, -24, 0, 14)
 					Path.Active = false
 					Path.ZIndex = 3
 					Path.Parent = Button
 
 					local RowSignals = {
 						Button.MouseEnter:Connect(function()
-							SearchSelectedIndex = RowIndex
-							SearchApplyRowHighlight()
+							Search.SelectedIndex = RowIndex
+							Search.ApplyRowHighlight()
 						end),
 						Button.MouseLeave:Connect(function()
-							SearchApplyRowHighlight()
+							Search.ApplyRowHighlight()
 						end),
 						Button.MouseButton1Click:Connect(function()
-							local RowEntry = SearchSuggestRows[RowIndex] and SearchSuggestRows[RowIndex].Entry
+							local RowEntry = Search.SuggestRows[RowIndex] and Search.SuggestRows[RowIndex].Entry
 
 							if RowEntry then
 								Object:SearchNavigateTo(RowEntry)
@@ -7876,7 +11313,7 @@ return LPH_JIT_MAX(function()
 						Signals = RowSignals;
 					}
 
-					SearchSuggestRows[index] = Row
+					Search.SuggestRows[index] = Row
 				end
 
 				Row.Button.Visible = true
@@ -7886,8 +11323,13 @@ return LPH_JIT_MAX(function()
 				Row.Entry = Entry
 			end
 
-			SearchSuggestPanel.Visible = true
-			SearchApplyRowHighlight()
+			if not Search.SuggestPanel.Visible then
+				Search.SuggestPanel.GroupTransparency = 1
+				SmoothTween(Search.SuggestPanel, EaseFast, { GroupTransparency = 0 })
+			end
+
+			Search.SuggestPanel.Visible = true
+			Search.ApplyRowHighlight()
 		end
 
 		Object.SearchCollectSuggestions = function(self, query)
@@ -7908,7 +11350,7 @@ return LPH_JIT_MAX(function()
 				Seen[Key] = true
 				Entries[#Entries + 1] = entry
 
-				return #Entries >= SearchSuggestMaxRows
+				return #Entries >= Search.SuggestMaxRows
 			end
 
 			for tabIndex = 1, #Object.Tabs do
@@ -7916,7 +11358,7 @@ return LPH_JIT_MAX(function()
 				local TabText = Tab.config.Text or "Tab"
 				local TabPath = "Tab"
 
-				if SearchConfigMatches(Tab.config, query, TabText) then
+				if Search.ConfigMatches(Tab.config, query, TabText) then
 					if TryAdd({
 						Kind = "Tab";
 						Tab = Tab;
@@ -7934,9 +11376,9 @@ return LPH_JIT_MAX(function()
 					for optionIndex = 1, #Section.SectionOptions do
 						local SectionOption = Section.SectionOptions[optionIndex]
 						local OptionText = SectionOption.config.Text or "Section"
-						local SectionPath = TabText .. " > Section"
+						local SectionPath = TabText .. " · Section"
 
-						if SearchConfigMatches(SectionOption.config, query, TabText .. " " .. OptionText) then
+						if Search.ConfigMatches(SectionOption.config, query, TabText .. " " .. OptionText) then
 							if TryAdd({
 								Kind = "Section";
 								Tab = Tab;
@@ -7953,14 +11395,14 @@ return LPH_JIT_MAX(function()
 						for labelIndex = 1, #SectionOption.Labels do
 							local Label = SectionOption.Labels[labelIndex]
 							local HeaderText = Label.config.Header or "Group"
-							local LabelPath = TabText .. " > " .. OptionText
+							local LabelPath = TabText .. " · " .. OptionText
 							local LabelConfig = {
 								Text = HeaderText;
 								Description = Label.config.Description;
 								Header = HeaderText;
 							}
 
-							if SearchConfigMatches(LabelConfig, query, LabelPath .. " " .. HeaderText) then
+							if Search.ConfigMatches(LabelConfig, query, LabelPath .. " " .. HeaderText) then
 								if TryAdd({
 									Kind = "Label";
 									Tab = Tab;
@@ -7977,10 +11419,10 @@ return LPH_JIT_MAX(function()
 							for actionIndex = 1, #Label.Actions do
 								local Action = Label.Actions[actionIndex]
 								local ActionConfig = Action.config
-								local Path = SearchBuildPath(Tab, SectionOption, Label)
+								local Path = Search.BuildPath(Tab, SectionOption, Label)
 								local Title = ActionConfig.Text or ActionConfig.Header or "Control"
 
-								if SearchConfigMatches(ActionConfig, query, Path) then
+								if Search.ConfigMatches(ActionConfig, query, Path) then
 									if TryAdd({
 										Kind = "Action";
 										Action = Action;
@@ -8006,6 +11448,12 @@ return LPH_JIT_MAX(function()
 		Object.SearchNavigateTo = function(self, entry)
 			Object:SearchHideSuggestions()
 			References["TextBox"].Text = ""
+
+			-- as a tab click does: otherwise Settings stays over the page, and closing it later
+			-- re-selects the tab it remembered
+			if Object.SettingsPanel and Object.SettingsPanel.IsOpen() then
+				Object.SettingsPanel.Close(false)
+			end
 
 			if not entry.Tab.config.IsSelected then
 				entry.Tab.config.IsSelected = true
@@ -8050,7 +11498,7 @@ return LPH_JIT_MAX(function()
 		end
 
 		Object.Signals[#Object.Signals + 1] = UserInputService.InputBegan:Connect(function(input, processed)
-			if processed or not SearchSuggestPanel.Visible then
+			if processed or not Search.SuggestPanel.Visible then
 				return
 			end
 
@@ -8060,7 +11508,7 @@ return LPH_JIT_MAX(function()
 
 			local Point = Vector2.new(input.Position.X, input.Position.Y)
 
-			if SearchPointInside(References["TextBoxFrame"], Point) or SearchPointInside(SearchSuggestPanel, Point) then
+			if Search.PointInside(References["TextBoxFrame"], Point) or Search.PointInside(Search.SuggestPanel, Point) then
 				return
 			end
 
@@ -8068,30 +11516,34 @@ return LPH_JIT_MAX(function()
 		end)
 
 		Object.Signals[#Object.Signals + 1] = References["CanvasGroup"]:GetPropertyChangedSignal("Visible"):Connect(function()
-			MouseModal.Visible = References["CanvasGroup"].Visible
+			Chrome.MouseModal.Visible = References["CanvasGroup"].Visible
 
 			if not References["CanvasGroup"].Visible then
-				DescriptionOverlay.Visible = false
+				Status.DescriptionOverlay.Visible = false
 				Object:SearchHideSuggestions()
 			end
 		end)
 
-		local SearchWindowMinimize = Object.Minimize
+		Search.WindowMinimize = Object.Minimize
 
 		Object.Minimize = function(self)
 			Object:SearchHideSuggestions()
 			Object:HideColorPickerPopover()
 
-			return SearchWindowMinimize(self)
+			if Object.CloseSearch then
+				Object:CloseSearch(true)
+			end
+
+			return Search.WindowMinimize(self)
 		end
 
 		Object.CleanUp = function(self)
-			SearchTeardown = true
+			Search.Teardown = true
 			self:SearchHideSuggestions()
 			self:HideColorPickerPopover()
 
-			for index = 1, #SearchSuggestRows do
-				local Row = SearchSuggestRows[index]
+			for index = 1, #Search.SuggestRows do
+				local Row = Search.SuggestRows[index]
 				local RowSignals = Row.Signals
 
 				if RowSignals then
@@ -8103,10 +11555,10 @@ return LPH_JIT_MAX(function()
 				end
 			end
 
-			table.clear(SearchSuggestRows)
+			table.clear(Search.SuggestRows)
 
-			if SearchSuggestPanel.Parent then
-				SearchSuggestPanel:Destroy()
+			if Search.SuggestPanel.Parent then
+				Search.SuggestPanel:Destroy()
 			end
 
 			self.SearchSuggestPanel = nil
@@ -8116,22 +11568,33 @@ return LPH_JIT_MAX(function()
 			end
 
 			self.ColorPickerOverlayGui = nil
+
+			if self.WatermarkUnlisten then
+				self.WatermarkUnlisten()
+				self.WatermarkUnlisten = nil
+			end
+
+			if self.WatermarkGui and self.WatermarkGui.Parent then
+				self.WatermarkGui:Destroy()
+			end
+
+			self.WatermarkGui = nil
 			self.ColorPickerModalVeil = nil
 			self.ColorPickerPopoverRoot = nil
 			self.ColorPickerPopover = nil
 			self.ColorPickerRefreshPosition = nil
 
-			if self.Minimize ~= SearchWindowMinimize then
-				self.Minimize = SearchWindowMinimize
+			if self.Minimize ~= Search.WindowMinimize then
+				self.Minimize = Search.WindowMinimize
 			end
 		end
 
 		Object.Signals[#Object.Signals + 1] = RunService.PreRender:Connect(function()
-			SearchRefreshSuggestPosition()
-			ColorPickerRefreshPosition()
+			Search.RefreshSuggestPosition()
+			Picker.RefreshPosition()
 		end)
 
-		local ColorPickerApplyPointerSv = function(position)
+		Picker.ApplyPointerSv = function(position)
 			local Host = Object.ColorPickerPopover
 			local Owner = Host and Host.Owner
 
@@ -8153,7 +11616,7 @@ return LPH_JIT_MAX(function()
 			Owner:_SetHsv(Owner._PickerH, Saturation, Value, false)
 		end
 
-		local ColorPickerApplyPointerHue = function(position)
+		Picker.ApplyPointerHue = function(position)
 			local Host = Object.ColorPickerPopover
 			local Owner = Host and Host.Owner
 
@@ -8165,30 +11628,36 @@ return LPH_JIT_MAX(function()
 			local Origin = HueStrip.AbsolutePosition
 			local Size = HueStrip.AbsoluteSize
 
-			if Size.Y < 1 then
+			if Size.X < 1 then
 				return
 			end
 
-			local Hue = math.clamp((position.Y - Origin.Y) / Size.Y, 0, 1)
+			local Hue = math.clamp((position.X - Origin.X) / Size.X, 0, 1)
 
 			Owner:_SetHsv(Hue, Owner._PickerS, Owner._PickerV, false)
 		end
 
-		local ColorPickerPointerFromInput = function(input)
+		Picker.PointerFromInput = function(input)
 			return Vector2.new(input.Position.X, input.Position.Y)
 		end
 
-		Object.Signals[#Object.Signals + 1] = ColorPickerModalVeil.InputBegan:Connect(function(input)
-			if not ColorPickerPopoverRoot.Visible then
-				return
+		do
+			local Pressed = function(input)
+				if not Picker.PopoverRoot.Visible then
+					return
+				end
+
+				if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+					Object:HideColorPickerPopover()
+				end
 			end
 
-			if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-				Object:HideColorPickerPopover()
-			end
-		end)
+			-- the sink covers the veil, so clicks land on it
+			Object.Signals[#Object.Signals + 1] = Picker.ModalVeil.InputBegan:Connect(Pressed)
+			Object.Signals[#Object.Signals + 1] = Object.ColorPickerVeilSink.InputBegan:Connect(Pressed)
+		end
 
-		Object.Signals[#Object.Signals + 1] = ColorPickerSvBase.InputBegan:Connect(function(input)
+		Object.Signals[#Object.Signals + 1] = Picker.SvBase.InputBegan:Connect(function(input)
 			local Host = Object.ColorPickerPopover
 
 			if not Host or not Host.Root.Visible then
@@ -8197,11 +11666,11 @@ return LPH_JIT_MAX(function()
 
 			if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
 				Host.DragMode = "sv"
-				ColorPickerApplyPointerSv(ColorPickerPointerFromInput(input))
+				Picker.ApplyPointerSv(Picker.PointerFromInput(input))
 			end
 		end)
 
-		Object.Signals[#Object.Signals + 1] = ColorPickerHueStrip.InputBegan:Connect(function(input)
+		Object.Signals[#Object.Signals + 1] = Picker.HueStrip.InputBegan:Connect(function(input)
 			local Host = Object.ColorPickerPopover
 
 			if not Host or not Host.Root.Visible then
@@ -8210,7 +11679,7 @@ return LPH_JIT_MAX(function()
 
 			if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
 				Host.DragMode = "hue"
-				ColorPickerApplyPointerHue(ColorPickerPointerFromInput(input))
+				Picker.ApplyPointerHue(Picker.PointerFromInput(input))
 			end
 		end)
 
@@ -8222,21 +11691,21 @@ return LPH_JIT_MAX(function()
 			end
 
 			if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-				local Position = ColorPickerPointerFromInput(input)
+				local Position = Picker.PointerFromInput(input)
 
-				if IsInside(Host.SvBase, Position) then
+				if Helpers.IsInside(Host.SvBase, Position) then
 					Host.DragMode = "sv"
-					ColorPickerApplyPointerSv(Position)
+					Picker.ApplyPointerSv(Position)
 					return
 				end
 
-				if IsInside(Host.HueStrip, Position) then
+				if Helpers.IsInside(Host.HueStrip, Position) then
 					Host.DragMode = "hue"
-					ColorPickerApplyPointerHue(Position)
+					Picker.ApplyPointerHue(Position)
 					return
 				end
 
-				if IsInside(Host.Root, Position) then
+				if Helpers.IsInside(Host.Root, Position) then
 					return
 				end
 			end
@@ -8246,11 +11715,11 @@ return LPH_JIT_MAX(function()
 			end
 
 			if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-				local Position = ColorPickerPointerFromInput(input)
+				local Position = Picker.PointerFromInput(input)
 				local Owner = Host.Owner
 				local Anchor = Owner and Owner.PopoverAnchor
 
-				if not IsInside(Host.Root, Position) and (not Anchor or not IsInside(Anchor, Position)) then
+				if not Helpers.IsInside(Host.Root, Position) and (not Anchor or not Helpers.IsInside(Anchor, Position)) then
 					Object:HideColorPickerPopover()
 				end
 			elseif input.UserInputType == Enum.UserInputType.Keyboard and input.KeyCode == Enum.KeyCode.Escape then
@@ -8272,9 +11741,9 @@ return LPH_JIT_MAX(function()
 			local Position = Vector2.new(input.Position.X, input.Position.Y)
 
 			if Host.DragMode == "sv" then
-				ColorPickerApplyPointerSv(Position)
+				Picker.ApplyPointerSv(Position)
 			elseif Host.DragMode == "hue" then
-				ColorPickerApplyPointerHue(Position)
+				Picker.ApplyPointerHue(Position)
 			end
 		end)
 
@@ -8297,7 +11766,7 @@ return LPH_JIT_MAX(function()
 		end)
 
 		for ChannelIndex = 1, 3 do
-			Object.Signals[#Object.Signals + 1] = ColorPickerChannelBoxes[ChannelIndex].FocusLost:Connect(function()
+			Object.Signals[#Object.Signals + 1] = Picker.ChannelBoxes[ChannelIndex].FocusLost:Connect(function()
 				local Host = Object.ColorPickerPopover
 				local Owner = Host and Host.Owner
 
@@ -8305,21 +11774,21 @@ return LPH_JIT_MAX(function()
 					return
 				end
 
-				local R = tonumber(ColorPickerChannelBoxes[1].Text)
-				local G = tonumber(ColorPickerChannelBoxes[2].Text)
-				local B = tonumber(ColorPickerChannelBoxes[3].Text)
+				local R = tonumber(Picker.ChannelBoxes[1].Text)
+				local G = tonumber(Picker.ChannelBoxes[2].Text)
+				local B = tonumber(Picker.ChannelBoxes[3].Text)
 
 				if not R or not G or not B then
 					Owner:UpdateState()
 					return
 				end
 
-				Owner:SetValue(Color3.fromRGB(ColorRgb.ClampChannel(R), ColorRgb.ClampChannel(G), ColorRgb.ClampChannel(B)), true)
+				Owner:SetValue(Color3.fromRGB(Persist.ColorRgb.ClampChannel(R), Persist.ColorRgb.ClampChannel(G), Persist.ColorRgb.ClampChannel(B)), true)
 			end)
 		end
 
 		Object.Signals[#Object.Signals + 1] = UserInputService.InputBegan:Connect(function(input, processed)
-			if SearchTeardown or not SearchSuggestPanel.Visible or #SearchCurrentEntries == 0 then
+			if Search.Teardown or not Search.SuggestPanel.Visible or #Search.CurrentEntries == 0 then
 				return
 			end
 
@@ -8332,13 +11801,13 @@ return LPH_JIT_MAX(function()
 			end
 
 			if input.KeyCode == Enum.KeyCode.Up then
-				SearchSelectedIndex = SearchSelectedIndex <= 1 and #SearchCurrentEntries or SearchSelectedIndex - 1
-				SearchApplyRowHighlight()
+				Search.SelectedIndex = Search.SelectedIndex <= 1 and #Search.CurrentEntries or Search.SelectedIndex - 1
+				Search.ApplyRowHighlight()
 			elseif input.KeyCode == Enum.KeyCode.Down then
-				SearchSelectedIndex = SearchSelectedIndex >= #SearchCurrentEntries and 1 or SearchSelectedIndex + 1
-				SearchApplyRowHighlight()
+				Search.SelectedIndex = Search.SelectedIndex >= #Search.CurrentEntries and 1 or Search.SelectedIndex + 1
+				Search.ApplyRowHighlight()
 			elseif input.KeyCode == Enum.KeyCode.Return then
-				local Entry = SearchCurrentEntries[SearchSelectedIndex]
+				local Entry = Search.CurrentEntries[Search.SelectedIndex]
 
 				if Entry then
 					Object:SearchNavigateTo(Entry)
@@ -8378,22 +11847,799 @@ return LPH_JIT_MAX(function()
 			Object:SearchRenderSuggestions(Object:SearchCollectSuggestions(String))
 		end)
 
-		for _, signal in {StartDragEvent(References["CanvasGroup"], References["InputBox"])} do
+		-- Spotlight search (window mode). The top bar shows a "Search  Ctrl K" field; clicking it or
+		-- pressing Ctrl+K dims the window and opens a search palette under the top bar. Results come
+		-- from SearchCollectSuggestions, so they match the inline search. Toggles show a live switch
+		-- that flips in place; every other row jumps to its setting. Full mode keeps the inline field.
+		-- CreateWindow({ SearchStyle = "Inline" }) keeps the old field in the top bar instead.
+		Object.SearchStyle = config.SearchStyle == "Inline" and "Inline" or "Spotlight"
+
+		do
+			local Spot = {
+				Open = false,
+				Rows = {},
+				Entries = {},
+				Selected = 0,
+				Token = 0,
+				ListHeight = 0,
+			}
+			local SpotRowHeight = 48
+			local SpotHeaderHeight = 54
+			local SpotFooterHeight = 34
+			local SpotMaxRows = 6
+			local SpotFont = "rbxasset://fonts/families/Nunito.json"
+			local SpotResize = TweenInfo.new(0.2, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
+
+			local SpotKey = function(text, parent)
+				local Key = Instance.new("TextLabel")
+				Key.Name = "Key"
+				Key.AutomaticSize = Enum.AutomaticSize.X
+				Key.BackgroundTransparency = 1
+				Key.FontFace = Font.new(SpotFont, Enum.FontWeight.Bold, Enum.FontStyle.Normal)
+				Key.Text = text
+				Key.TextColor3 = Color3.fromRGB(255, 240, 240)
+				Key.TextTransparency = 0.45
+				Key.TextSize = 11
+				Key.Size = UDim2.fromOffset(0, 20)
+				Key.ZIndex = 4
+				Key.Parent = parent
+
+				local Pad = Instance.new("UIPadding")
+				Pad.PaddingLeft = UDim.new(0, 6)
+				Pad.PaddingRight = UDim.new(0, 6)
+				Pad.Parent = Key
+
+				local Corner = Instance.new("UICorner")
+				Corner.CornerRadius = UDim.new(0, 5)
+				Corner.Parent = Key
+
+				local Stroke = Instance.new("UIStroke")
+				Stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+				Stroke.Color = Color3.new(1, 1, 1)
+				Stroke.Transparency = 0.84
+				Stroke.Parent = Key
+
+				return Key
+			end
+
+			local SpotLine = function(parent, y, anchorBottom)
+				local Line = Instance.new("Frame")
+				Line.BackgroundColor3 = Color3.new(1, 1, 1)
+				Line.BackgroundTransparency = 0.92
+				Line.BorderSizePixel = 0
+				Line.Position = anchorBottom and UDim2.new(0, 0, 1, y) or UDim2.fromOffset(0, y)
+				Line.Size = UDim2.new(1, 0, 0, 1)
+				Line.ZIndex = 2
+				Line.Parent = parent
+
+				return Line
+			end
+
+			local SpotVeil = Instance.new("TextButton")
+			SpotVeil.Name = "SpotlightVeil"
+			SpotVeil.AutoButtonColor = false
+			SpotVeil.Text = ""
+			SpotVeil.BackgroundColor3 = Color3.fromRGB(8, 6, 10)
+			SpotVeil.BackgroundTransparency = 1
+			SpotVeil.BorderSizePixel = 0
+			SpotVeil.Size = UDim2.fromScale(1, 1)
+			SpotVeil.Visible = false
+			SpotVeil.ZIndex = 40
+			SpotVeil.Parent = Shell.DesignHost
+
+			local SpotPanel = Instance.new("CanvasGroup")
+			SpotPanel.Name = "Spotlight"
+			SpotPanel.Active = true
+			SpotPanel.AnchorPoint = Vector2.new(0.5, 0)
+			SpotPanel.Position = UDim2.new(0.5, 0, 0, Look.SkinTopHeight + 8)
+			SpotPanel.Size = UDim2.new(0.7, 0, 0, SpotHeaderHeight + 1 + SpotFooterHeight)
+			SpotPanel.BackgroundColor3 = Color3.fromRGB(34, 27, 34)
+			SpotPanel.BackgroundTransparency = 0.04
+			SpotPanel.BorderSizePixel = 0
+			SpotPanel.Visible = false
+			SpotPanel.ZIndex = 41
+			SpotPanel.Parent = Shell.DesignHost
+
+			local SpotConstraint = Instance.new("UISizeConstraint")
+			SpotConstraint.MaxSize = Vector2.new(560, math.huge)
+			SpotConstraint.MinSize = Vector2.new(280, 0)
+			SpotConstraint.Parent = SpotPanel
+
+			local SpotCorner = Instance.new("UICorner")
+			SpotCorner.CornerRadius = UDim.new(0, 18)
+			SpotCorner.Parent = SpotPanel
+
+			local SpotStroke = Instance.new("UIStroke")
+			SpotStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+			SpotStroke.Color = Color3.new(1, 1, 1)
+			SpotStroke.Transparency = 0.88
+			SpotStroke.Parent = SpotPanel
+
+			local SpotScale = Instance.new("UIScale")
+			SpotScale.Name = "SpotlightScale"
+			SpotScale.Parent = SpotPanel
+
+			local SpotIcon = Instance.new("ImageLabel")
+			SpotIcon.Name = "Icon"
+			SpotIcon.BackgroundTransparency = 1
+			SpotIcon.Image = MenuIcons.Search
+			SpotIcon.AnchorPoint = Vector2.new(0, 0.5)
+			SpotIcon.Position = UDim2.new(0, 18, 0, SpotHeaderHeight / 2)
+			SpotIcon.Size = UDim2.fromOffset(18, 18)
+			SpotIcon.ZIndex = 2
+			SpotIcon.Parent = SpotPanel
+
+			local SpotBox = Instance.new("TextBox")
+			SpotBox.Name = "SpotlightBox"
+			SpotBox.BackgroundTransparency = 1
+			SpotBox.ClearTextOnFocus = false
+			SpotBox.FontFace = Font.new(SpotFont, Enum.FontWeight.Bold, Enum.FontStyle.Normal)
+			SpotBox.PlaceholderText = "Search features..."
+			SpotBox.Text = ""
+			SpotBox.TextSize = 18
+			SpotBox.TextXAlignment = Enum.TextXAlignment.Left
+			SpotBox.AnchorPoint = Vector2.new(0, 0.5)
+			SpotBox.Position = UDim2.new(0, 48, 0, SpotHeaderHeight / 2)
+			SpotBox.Size = UDim2.new(1, -112, 0, 26)
+			SpotBox.ClipsDescendants = true
+			SpotBox.ZIndex = 2
+			SpotBox.Parent = SpotPanel
+
+			local SpotEsc = SpotKey("Esc", SpotPanel)
+			SpotEsc.AnchorPoint = Vector2.new(1, 0.5)
+			SpotEsc.Position = UDim2.new(1, -16, 0, SpotHeaderHeight / 2)
+
+			SpotLine(SpotPanel, SpotHeaderHeight, false)
+
+			local SpotList = Instance.new("ScrollingFrame")
+			SpotList.Name = "Results"
+			SpotList.Active = true
+			SpotList.BackgroundTransparency = 1
+			SpotList.BorderSizePixel = 0
+			SpotList.Position = UDim2.fromOffset(0, SpotHeaderHeight + 1)
+			SpotList.Size = UDim2.new(1, 0, 0, 0)
+			SpotList.CanvasSize = UDim2.fromOffset(0, 0)
+			SpotList.AutomaticCanvasSize = Enum.AutomaticSize.Y
+			SpotList.ScrollBarThickness = 3
+			SpotList.ScrollBarImageTransparency = 0.6
+			SpotList.ScrollingDirection = Enum.ScrollingDirection.Y
+			SpotList.ZIndex = 2
+			SpotList.Parent = SpotPanel
+
+			local SpotListPad = Instance.new("UIPadding")
+			SpotListPad.PaddingTop = UDim.new(0, 6)
+			SpotListPad.PaddingBottom = UDim.new(0, 6)
+			SpotListPad.PaddingLeft = UDim.new(0, 6)
+			SpotListPad.PaddingRight = UDim.new(0, 6)
+			SpotListPad.Parent = SpotList
+
+			local SpotListLayout = Instance.new("UIListLayout")
+			SpotListLayout.SortOrder = Enum.SortOrder.LayoutOrder
+			SpotListLayout.Padding = UDim.new(0, 2)
+			SpotListLayout.Parent = SpotList
+
+			local SpotEmpty = Instance.new("TextLabel")
+			SpotEmpty.Name = "Empty"
+			SpotEmpty.BackgroundTransparency = 1
+			SpotEmpty.FontFace = Font.new(SpotFont, Enum.FontWeight.SemiBold, Enum.FontStyle.Normal)
+			SpotEmpty.Text = ""
+			SpotEmpty.TextSize = 14
+			SpotEmpty.TextTruncate = Enum.TextTruncate.AtEnd
+			SpotEmpty.Position = UDim2.fromOffset(18, SpotHeaderHeight + 1)
+			SpotEmpty.Size = UDim2.new(1, -36, 0, 56)
+			SpotEmpty.Visible = false
+			SpotEmpty.ZIndex = 2
+			SpotEmpty.Parent = SpotPanel
+
+			local SpotFooterLine = SpotLine(SpotPanel, -SpotFooterHeight - 1, true)
+
+			local SpotHint = Instance.new("TextLabel")
+			SpotHint.Name = "Hint"
+			SpotHint.BackgroundTransparency = 1
+			SpotHint.FontFace = Font.new(SpotFont, Enum.FontWeight.SemiBold, Enum.FontStyle.Normal)
+			SpotHint.TextSize = 12
+			SpotHint.TextXAlignment = Enum.TextXAlignment.Left
+			SpotHint.TextTruncate = Enum.TextTruncate.AtEnd
+			SpotHint.AnchorPoint = Vector2.new(0, 1)
+			SpotHint.Position = UDim2.new(0, 16, 1, 0)
+			SpotHint.Size = UDim2.new(1, -110, 0, SpotFooterHeight)
+			SpotHint.ZIndex = 2
+			SpotHint.Parent = SpotPanel
+
+			local SpotCount = Instance.new("TextLabel")
+			SpotCount.Name = "Count"
+			SpotCount.BackgroundTransparency = 1
+			SpotCount.FontFace = Font.new(SpotFont, Enum.FontWeight.SemiBold, Enum.FontStyle.Normal)
+			SpotCount.TextSize = 12
+			SpotCount.TextXAlignment = Enum.TextXAlignment.Right
+			SpotCount.AnchorPoint = Vector2.new(1, 1)
+			SpotCount.Position = UDim2.new(1, -16, 1, 0)
+			SpotCount.Size = UDim2.new(0, 90, 0, SpotFooterHeight)
+			SpotCount.ZIndex = 2
+			SpotCount.Parent = SpotPanel
+
+			local SpotEscape = function(text)
+				text = string.gsub(text, "&", "&amp;")
+				text = string.gsub(text, "<", "&lt;")
+				text = string.gsub(text, ">", "&gt;")
+
+				return text
+			end
+
+			local SpotMark = function(text, query, hex)
+				text = tostring(text or "")
+
+				local Start, Stop = string.find(string.lower(text), string.lower(query), 1, true)
+
+				if query == "" or not Start then
+					return SpotEscape(text)
+				end
+
+				return SpotEscape(string.sub(text, 1, Start - 1))
+					.. '<font color="#' .. hex .. '">' .. SpotEscape(string.sub(text, Start, Stop)) .. "</font>"
+					.. SpotEscape(string.sub(text, Stop + 1))
+			end
+
+			local SpotToggleOf = function(entry)
+				local Action = entry and entry.Kind == "Action" and entry.Action
+
+				if not Action or type(Action.SetState) ~= "function" or type(Action.Get) ~= "function" then
+					return nil
+				end
+
+				local Row = Action.References and Action.References[1]
+
+				if not Row or Row.Name ~= "ActionToggle" then
+					return nil
+				end
+
+				return Action
+			end
+
+			local SpotPathFor = function(entry)
+				local TabText = entry.Tab and entry.Tab.config and entry.Tab.config.Text or "Tab"
+
+				if entry.Kind == "Tab" then
+					return "Tab"
+				elseif entry.Kind == "Section" then
+					return "Section in " .. TabText
+				elseif entry.Kind == "Label" then
+					return "Group in " .. (entry.Path or TabText)
+				end
+
+				return entry.Path or ""
+			end
+
+			local SpotPaintSwitch = function(row, on, animate, locked)
+				local Accent = Theme.GetAccent()
+				local Info = animate and TweenInfo.new(0.2, Enum.EasingStyle.Quint, Enum.EasingDirection.Out) or TweenInfo.new(0)
+				local FillTarget = on and (locked and 0.86 or 0.7) or 1
+				local TickTarget = on and (locked and 0.5 or 0) or 1
+
+				row.Fill.BackgroundColor3 = Accent
+				row.Track.BackgroundTransparency = locked and 0.96 or 0.93
+				row.TrackStroke.Color = on and Accent or Color3.new(1, 1, 1)
+				row.TrackStroke.Transparency = locked and 0.92 or (on and 0.4 or 0.86)
+
+				if animate then
+					SmoothTween(row.Fill, Info, { BackgroundTransparency = FillTarget })
+				else
+					row.Fill.BackgroundTransparency = FillTarget
+				end
+
+				for index = 1, #row.TickBars do
+					row.TickBars[index].BackgroundColor3 = Accent:Lerp(Color3.new(1, 1, 1), 0.55)
+
+					if animate then
+						SmoothTween(row.TickBars[index], Info, { BackgroundTransparency = TickTarget })
+					else
+						row.TickBars[index].BackgroundTransparency = TickTarget
+					end
+				end
+			end
+
+			local SpotHighlight = function()
+				for index = 1, #Spot.Rows do
+					local Row = Spot.Rows[index]
+
+					if Row.Button.Visible then
+						Row.Button.BackgroundTransparency = index == Spot.Selected and 0.93 or 1
+					end
+				end
+			end
+
+			local SpotReveal = function()
+				if Spot.Selected < 1 then
+					return
+				end
+
+				local Top = 6 + (Spot.Selected - 1) * (SpotRowHeight + 2)
+				local Bottom = Top + SpotRowHeight
+				local View = SpotList.CanvasPosition.Y
+				local Height = Spot.ListHeight
+
+				if Top < View + 6 then
+					SpotList.CanvasPosition = Vector2.new(0, math.max(0, Top - 6))
+				elseif Bottom > View + Height - 6 then
+					SpotList.CanvasPosition = Vector2.new(0, Bottom - Height + 6)
+				end
+			end
+
+			local SpotGo
+
+			local SpotNewRow = function(index)
+				local Palette = Theme.GetPalette()
+				local Row = {}
+
+				local Button = Instance.new("TextButton")
+				Button.Name = "Result"
+				Button.AutoButtonColor = false
+				Button.Text = ""
+				Button.BackgroundColor3 = Color3.new(1, 1, 1)
+				Button.BackgroundTransparency = 1
+				Button.BorderSizePixel = 0
+				Button.LayoutOrder = index
+				Button.Size = UDim2.new(1, 0, 0, SpotRowHeight)
+				Button.ZIndex = 3
+				Button.Parent = SpotList
+
+				local Corner = Instance.new("UICorner")
+				Corner.CornerRadius = UDim.new(0, 11)
+				Corner.Parent = Button
+
+				local Title = Instance.new("TextLabel")
+				Title.Name = "Title"
+				Title.BackgroundTransparency = 1
+				Title.FontFace = Font.new(SpotFont, Enum.FontWeight.Bold, Enum.FontStyle.Normal)
+				Title.RichText = true
+				Title.TextColor3 = Palette.Text
+				Title.TextSize = 15
+				Title.TextXAlignment = Enum.TextXAlignment.Left
+				Title.TextTruncate = Enum.TextTruncate.AtEnd
+				Title.Position = UDim2.fromOffset(12, 7)
+				Title.Size = UDim2.new(1, -100, 0, 19)
+				Title.ZIndex = 4
+				Title.Parent = Button
+
+				local Path = Instance.new("TextLabel")
+				Path.Name = "Path"
+				Path.BackgroundTransparency = 1
+				Path.FontFace = Font.new(SpotFont, Enum.FontWeight.SemiBold, Enum.FontStyle.Normal)
+				Path.TextColor3 = Palette.Muted
+				Path.TextSize = 12
+				Path.TextXAlignment = Enum.TextXAlignment.Left
+				Path.TextTruncate = Enum.TextTruncate.AtEnd
+				Path.Position = UDim2.fromOffset(12, 27)
+				Path.Size = UDim2.new(1, -100, 0, 15)
+				Path.ZIndex = 4
+				Path.Parent = Button
+
+				local Go = Instance.new("TextLabel")
+				Go.Name = "Open"
+				Go.BackgroundTransparency = 1
+				Go.FontFace = Font.new(SpotFont, Enum.FontWeight.Bold, Enum.FontStyle.Normal)
+				Go.Text = "Open  \u{203A}"
+				Go.TextColor3 = Color3.fromRGB(255, 240, 240)
+				Go.TextTransparency = 0.5
+				Go.TextSize = 12
+				Go.TextXAlignment = Enum.TextXAlignment.Right
+				Go.AnchorPoint = Vector2.new(1, 0.5)
+				Go.Position = UDim2.new(1, -14, 0.5, 0)
+				Go.Size = UDim2.fromOffset(70, 16)
+				Go.ZIndex = 4
+				Go.Parent = Button
+
+				local Track = Instance.new("Frame")
+				Track.Name = "Switch"
+				Track.AnchorPoint = Vector2.new(1, 0.5)
+				Track.BackgroundColor3 = Color3.new(1, 1, 1)
+				Track.BackgroundTransparency = 0.86
+				Track.BorderSizePixel = 0
+				Track.Position = UDim2.new(1, -14, 0.5, 0)
+				Track.Size = UDim2.fromOffset(20, 20)
+				Track.ZIndex = 4
+				Track.Parent = Button
+
+				local TrackCorner = Instance.new("UICorner")
+				TrackCorner.CornerRadius = UDim.new(0, 6)
+
+				local TrackStroke = Instance.new("UIStroke")
+				TrackStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+				TrackStroke.Color = Color3.new(1, 1, 1)
+				TrackStroke.Transparency = 0.86
+				TrackStroke.Parent = Track
+				TrackCorner.Parent = Track
+
+				local Fill = Instance.new("Frame")
+				Fill.Name = "Fill"
+				Fill.BackgroundColor3 = Color3.new(1, 1, 1)
+				Fill.BackgroundTransparency = 1
+				Fill.BorderSizePixel = 0
+				Fill.Size = UDim2.fromScale(1, 1)
+				Fill.ZIndex = 5
+				Fill.Parent = Track
+
+				local FillCorner = Instance.new("UICorner")
+				FillCorner.CornerRadius = UDim.new(0, 6)
+				FillCorner.Parent = Fill
+
+				local FillGradient = Instance.new("UIGradient")
+				FillGradient.Enabled = false
+				FillGradient.Parent = Fill
+
+				local Knob = Instance.new("Frame")
+				Knob.Name = "Tick"
+				Knob.AnchorPoint = Vector2.new(0.5, 0.5)
+				Knob.BackgroundTransparency = 1
+				Knob.Position = UDim2.fromScale(0.5, 0.5)
+				Knob.Size = UDim2.fromOffset(14, 14)
+				Knob.ZIndex = 6
+				Knob.Parent = Track
+
+				local TickBars = {}
+
+				for BarIndex = 1, 2 do
+					local Bar = Instance.new("Frame")
+					Bar.BorderSizePixel = 0
+					Bar.AnchorPoint = Vector2.new(0, 0)
+					Bar.BackgroundColor3 = Color3.new(1, 1, 1)
+					Bar.BackgroundTransparency = 1
+					Bar.Size = BarIndex == 1 and UDim2.fromOffset(6, 2) or UDim2.fromOffset(11, 2)
+					Bar.Position = BarIndex == 1 and UDim2.fromOffset(1, 8) or UDim2.fromOffset(3, 6)
+					Bar.Rotation = BarIndex == 1 and 45 or -50
+					Bar.ZIndex = 6
+					Bar.Parent = Knob
+
+					local BarCorner = Instance.new("UICorner")
+					BarCorner.CornerRadius = UDim.new(1, 0)
+					BarCorner.Parent = Bar
+
+					TickBars[BarIndex] = Bar
+				end
+
+				local SwitchHit = Instance.new("TextButton")
+				SwitchHit.Name = "SwitchHit"
+				SwitchHit.AutoButtonColor = false
+				SwitchHit.Text = ""
+				SwitchHit.BackgroundTransparency = 1
+				SwitchHit.AnchorPoint = Vector2.new(1, 0)
+				SwitchHit.Position = UDim2.fromScale(1, 0)
+				SwitchHit.Size = UDim2.new(0, 48, 1, 0)
+				SwitchHit.ZIndex = 7
+				SwitchHit.Parent = Button
+
+				Row.Button = Button
+				Row.Title = Title
+				Row.Path = Path
+				Row.Go = Go
+				Row.Track = Track
+				Row.Fill = Fill
+				Row.FillGradient = FillGradient
+				Row.Knob = Knob
+				Row.TickBars = TickBars
+				Row.TrackStroke = TrackStroke
+				Row.SwitchHit = SwitchHit
+
+				Object.Signals[#Object.Signals + 1] = Button.MouseEnter:Connect(function()
+					Spot.Selected = index
+					SpotHighlight()
+				end)
+
+				Object.Signals[#Object.Signals + 1] = Button.MouseButton1Click:Connect(function()
+					SpotGo(Row.Entry)
+				end)
+
+				Object.Signals[#Object.Signals + 1] = SwitchHit.MouseButton1Click:Connect(function()
+					local Toggle = SpotToggleOf(Row.Entry)
+
+					if not Toggle then
+						SpotGo(Row.Entry)
+						return
+					end
+
+					if Toggle.config and Toggle.config.Locked then
+						return
+					end
+
+					Toggle:SetState(not Toggle:Get(), true)
+					SpotPaintSwitch(Row, Toggle:Get(), true, false)
+				end)
+
+				return Row
+			end
+
+			local SpotSetHeight = function(listHeight, animate)
+				local Height = SpotHeaderHeight + 1 + listHeight + (listHeight > 0 and 1 or 0) + SpotFooterHeight
+				local Size = UDim2.new(0.7, 0, 0, Height)
+
+				Spot.ListHeight = listHeight
+				SpotList.Size = UDim2.new(1, 0, 0, listHeight)
+				SpotFooterLine.Visible = listHeight > 0
+
+				if animate then
+					SmoothTween(SpotPanel, SpotResize, { Size = Size })
+				else
+					SpotPanel.Size = Size
+				end
+			end
+
+			local SpotRender = function(animate)
+				local Query = SpotBox.Text
+				local Entries = Query ~= "" and Object:SearchCollectSuggestions(Query) or {}
+				local Hex = Theme.GetAccent():Lerp(Color3.new(1, 1, 1), 0.3):ToHex()
+				local Accent = Theme.GetAccent()
+				local Second = AccentSecond()
+
+				Spot.Entries = Entries
+				Spot.Selected = #Entries > 0 and 1 or 0
+
+				for index = 1, #Entries do
+					local Entry = Entries[index]
+					local Row = Spot.Rows[index]
+
+					if not Row then
+						Row = SpotNewRow(index)
+						Spot.Rows[index] = Row
+					end
+
+					local Toggle = SpotToggleOf(Entry)
+
+					Row.Entry = Entry
+					Row.Button.Visible = true
+					Row.Title.Text = SpotMark(Entry.Title, Query, Hex)
+					Row.Path.Text = SpotEscape(SpotPathFor(Entry))
+					Row.Go.Visible = Toggle == nil
+					Row.Track.Visible = Toggle ~= nil
+
+					if Toggle then
+						SpotPaintSwitch(Row, Toggle:Get(), false, Toggle.config and Toggle.config.Locked)
+					end
+				end
+
+				for index = #Entries + 1, #Spot.Rows do
+					Spot.Rows[index].Button.Visible = false
+					Spot.Rows[index].Entry = nil
+				end
+
+				local Shown = math.min(#Entries, SpotMaxRows)
+				local ListHeight = 0
+
+				if #Entries > 0 then
+					ListHeight = 12 + Shown * SpotRowHeight + math.max(0, Shown - 1) * 2
+				elseif Query ~= "" then
+					ListHeight = 56
+				end
+
+				SpotEmpty.Visible = Query ~= "" and #Entries == 0
+				SpotEmpty.Text = "No matches for \u{201C}" .. Query .. "\u{201D}"
+				SpotCount.Text = Query == "" and "" or (#Entries == 1 and "1 result" or (#Entries .. " results"))
+				SpotHint.Text = Query == "" and "Find any tab, section or setting"
+					or (UserInputService.KeyboardEnabled and "Enter opens \u{00B7} click a switch to flip it" or "Tap a row to open it")
+				SpotList.CanvasPosition = Vector2.zero
+				SpotSetHeight(ListHeight, animate)
+				SpotHighlight()
+			end
+
+			local SpotPaint = function()
+				local Palette = Theme.GetPalette()
+
+				SpotPanel.BackgroundColor3 = Palette.Popover or Palette.Section
+				SpotIcon.ImageColor3 = Theme.GetAccent():Lerp(Color3.new(1, 1, 1), 0.25)
+				SpotBox.TextColor3 = Palette.Text
+				SpotBox.PlaceholderColor3 = Palette.Muted
+				SpotEmpty.TextColor3 = Palette.Muted
+				SpotHint.TextColor3 = Palette.Muted
+				SpotCount.TextColor3 = Palette.Muted
+
+				for index = 1, #Spot.Rows do
+					Spot.Rows[index].Title.TextColor3 = Palette.Text
+					Spot.Rows[index].Path.TextColor3 = Palette.Muted
+				end
+
+				if Spot.Open then
+					SpotRender(false)
+				end
+			end
+
+			SpotPaint()
+			ThemeListenFor(Object, SpotPaint)
+
+			Object.IsSearchOpen = function()
+				return Spot.Open
+			end
+
+			Object.OpenSearch = function(_self)
+				if Spot.Open or not Canvas.Visible or Object.WindowClosing then
+					return
+				end
+
+				if Theme.IsFullMax() or Object.SearchStyle ~= "Spotlight" then
+					References["TextBox"]:CaptureFocus()
+					return
+				end
+
+				Object:SearchHideSuggestions()
+
+				if Object.HideColorPickerPopover then
+					Object:HideColorPickerPopover()
+				end
+
+				Spot.Open = true
+				Spot.Token += 1
+				SpotBox.Text = ""
+				SpotRender(false)
+
+				SpotVeil.Visible = true
+				SpotPanel.Visible = true
+				SpotVeil.BackgroundTransparency = 1
+				SpotPanel.GroupTransparency = 1
+				SpotScale.Scale = 0.96
+
+				SmoothTween(SpotVeil, TweenInfo.new(0.2, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { BackgroundTransparency = 0.5 })
+				SmoothTween(SpotPanel, TweenInfo.new(0.16, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { GroupTransparency = 0 })
+				SmoothTween(SpotScale, TweenInfo.new(0.3, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), { Scale = 1 })
+
+				task.defer(function()
+					if Spot.Open then
+						SpotBox:CaptureFocus()
+					end
+				end)
+			end
+
+			Object.CloseSearch = function(_self, instant)
+				if not Spot.Open then
+					return
+				end
+
+				Spot.Open = false
+				Spot.Token += 1
+
+				local Token = Spot.Token
+
+				if SpotBox:IsFocused() then
+					SpotBox:ReleaseFocus()
+				end
+
+				if instant then
+					SpotVeil.Visible = false
+					SpotPanel.Visible = false
+					return
+				end
+
+				SmoothTween(SpotVeil, TweenInfo.new(0.14, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { BackgroundTransparency = 1 })
+				SmoothTween(SpotPanel, TweenInfo.new(0.12, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { GroupTransparency = 1 })
+				SmoothTween(SpotScale, TweenInfo.new(0.14, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { Scale = 0.97 })
+
+				task.delay(0.15, function()
+					if Token == Spot.Token then
+						SpotVeil.Visible = false
+						SpotPanel.Visible = false
+					end
+				end)
+			end
+
+			SpotGo = function(entry)
+				if not entry then
+					return
+				end
+
+				Object:CloseSearch()
+				Object:SearchNavigateTo(entry)
+			end
+
+			Object.Signals[#Object.Signals + 1] = SpotBox:GetPropertyChangedSignal("Text"):Connect(function()
+				if Spot.Open then
+					SpotRender(true)
+				end
+			end)
+
+			Object.Signals[#Object.Signals + 1] = SpotBox.FocusLost:Connect(function(enterPressed)
+				if enterPressed and Spot.Open then
+					SpotGo(Spot.Entries[Spot.Selected])
+				end
+			end)
+
+			Object.Signals[#Object.Signals + 1] = SpotVeil.MouseButton1Click:Connect(function()
+				Object:CloseSearch()
+			end)
+
+			Object.Signals[#Object.Signals + 1] = UserInputService.InputBegan:Connect(function(input, processed)
+				if input.UserInputType ~= Enum.UserInputType.Keyboard then
+					return
+				end
+
+				local Key = input.KeyCode
+
+				if Spot.Open then
+					if Key == Enum.KeyCode.Escape then
+						Object:CloseSearch()
+					elseif Key == Enum.KeyCode.Down and #Spot.Entries > 0 then
+						Spot.Selected = Spot.Selected >= #Spot.Entries and 1 or Spot.Selected + 1
+						SpotHighlight()
+						SpotReveal()
+					elseif Key == Enum.KeyCode.Up and #Spot.Entries > 0 then
+						Spot.Selected = Spot.Selected <= 1 and #Spot.Entries or Spot.Selected - 1
+						SpotHighlight()
+						SpotReveal()
+					end
+
+					return
+				end
+
+				if processed or Key ~= Enum.KeyCode.K or config.SearchHotkey == false then
+					return
+				end
+
+				if not (UserInputService:IsKeyDown(Enum.KeyCode.LeftControl) or UserInputService:IsKeyDown(Enum.KeyCode.RightControl)) then
+					return
+				end
+
+				if Canvas.Visible and not Object.WindowClosing then
+					Object:OpenSearch()
+				end
+			end)
+
+			-- Top bar: the search icon becomes a "Search  Ctrl K" field that opens the palette.
+			if Object.SearchStyle == "Spotlight" then
+				local Ghost = Look.SearchEntry.Button
+				local ShowKey = UserInputService.KeyboardEnabled and config.SearchHotkey ~= false
+
+				Ghost.Size = UDim2.fromOffset(ShowKey and 150 or 112, 34)
+				Look.SearchEntry.RestFill = 0.94
+				Look.SearchEntry.HoverFill = 0.9
+				Look.SearchEntry.Image.AnchorPoint = Vector2.new(0, 0.5)
+				Look.SearchEntry.Image.Position = UDim2.new(0, 11, 0.5, 0)
+				Look.SearchEntry.Image.Size = UDim2.fromOffset(15, 15)
+
+				local GhostStroke = Instance.new("UIStroke")
+				GhostStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+				GhostStroke.Color = Color3.new(1, 1, 1)
+				GhostStroke.Transparency = 0.92
+				GhostStroke.Parent = Ghost
+
+				local GhostLabel = Instance.new("TextLabel")
+				GhostLabel.Name = "Label"
+				GhostLabel.BackgroundTransparency = 1
+				GhostLabel.FontFace = Font.new(SpotFont, Enum.FontWeight.SemiBold, Enum.FontStyle.Normal)
+				GhostLabel.Text = "Search"
+				GhostLabel.TextColor3 = Color3.fromRGB(255, 240, 240)
+				GhostLabel.TextTransparency = 0.45
+				GhostLabel.TextSize = 14
+				GhostLabel.TextXAlignment = Enum.TextXAlignment.Left
+				GhostLabel.Position = UDim2.fromOffset(33, 0)
+				GhostLabel.Size = UDim2.new(1, -40, 1, 0)
+				GhostLabel.ZIndex = 4
+				GhostLabel.Parent = Ghost
+				Look.SearchEntry.Label = GhostLabel
+
+				local GhostKey = SpotKey("Ctrl K", Ghost)
+				GhostKey.AnchorPoint = Vector2.new(1, 0.5)
+				GhostKey.Position = UDim2.new(1, -7, 0.5, 0)
+				GhostKey.TextSize = 10
+				GhostKey.Size = UDim2.fromOffset(0, 18)
+				GhostKey.Visible = ShowKey
+
+				Look.PageTitle.Size = UDim2.new(1, -300, 0, 32)
+				Look.PaintTopButtons()
+			end
+		end
+
+		for _, signal in {Rows.StartDragEvent(References["CanvasGroup"], References["InputBox"], nil, Object.WindowDragHooks)} do
 			Object.Signals[#Object.Signals + 1] = signal
 		end
 	
-		for _, signal in {StartDragEvent(References["FloatingMaximize"], References["InputBox_14"], function(isDragging, x, y)
+		for _, signal in {Rows.StartDragEvent(References["FloatingMaximize"], References["InputBox_14"], function(isDragging, x, y)
 			if isDragging then
-				if not DragStartedPosition then
-					DragStartedPosition = Vector2.new(x, y)
+				if not Chrome.DragStartedPosition then
+					Chrome.DragStartedPosition = Vector2.new(x, y)
 				end
 
-				if DragStartedPosition and (Vector2.new(x, y) - DragStartedPosition).Magnitude > 6 then
-					MaximizeChipMoved = true
+				if Chrome.DragStartedPosition and (Vector2.new(x, y) - Chrome.DragStartedPosition).Magnitude > 6 then
+					Chrome.MaximizeChipMoved = true
 				end
 			else
-				if not DragEndedPosition then
-					DragEndedPosition = Vector2.new(x, y)
+				if not Chrome.DragEndedPosition then
+					Chrome.DragEndedPosition = Vector2.new(x, y)
 				end
 			end
 		end)} do
@@ -8402,83 +12648,86 @@ return LPH_JIT_MAX(function()
 	
 		for _, signal in {HoverEvent(References["InputBox_14"], function(isHovering, x ,y)
 			if isHovering then
-				FrameTweenObject.TweenProperty({
+				Chrome.FrameTweenObject.TweenProperty({
 					BackgroundColor3 = Theme.GetPalette().Chip:Lerp(Color3.new(1, 1, 1), 0.08);
 					Size = UDim2.new(0, 46, 0, 46)
 				})
 			else
-				FrameTweenObject.RestoreProperty()
+				Chrome.FrameTweenObject.RestoreProperty()
 			end
-		end, HoverState)} do
+		end, Chrome.HoverState)} do
 			Object.Signals[#Object.Signals + 1] = signal
 		end
 	
 		for _, signal in {ClickEvent(References["InputBox_14"], function()
-			if not DragStartedPosition or not DragEndedPosition then
+			if not Chrome.DragStartedPosition or not Chrome.DragEndedPosition then
 				return
 			end
 	
-			local Distance = (DragStartedPosition - DragEndedPosition).Magnitude
+			local Distance = (Chrome.DragStartedPosition - Chrome.DragEndedPosition).Magnitude
 	
 			if Distance <= 12.5 then
 				Object:Updated()
 			end
 	
-			DragStartedPosition = nil
-			DragEndedPosition = nil
+			Chrome.DragStartedPosition = nil
+			Chrome.DragEndedPosition = nil
 		end)} do
 			Object.Signals[#Object.Signals + 1] = signal
 		end
 
-		local SettingsCallback = config.OnSettingsClick or config.SettingsCallback
-		local SettingsPanel = Theme.Mount(References["Page"], References["ScreenGui"], Object)
-		Object.SettingsPanel = SettingsPanel
-		NoticeWindow = Object
-		FlushNotices()
+		-- Settings button and page.
+		local SettingsUi = {}
+		SettingsUi.SettingsCallback = config.OnSettingsClick or config.SettingsCallback
+		SettingsUi.SettingsPanel = Theme.Mount(References["Page"], References["ScreenGui"], Object)
+		Object.SettingsPanel = SettingsUi.SettingsPanel
+		SettingsUi.SettingsPanel.OnContentShown(Look.PaintSkin)
+		Persist.NoticeWindow = Object
+		Persist.FlushNotices()
 
-		if RecordsRestored then
-			Notice("Auto Save", "Restored data")
+		if Persist.RecordsRestored then
+			Persist.Notice("Auto Save", "Restored data")
 		end
 
-		Notice("Auto Save", AutoSaveOn and "On" or "Off")
+		Persist.Notice("Auto Save", Persist.AutoSaveOn and "On" or "Off")
 
 		if Library.EnsureMenuToggleKeybind then
 			Library:EnsureMenuToggleKeybind(Object)
 
-			if SettingsPanel.MenuToggleRow and Library.MountMenuToggleSettingsRow then
-				Library:MountMenuToggleSettingsRow(SettingsPanel.MenuToggleRow)
+			if SettingsUi.SettingsPanel.MenuToggleRow and Library.MountMenuToggleSettingsRow then
+				Library:MountMenuToggleSettingsRow(SettingsUi.SettingsPanel.MenuToggleRow)
 			end
 		end
 
-		local SettingsOpen = false
-		local SettingsHover = false
-		local SettingsHoverState = {}
-		local SettingsTween = CreateTween(References["InputBox_13"])
+		SettingsUi.SettingsOpen = false
+		SettingsUi.SettingsHover = false
+		SettingsUi.SettingsHoverState = {}
+		SettingsUi.SettingsTween = CreateTween(References["InputBox_13"])
 
-		SettingsTween.UpdateProperty({
+		SettingsUi.SettingsTween.UpdateProperty({
 			BackgroundColor3 = true,
 			BackgroundTransparency = true,
 		})
 
-		local RememberedTab = nil
-		local TabText = Color3.fromRGB(243, 245, 247)
+		SettingsUi.RememberedTab = nil
+		SettingsUi.TabText = Color3.fromRGB(243, 245, 247)
 
-		local DeselectTabs = function()
-			RememberedTab = nil
+		SettingsUi.DeselectTabs = function()
+			SettingsUi.RememberedTab = nil
 
 			for index = 1, #Object.Tabs do
 				local Tab = Object.Tabs[index]
 
 				if Tab.config.IsSelected then
-					RememberedTab = Tab
+					SettingsUi.RememberedTab = Tab
 					Tab.config.IsSelected = false
 					Tab:UpdateState()
 				end
 			end
 		end
 
-		local RestoreTab = function()
-			local Tab = RememberedTab or Object.Tabs[1]
+		SettingsUi.RestoreTab = function()
+			local Tab = SettingsUi.RememberedTab or Object.Tabs[1]
 
 			if not Tab then
 				return
@@ -8489,92 +12738,135 @@ return LPH_JIT_MAX(function()
 			Tab:UpdateState()
 		end
 
-		local PaintSettingsButton = function()
+		SettingsUi.PaintSettingsButton = function()
 			local Accent = Theme.GetAccent()
-			local Background = TabWash()
+			local Palette = Theme.GetPalette()
+			local Background = Color3.new(1, 1, 1)
 			local Transparency = 1
-			local IconColor = Color3.fromRGB(255, 255, 255)
+			local IconColor = Color3.fromRGB(255, 240, 240)
+			local TabText = Color3.fromRGB(255, 240, 240)
+			local ContentTrans = 0.42
 
-			if SettingsOpen then
-				Transparency = 0.925
-				IconColor = Accent
-			elseif SettingsHover then
-				Background = Accent
-				Transparency = 0.8
-				IconColor = Accent
+			local Skin = Object.Skin
+
+			-- Glass, like the chosen tab: accent fill at 0.8, accent edge, soft glow, rose icon.
+			if not Skin.SettingsStroke then
+				local Stroke = Instance.new("UIStroke")
+				Stroke.Name = "GlassStroke"
+				Stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+				Stroke.Thickness = 1
+				Stroke.Transparency = 1
+				Stroke.Parent = References["InputBox_13"]
+				Skin.SettingsStroke = Stroke
+
+				local Glow = Instance.new("ImageLabel")
+				Glow.Name = "GlassGlow"
+				Glow.Active = false
+				Glow.BackgroundTransparency = 1
+				Glow.Image = "rbxassetid://8992230677"
+				Glow.ImageTransparency = 1
+				Glow.AnchorPoint = Vector2.new(0.5, 0.5)
+				Glow.Position = UDim2.fromScale(0.5, 0.5)
+				Glow.Size = UDim2.new(1, 36, 1, 30)
+				Glow.ZIndex = 0
+				Glow:SetAttribute("ThemeFixed", true)
+				Glow.Parent = References["InputBox_13"]
+				Skin.SettingsGlow = Glow
 			end
 
-			SettingsTween.SetProperty({
+			Skin.SettingsStroke.Color = Accent
+			SmoothTween(Skin.SettingsStroke, EaseSmooth, { Transparency = SettingsUi.SettingsOpen and 0.5 or 1 })
+			Skin.SettingsGlow.ImageColor3 = Accent
+			SmoothTween(Skin.SettingsGlow, EaseSmooth, { ImageTransparency = SettingsUi.SettingsOpen and 0.8 or 1 })
+			References["SettingsLabel"].FontFace = Font.new("rbxasset://fonts/families/Nunito.json", SettingsUi.SettingsOpen and Enum.FontWeight.ExtraBold or Enum.FontWeight.SemiBold, Enum.FontStyle.Normal)
+
+			if SettingsUi.SettingsOpen then
+				Background = Accent
+				Transparency = 0.8
+				IconColor = Accent:Lerp(Color3.new(1, 1, 1), 0.4)
+				TabText = Color3.new(1, 1, 1)
+				ContentTrans = 0
+				Object.SetPageTitle("Settings")
+			elseif SettingsUi.SettingsHover then
+				Transparency = 0.955
+				IconColor = Palette.Text
+				TabText = Palette.Text
+				ContentTrans = 0
+			end
+
+			Object.Skin.SettingsGradient.Color = AccentGradient()
+			Object.Skin.SettingsGradient.Enabled = false
+
+			SettingsUi.SettingsTween.SetProperty({
 				BackgroundColor3 = Background,
 				BackgroundTransparency = Transparency,
 			})
-			SettingsTween.RestoreProperty()
+			SettingsUi.SettingsTween.RestoreProperty()
 
-			References["ImageLabel_12"].ImageColor3 = IconColor
-			References["SettingsLabel"].TextColor3 = TabText
+			SmoothTween(References["ImageLabel_12"], EaseFast, {
+				ImageColor3 = IconColor,
+				ImageTransparency = ContentTrans,
+			})
+			SmoothTween(References["SettingsLabel"], EaseFast, {
+				TextColor3 = TabText,
+				TextTransparency = ContentTrans,
+			})
 			References["SettingsBar"].BackgroundColor3 = Accent
-			References["SettingsBar"].BackgroundTransparency = SettingsOpen and 0 or 1
+			References["SettingsBar"].BackgroundTransparency = 1
 		end
 
 		Theme.Bind(References["CanvasGroup"], "Window")
 		Theme.Bind(References["Navigation"], "Navigation")
 		Theme.Bind(References["Page"], "Page")
 		Theme.Bind(References["FloatingMaximize"], "Chip")
-		Theme.Note(References["InputBox_13"], SettingsTween)
-		Theme.Listen(function()
-			FrameTweenObject.SetProperty({
+		Theme.Note(References["InputBox_13"], SettingsUi.SettingsTween)
+		ThemeListenFor(Object, function()
+			Chrome.FrameTweenObject.SetProperty({
 				BackgroundColor3 = Theme.GetPalette().Chip,
 				Size = UDim2.fromOffset(44, 44),
 			})
 		end)
-		Theme.Listen(PaintSettingsButton)
+		ThemeListenFor(Object, SettingsUi.PaintSettingsButton)
 		Theme.Apply(References["ScreenGui"])
 
-		SettingsPanel.OnVisible(function(visible, restore)
-			SettingsOpen = visible
-			SettingsHover = false
-			SettingsHoverState.Hovering = false
-			PaintSettingsButton()
+		SettingsUi.SettingsPanel.OnVisible(function(visible, restore)
+			SettingsUi.SettingsOpen = visible
+			SettingsUi.SettingsHover = false
+			SettingsUi.SettingsHoverState.Hovering = false
+			SettingsUi.PaintSettingsButton()
 
 			if visible then
-				DeselectTabs()
+				SettingsUi.DeselectTabs()
 			elseif restore ~= false then
-				RestoreTab()
+				SettingsUi.RestoreTab()
 			end
 		end)
 
 		for _, signal in {HoverEvent(References["InputBox_13"], function(isHovering)
-			SettingsHover = isHovering
+			SettingsUi.SettingsHover = isHovering
 
-			if SettingsOpen then
+			if SettingsUi.SettingsOpen then
 				return
 			end
 
-			if isHovering then
-				SettingsTween.TweenProperty({
-					BackgroundColor3 = Theme.GetAccent(),
-					BackgroundTransparency = 0.8,
-				})
-				References["ImageLabel_12"].ImageColor3 = Theme.GetAccent()
-				References["SettingsLabel"].TextColor3 = TabText
-			else
-				PaintSettingsButton()
-			end
-		end, SettingsHoverState)} do
+			SettingsUi.PaintSettingsButton()
+		end, SettingsUi.SettingsHoverState)} do
 			Object.Signals[#Object.Signals + 1] = signal
 		end
 
 		for _, signal in {ClickEvent(References["InputBox_13"], function()
-			SettingsPanel.Toggle()
+			SettingsUi.SettingsPanel.Toggle()
 
-			if SettingsCallback then
-				task.spawn(SettingsCallback)
+			if SettingsUi.SettingsCallback then
+				task.spawn(SettingsUi.SettingsCallback)
 			end
 		end)} do
 			Object.Signals[#Object.Signals + 1] = signal
 		end
 	
 		Theme.NoticeWindow = Object
+
+		task.defer(Look.PlayWindowOpen)
 
 		return Object 
 	end
@@ -8586,7 +12878,7 @@ return LPH_JIT_MAX(function()
 	local NoticeGap = 9
 	local NoticeAnticipate = TweenInfo.new(0.09, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
 	local NoticePush = TweenInfo.new(0.28, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
-	local NoticeEnter = TweenInfo.new(0.32, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
+	local NoticeEnter = TweenInfo.new(0.38, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
 
 	local CancelNoticeMotion = function(frame)
 		local tween = NoticeTweens[frame]
@@ -8610,6 +12902,27 @@ return LPH_JIT_MAX(function()
 			end
 		end)
 		tween:Play()
+	end
+
+	-- Fades every piece of a toast together (text, icon, glow, bar, outline), not just its card.
+	local FadeNoticeContent = function(frame, info)
+		for _, Item in frame:GetDescendants() do
+			local Props = nil
+
+			if Item:IsA("TextLabel") or Item:IsA("TextButton") or Item:IsA("TextBox") then
+				Props = { TextTransparency = 1, BackgroundTransparency = 1 }
+			elseif Item:IsA("ImageLabel") or Item:IsA("ImageButton") then
+				Props = { ImageTransparency = 1, BackgroundTransparency = 1 }
+			elseif Item:IsA("Frame") then
+				Props = { BackgroundTransparency = 1 }
+			elseif Item:IsA("UIStroke") then
+				Props = { Transparency = 1 }
+			end
+
+			if Props then
+				TweenService:Create(Item, info, Props):Play()
+			end
+		end
 	end
 
 	local NoticePosition = function(distance, fromBottom)
@@ -8732,6 +13045,7 @@ return LPH_JIT_MAX(function()
 		local IconTile
 		local Divider
 		local Close
+		local ToastGlow
 	
 		Object.ParentObject = self
 		Object.References = References
@@ -8740,11 +13054,11 @@ return LPH_JIT_MAX(function()
 	
 		do
 			References["Notification"].AutomaticSize = Enum.AutomaticSize.None
-			References["Notification"].BackgroundColor3 = Color3.fromRGB(24, 27, 34)
-			References["Notification"].BackgroundTransparency = 0.05
+			References["Notification"].BackgroundColor3 = Color3.fromRGB(24, 16, 21)
+			References["Notification"].BackgroundTransparency = 0.10
 			References["Notification"].BorderColor3 = Color3.fromRGB(0, 0, 0)
 			References["Notification"].BorderSizePixel = 0
-			References["Notification"].ClipsDescendants = false
+			References["Notification"].ClipsDescendants = true
 			References["Notification"].LayoutOrder = Object.ParentObject.NotificationsId
 			if Theme.NoticeCorners[Theme.GetNoticeCorner()].Bottom then
 				References["Notification"].AnchorPoint = Vector2.new(0, 1)
@@ -8753,15 +13067,15 @@ return LPH_JIT_MAX(function()
 				References["Notification"].AnchorPoint = Vector2.new(0, 0)
 				References["Notification"].Position = UDim2.fromOffset(0, -80)
 			end
-			References["Notification"].Size = UDim2.new(1, 0, 0, HasCallback and 94 or 64)
+			References["Notification"].Size = UDim2.new(1, 0, 0, HasCallback and 96 or 66)
 			References["Notification"].Name = "Notification" -- Frame
 			References["Notification"].Parent = Parent -- StarterGui.ScreenGui.Notifications.Notification
 			do
-				References["UICorner_27"].BottomLeftRadius = UDim.new(0, 12)
-				References["UICorner_27"].BottomRightRadius = UDim.new(0, 12)
-				References["UICorner_27"].CornerRadius = UDim.new(0, 12)
-				References["UICorner_27"].TopLeftRadius = UDim.new(0, 12)
-				References["UICorner_27"].TopRightRadius = UDim.new(0, 12)
+				References["UICorner_27"].BottomLeftRadius = UDim.new(0, 16)
+				References["UICorner_27"].BottomRightRadius = UDim.new(0, 16)
+				References["UICorner_27"].CornerRadius = UDim.new(0, 16)
+				References["UICorner_27"].TopLeftRadius = UDim.new(0, 16)
+				References["UICorner_27"].TopRightRadius = UDim.new(0, 16)
 				References["UICorner_27"].Parent = References["Notification"] -- StarterGui.ScreenGui.Notifications.Notification.UICorner
 			end
 			do
@@ -8783,7 +13097,7 @@ return LPH_JIT_MAX(function()
 					References["UICorner_28"].Parent = References["Button"] -- StarterGui.ScreenGui.Notifications.Notification.Button.UICorner
 				end
 				do
-					References["TextLabel_16"].FontFace = Font.new("rbxasset://fonts/families/SourceSansPro.json", Enum.FontWeight.Regular, Enum.FontStyle.Normal)
+					References["TextLabel_16"].FontFace = Font.new("rbxasset://fonts/families/Nunito.json", Enum.FontWeight.SemiBold, Enum.FontStyle.Normal)
 					References["TextLabel_16"].FontSize = Enum.FontSize.Size14
 					References["TextLabel_16"].Text = config.CallbackText or "Try again"
 					References["TextLabel_16"].RichText = true
@@ -8851,18 +13165,34 @@ return LPH_JIT_MAX(function()
 				end
 			end
 
+			-- A rounded group clips the glow to the card so it never shows past the corner.
+			local ToastGlowClip = Instance.new("CanvasGroup")
+			ToastGlowClip.Name = "GlowClip"
+			ToastGlowClip.Active = false
+			ToastGlowClip.BackgroundTransparency = 1
+			ToastGlowClip.BorderSizePixel = 0
+			ToastGlowClip.Size = UDim2.fromScale(1, 1)
+			ToastGlowClip.ZIndex = 1
+			ToastGlowClip.Parent = References["Notification"]
+
+			local ToastGlowCorner = Instance.new("UICorner")
+			ToastGlowCorner.CornerRadius = UDim.new(0, 16)
+			ToastGlowCorner.Parent = ToastGlowClip
+
+			ToastGlow = Helpers.CreateRadialGlow(ToastGlowClip, UDim2.fromOffset(20, 16), 300, 170, AccentColor(), 0.42, 14, 1)
+
 			IconTile = Instance.new("Frame")
 			IconTile.Name = "IconTile"
-			IconTile.BackgroundColor3 = Color3.fromRGB(88, 148, 255)
-			IconTile.BackgroundTransparency = 0.88
+			IconTile.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+			IconTile.BackgroundTransparency = 0
 			IconTile.BorderSizePixel = 0
-			IconTile.Position = UDim2.fromOffset(12, 9)
-			IconTile.Size = UDim2.fromOffset(32, 32)
+			IconTile.Position = UDim2.fromOffset(13, 13)
+			IconTile.Size = UDim2.fromOffset(36, 36)
 			IconTile.ZIndex = 2
 			IconTile.Parent = References["Notification"]
 
 			local IconCorner = Instance.new("UICorner")
-			IconCorner.CornerRadius = UDim.new(0, 9)
+			IconCorner.CornerRadius = UDim.new(0, 11)
 			IconCorner.Parent = IconTile
 
 			References["ImageLabel_16"].ImageContent = Content.fromUri(MenuIcons.Notification)
@@ -8878,7 +13208,7 @@ return LPH_JIT_MAX(function()
 			Divider.Name = "Divider"
 			Divider.AnchorPoint = Vector2.new(0, 0.5)
 			Divider.BackgroundColor3 = Color3.fromRGB(154, 164, 178)
-			Divider.BackgroundTransparency = 0.45
+			Divider.BackgroundTransparency = 1
 			Divider.BorderSizePixel = 0
 			Divider.Position = UDim2.fromOffset(53, 25)
 			Divider.Size = UDim2.fromOffset(1, 18)
@@ -8891,14 +13221,32 @@ return LPH_JIT_MAX(function()
 			Close.AnchorPoint = Vector2.new(1, 0.5)
 			Close.BackgroundTransparency = 1
 			Close.BorderSizePixel = 0
-			Close.FontFace = Font.new("rbxasset://fonts/families/SourceSansPro.json", Enum.FontWeight.Regular, Enum.FontStyle.Normal)
-			Close.Position = UDim2.new(1, -9, 0, 25)
-			Close.Size = UDim2.fromOffset(18, 18)
-			Close.Text = "×"
-			Close.TextColor3 = Color3.fromRGB(154, 164, 178)
+			Close.FontFace = Font.new("rbxasset://fonts/families/Nunito.json", Enum.FontWeight.SemiBold, Enum.FontStyle.Normal)
+			Close.Position = UDim2.new(1, -10, 0, 31)
+			Close.Size = UDim2.fromOffset(22, 22)
+			Close.Text = ""
+			Close.TextColor3 = Color3.fromRGB(255, 235, 235)
 			Close.TextSize = 16
 			Close.ZIndex = 3
 			Close.Parent = References["Notification"]
+
+			local CloseLines = {}
+			for _, rot in { 45, -45 } do
+				local L = Instance.new("Frame")
+				L.AnchorPoint = Vector2.new(0.5, 0.5)
+				L.Position = UDim2.fromScale(0.5, 0.5)
+				L.Size = UDim2.fromOffset(11, 2)
+				L.Rotation = rot
+				L.BorderSizePixel = 0
+				L.BackgroundColor3 = Color3.fromRGB(255, 235, 235)
+				L.BackgroundTransparency = 0.58
+				L.ZIndex = 4
+				L.Parent = Close
+				local LC = Instance.new("UICorner")
+				LC.CornerRadius = UDim.new(1, 0)
+				LC.Parent = L
+				CloseLines[#CloseLines + 1] = L
+			end
 
 			IconTile.Destroying:Connect(function()
 				IconTile = nil
@@ -8912,13 +13260,13 @@ return LPH_JIT_MAX(function()
 				Divider = nil
 			end)
 			do
-				References["Title"].FontFace = Font.new("rbxasset://fonts/families/SourceSansPro.json", Enum.FontWeight.SemiBold, Enum.FontStyle.Normal)
+				References["Title"].FontFace = Font.new("rbxasset://fonts/families/Nunito.json", Enum.FontWeight.ExtraBold, Enum.FontStyle.Normal)
 				References["Title"].FontSize = Enum.FontSize.Size14
 				References["Title"].RichText = true
 				References["Title"].Text = config.Title or "Pet not found"
-				References["Title"].TextColor3 = Color3.fromRGB(255, 255, 255)
+				References["Title"].TextColor3 = Color3.fromRGB(255, 245, 245)
 				References["Title"].TextScaled = false
-				References["Title"].TextSize = 16
+				References["Title"].TextSize = 18
 				References["Title"].TextWrap = false
 				References["Title"].TextWrapped = false
 				References["Title"].TextXAlignment = Enum.TextXAlignment.Left
@@ -8929,8 +13277,8 @@ return LPH_JIT_MAX(function()
 				References["Title"].BorderColor3 = Color3.fromRGB(0, 0, 0)
 				References["Title"].BorderSizePixel = 0
 				References["Title"].TextTruncate = Enum.TextTruncate.AtEnd
-				References["Title"].Position = UDim2.fromOffset(62, 8)
-				References["Title"].Size = UDim2.new(1, -94, 0, 18)
+				References["Title"].Position = UDim2.fromOffset(60, 12)
+				References["Title"].Size = UDim2.new(1, -92, 0, 20)
 				References["Title"].ZIndex = 3
 				References["Title"].Name = "Title" -- TextLabel
 				References["Title"].Parent = References["Notification"] -- StarterGui.ScreenGui.Notifications.Notification.Title
@@ -8940,9 +13288,10 @@ return LPH_JIT_MAX(function()
 				References["Description"].FontSize = Enum.FontSize.Size14
 				References["Description"].RichText = true
 				References["Description"].Text = config.Description or "WE couldn't find that pet. Try checking another AREA!"
-				References["Description"].TextColor3 = Color3.fromRGB(154, 164, 178)
+				References["Description"].TextColor3 = Color3.fromRGB(255, 240, 240)
+				References["Description"].TextTransparency = 0.38
 				References["Description"].TextScaled = false
-				References["Description"].TextSize = 14
+				References["Description"].TextSize = 16
 				References["Description"].TextTruncate = Enum.TextTruncate.AtEnd
 				References["Description"].TextWrap = false
 				References["Description"].TextWrapped = false
@@ -8953,13 +13302,13 @@ return LPH_JIT_MAX(function()
 				References["Description"].BackgroundTransparency = 1
 				References["Description"].BorderColor3 = Color3.fromRGB(0, 0, 0)
 				References["Description"].BorderSizePixel = 0
-				References["Description"].Position = UDim2.fromOffset(62, 26)
-				References["Description"].Size = UDim2.new(1, -94, 0, 16)
+				References["Description"].Position = UDim2.fromOffset(60, 32)
+				References["Description"].Size = UDim2.new(1, -92, 0, 18)
 				References["Description"].ZIndex = 3
 				References["Description"].Name = "Description" -- TextLabel
 				References["Description"].Parent = References["Notification"] -- StarterGui.ScreenGui.Notifications.Notification.Description
 				do
-					References["UITextSizeConstraint"].MaxTextSize = 14
+					References["UITextSizeConstraint"].MaxTextSize = 16
 					References["UITextSizeConstraint"].Parent = References["Description"] -- StarterGui.ScreenGui.Notifications.Notification.Description.UITextSizeConstraint
 				end
 			end
@@ -8989,16 +13338,16 @@ return LPH_JIT_MAX(function()
 		References["UIGradient_6"].Color = AccentGradient
 		References["UIGradient_7"].Color = AccentGradient
 
+		-- Time-left bar: inset from the edges with round ends so it stays inside the rounded card.
 		local DurationTrack = Instance.new("Frame")
 		DurationTrack.Name = "Duration"
 		DurationTrack.AnchorPoint = Vector2.new(0, 1)
-		DurationTrack.BackgroundColor3 = Color3.fromRGB(154, 164, 178)
-		DurationTrack.BackgroundTransparency = 0.72
+		DurationTrack.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+		DurationTrack.BackgroundTransparency = 0.92
 		DurationTrack.BorderSizePixel = 0
-		DurationTrack.ClipsDescendants = true
-		DurationTrack.Position = UDim2.new(0, 12, 1, -8)
-		DurationTrack.Size = UDim2.new(1, -24, 0, 3)
-		DurationTrack.ZIndex = 3
+		DurationTrack.Position = UDim2.new(0, 16, 1, -8)
+		DurationTrack.Size = UDim2.new(1, -32, 0, 3)
+		DurationTrack.ZIndex = 4
 		DurationTrack.Parent = References["Notification"]
 
 		local DurationTrackCorner = Instance.new("UICorner")
@@ -9007,10 +13356,10 @@ return LPH_JIT_MAX(function()
 
 		local DurationFill = Instance.new("Frame")
 		DurationFill.Name = "Fill"
-		DurationFill.BackgroundColor3 = Color3.fromRGB(96, 140, 255)
+		DurationFill.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
 		DurationFill.BorderSizePixel = 0
 		DurationFill.Size = UDim2.fromScale(1, 1)
-		DurationFill.ZIndex = 3
+		DurationFill.ZIndex = 4
 		DurationFill.Parent = DurationTrack
 
 		local DurationFillCorner = Instance.new("UICorner")
@@ -9061,14 +13410,16 @@ return LPH_JIT_MAX(function()
 				Strip = CustomAccent
 			end
 
-			References["Notification"].BackgroundColor3 = Palette.Chip
-			References["Notification"].BackgroundTransparency = 0.04
+			References["Notification"].BackgroundColor3 = Palette.Popover or Palette.Chip
+			References["Notification"].BackgroundTransparency = 0.06
 			References["Title"].TextColor3 = Palette.Text
-			References["Description"].TextColor3 = Palette.Muted
+			References["Description"].TextColor3 = Color3.fromRGB(255, 240, 240)
+			References["Description"].TextTransparency = 0.38
 			References["UIStroke_18"].Enabled = true
-			References["UIStroke_18"].Color = Palette.SectionStroke
+			References["UIStroke_18"].ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+			References["UIStroke_18"].Color = Theme.IsGlass() and Color3.new(1, 1, 1) or Palette.SectionStroke
 			References["UIStroke_18"].Thickness = 1
-			References["UIStroke_18"].Transparency = 0.45
+			References["UIStroke_18"].Transparency = Theme.IsGlass() and 0.90 or 0.45
 			References["UIGradient_5"].Enabled = false
 			References["UIGradient_6"].Enabled = false
 			References["UIGradient_7"].Enabled = false
@@ -9076,24 +13427,45 @@ return LPH_JIT_MAX(function()
 			References["AccentStrip"].Visible = false
 			References["AccentStrip"].BackgroundColor3 = Strip
 			References["ImageLabel_16"].ImageColor3 = Strip
+			ToastGlow(Strip, Theme.IsGlass(), 0.42)
 
 			if IconTile then
-				IconTile.BackgroundColor3 = Strip
-				IconTile.BackgroundTransparency = 0.88
+				local TileGradient = IconTile:FindFirstChild("TileGradient")
+
+				if not TileGradient then
+					TileGradient = Instance.new("UIGradient")
+					TileGradient.Name = "TileGradient"
+					TileGradient.Rotation = 45
+					TileGradient.Parent = IconTile
+				end
+
+				IconTile.BackgroundColor3 = Color3.new(1, 1, 1)
+				IconTile.BackgroundTransparency = 0
+				TileGradient.Color = ColorSequence.new(Strip, Strip:Lerp(Color3.fromRGB(255, 196, 107), 0.42))
+				References["ImageLabel_16"].ImageColor3 = Color3.new(1, 1, 1)
 			end
 
 			if Divider then
 				Divider.BackgroundColor3 = Palette.Muted
-				Divider.BackgroundTransparency = 0.45
+				Divider.BackgroundTransparency = 1
 			end
 
 			if Close then
 				Close.TextColor3 = Palette.Muted
 			end
 
-			DurationTrack.BackgroundColor3 = Palette.Muted
-			DurationTrack.BackgroundTransparency = 0.72
-			DurationFill.BackgroundColor3 = Strip
+			DurationTrack.BackgroundTransparency = 0.92
+
+			local FillGradient = DurationFill:FindFirstChild("FillGradient")
+
+			if not FillGradient then
+				FillGradient = Instance.new("UIGradient")
+				FillGradient.Name = "FillGradient"
+				FillGradient.Parent = DurationFill
+			end
+
+			DurationFill.BackgroundColor3 = Color3.new(1, 1, 1)
+			FillGradient.Color = ColorSequence.new(Strip, Strip:Lerp(Color3.fromRGB(255, 196, 107), 0.42))
 
 			if HoverState.Hovering then
 				return
@@ -9124,7 +13496,7 @@ return LPH_JIT_MAX(function()
 				})
 
 				FrameTweenObject.TweenProperty({
-					BackgroundColor3 = AccentHover(),
+					BackgroundColor3 = Helpers.AccentHover(),
 				})
 			else
 				FrameTweenObject.RestoreProperty()
@@ -9137,7 +13509,7 @@ return LPH_JIT_MAX(function()
 			for _, signal in {ClickEvent(References["Button"], function()
 				Object:Updated()
 
-				task.spawn(config.Callback)
+				task.spawn(config.Callback or NoCallback)
 
 				Object:Dismiss()
 			end)} do
@@ -9170,8 +13542,11 @@ return LPH_JIT_MAX(function()
 				local FromBottom = Frame.AnchorPoint.Y == 1
 				local Distance = FromBottom and -Frame.Position.Y.Offset or Frame.Position.Y.Offset
 
-				PlayNoticeMotion(Frame, TweenInfo.new(0.16, Enum.EasingStyle.Quad, Enum.EasingDirection.In), {
-					Position = NoticePosition(Distance - 14, FromBottom),
+				local Leave = TweenInfo.new(0.2, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
+
+				FadeNoticeContent(Frame, Leave)
+				PlayNoticeMotion(Frame, Leave, {
+					Position = NoticePosition(Distance - 10, FromBottom),
 					BackgroundTransparency = 1,
 				})
 			end
@@ -9180,7 +13555,7 @@ return LPH_JIT_MAX(function()
 				ReflowNotices(WindowObject)
 			end
 
-			task.delay(0.18, function()
+			task.delay(0.22, function()
 				if self.Destroyed then
 					return
 				end
@@ -9259,8 +13634,8 @@ return LPH_JIT_MAX(function()
 		Object.Threads = {}
 		Object.Sections = {}
 
-		local FullTabSize = UDim2.new(0, 160, 0, 42)
-		local SidebarSize = UDim2.new(1, -32, 0, 42)
+		local FullTabSize = UDim2.new(0, 152, 0, 38)
+		local SidebarSize = UDim2.new(1, -24, 0, 39)
 
 		local function TabSizeForMode()
 			if Theme.IsFullMax() then
@@ -9272,7 +13647,7 @@ return LPH_JIT_MAX(function()
 
 		do
 			References["Tab"].AnchorPoint = Vector2.new(0.5, 0.5)
-			References["Tab"].BackgroundColor3 = TabWash()
+			References["Tab"].BackgroundColor3 = Helpers.TabWash()
 			References["Tab"].BackgroundTransparency = 0.925000011920929
 			References["Tab"].BorderColor3 = Color3.fromRGB(0, 0, 0)
 			References["Tab"].BorderSizePixel = 0
@@ -9281,7 +13656,7 @@ return LPH_JIT_MAX(function()
 			References["Tab"].Name = "Tab" -- Frame
 			References["Tab"].Parent = Parent -- StarterGui.ScreenGui.CanvasGroup.Navigation.Tabs.ScrollingFrame.Tab
 			do
-				References["TextLabel"].FontFace = Font.new("rbxasset://fonts/families/SourceSansPro.json", Enum.FontWeight.Regular, Enum.FontStyle.Normal)
+				References["TextLabel"].FontFace = Font.new("rbxasset://fonts/families/Nunito.json", Enum.FontWeight.SemiBold, Enum.FontStyle.Normal)
 				References["TextLabel"].FontSize = Enum.FontSize.Size18
 				References["TextLabel"].Text = config.Text or "Native"
 				References["TextLabel"].TextColor3 = Color3.fromRGB(243.00000071525574, 245.00000059604645, 247.00000047683716)
@@ -9338,8 +13713,65 @@ return LPH_JIT_MAX(function()
 			end
 		end
 		
+		local TabCorner = Instance.new("UICorner")
+		TabCorner.CornerRadius = UDim.new(0, 12)
+		TabCorner.Parent = References["Tab"]
+
+		local TabGradient = Instance.new("UIGradient")
+		TabGradient.Rotation = 18
+		TabGradient.Enabled = true
+		TabGradient.Parent = References["Tab"]
+
+		local TabSheen = Instance.new("Frame")
+		TabSheen.Name = "ActiveSheen"
+		TabSheen.Active = false
+		TabSheen.BackgroundColor3 = Color3.new(1, 1, 1)
+		TabSheen.BackgroundTransparency = 1
+		TabSheen.BorderSizePixel = 0
+		TabSheen.Position = UDim2.new(0, 8, 0, 0)
+		TabSheen.Size = UDim2.new(1, -16, 0, 1)
+		TabSheen.Visible = true
+		TabSheen.ZIndex = 3
+		TabSheen.Parent = References["Tab"]
+
+		local TabFontIdle = Font.new("rbxasset://fonts/families/Nunito.json", Enum.FontWeight.SemiBold, Enum.FontStyle.Normal)
+		local TabFontActive = Font.new("rbxasset://fonts/families/Nunito.json", Enum.FontWeight.ExtraBold, Enum.FontStyle.Normal)
+
+		-- Glass tab: the chosen tab is a red glass pill with an accent edge and a soft glow.
+		local TabStroke = Instance.new("UIStroke")
+		TabStroke.Name = "GlassStroke"
+		TabStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+		TabStroke.Thickness = 1
+		TabStroke.Transparency = 1
+		TabStroke.Parent = References["Tab"]
+
+		local TabGlow = Instance.new("ImageLabel")
+		TabGlow.Name = "GlassGlow"
+		TabGlow.Active = false
+		TabGlow.BackgroundTransparency = 1
+		TabGlow.Image = "rbxassetid://8992230677"
+		TabGlow.ImageTransparency = 1
+		TabGlow.AnchorPoint = Vector2.new(0.5, 0.5)
+		TabGlow.Position = UDim2.fromScale(0.5, 0.5)
+		TabGlow.Size = UDim2.new(1, 36, 1, 30)
+		TabGlow.ZIndex = 0
+		TabGlow:SetAttribute("ThemeFixed", true)
+		TabGlow.Parent = References["Tab"]
+
+		References["TextLabel"].TextScaled = false
+		References["TextLabel"].TextWrapped = false
+		References["TextLabel"].TextWrap = false
+		References["TextLabel"].TextSize = 18
+		References["TextLabel"].TextTruncate = Enum.TextTruncate.AtEnd
+		References["TextLabel"].Position = UDim2.new(0, 41, 0.5, 0)
+		References["TextLabel"].Size = UDim2.new(1, -52, 0, 22)
+		References["ImageLabel_2"].SizeConstraint = Enum.SizeConstraint.RelativeXY
+		References["ImageLabel_2"].Position = UDim2.new(0, 12, 0.5, 0)
+		References["ImageLabel_2"].Size = UDim2.fromOffset(18, 18)
+		References["Bar"].Visible = false
+
 		local HoverState = {}
-	
+
 		local TabTweenObject = CreateTween(References["Tab"])
 	
 		TabTweenObject.UpdateProperty({
@@ -9364,29 +13796,60 @@ return LPH_JIT_MAX(function()
 		Object.UpdateState = function(self)
 			HoverState.Hovering = false
 
-			local Wash = TabWash()
-			local Transparency = config.IsSelected and 0.925000011920929 or 1
+			local Palette = Theme.GetPalette()
+			local Accent = AccentColor()
+			local Wash = config.IsSelected and Accent or Color3.new(1, 1, 1)
+			local Transparency = config.IsSelected and 0.8 or 1
+
+			TabGradient.Enabled = false
+			TabStroke.Color = Accent
+			SmoothTween(TabStroke, EaseSmooth, {
+				Transparency = config.IsSelected and 0.5 or 1,
+			})
+			TabGlow.ImageColor3 = Accent
+			SmoothTween(TabGlow, EaseSmooth, {
+				ImageTransparency = config.IsSelected and 0.8 or 1,
+			})
+			SmoothTween(TabSheen, EaseSmooth, {
+				BackgroundTransparency = config.IsSelected and 0.86 or 1,
+			})
 
 			if config.IsSelected then
-				References["ImageLabel_2"].ImageColor3 = AccentColor()
+				References["TextLabel"].FontFace = TabFontActive
+				SmoothTween(References["ImageLabel_2"], EaseSmooth, {
+					ImageColor3 = Accent:Lerp(Color3.new(1, 1, 1), 0.4),
+					ImageTransparency = 0,
+				})
+				SmoothTween(References["TextLabel"], EaseSmooth, {
+					TextColor3 = Color3.new(1, 1, 1),
+					TextTransparency = 0,
+				})
 				References["Bar"].BackgroundTransparency = 0
+
+				if Object.ParentObject and Object.ParentObject.SetPageTitle then
+					Object.ParentObject.SetPageTitle(config.Text)
+				end
 			else
-				References["ImageLabel_2"].ImageColor3 = Color3.fromRGB(255, 255, 255)
+				References["TextLabel"].FontFace = TabFontIdle
+				SmoothTween(References["ImageLabel_2"], EaseSmooth, {
+					ImageColor3 = Color3.fromRGB(255, 240, 240),
+					ImageTransparency = 0.38,
+				})
+				SmoothTween(References["TextLabel"], EaseSmooth, {
+					TextColor3 = Color3.fromRGB(255, 240, 240),
+					TextTransparency = 0.38,
+				})
 				References["Bar"].BackgroundTransparency = 1
 			end
 
-			if Theme.IsFullMax() then
-				TabTweenObject.TweenProperty({
-					BackgroundColor3 = Wash;
-					BackgroundTransparency = Transparency;
-				})
-			else
-				TabTweenObject.SetProperty({
-					BackgroundColor3 = Wash;
-					BackgroundTransparency = Transparency;
-				})
-				TabTweenObject.RestoreProperty()
-			end
+			TabTweenObject.SetProperty({
+				BackgroundColor3 = Wash;
+				BackgroundTransparency = Transparency;
+			})
+			TabTweenObject.TweenProperty({
+				BackgroundColor3 = Wash;
+				BackgroundTransparency = Transparency;
+			})
 	
 			for _, object in Object.Sections do
 				local References = object.References
@@ -9401,7 +13864,7 @@ return LPH_JIT_MAX(function()
 	
 		Object:UpdateState()
 
-		Theme.Listen(function()
+		ThemeListenFor(Object, function()
 			Object:UpdateState()
 		end)
 	
@@ -9410,36 +13873,39 @@ return LPH_JIT_MAX(function()
 		for _, signal in {HoverEvent(References["InputBox_12"], function(isHovering, x ,y)
 			if isHovering then
 				local HoverProps = {
-					BackgroundColor3 = AccentColor();
-					BackgroundTransparency = 0.8;
+					BackgroundColor3 = config.IsSelected and AccentColor() or Color3.new(1, 1, 1);
+					BackgroundTransparency = config.IsSelected and 0.74 or 0.955;
 				}
+
+				if not config.IsSelected then
+					SmoothTween(References["TextLabel"], EaseFast, {
+						TextColor3 = Theme.GetPalette().Text,
+						TextTransparency = 0,
+					})
+					SmoothTween(References["ImageLabel_2"], EaseFast, {
+						ImageColor3 = Theme.GetPalette().Text,
+						ImageTransparency = 0,
+					})
+				end
 
 				if Theme.IsFullMax() then
 					TabTweenObject.TweenProperty(HoverProps)
 					References["Tab"].Size = FullTabSize
 				else
-					if not HoverGrow then
-						local Hit = References["InputBox_12"]
-
-						HoverGrow = UDim2.fromOffset(
-							LayoutOffset(Hit, Hit.AbsoluteSize.X) + 4,
-							LayoutOffset(Hit, Hit.AbsoluteSize.Y) + 4
-						)
-					end
-
-					HoverProps.Size = HoverGrow
 					TabTweenObject.TweenProperty(HoverProps)
 				end
 			elseif Theme.IsFullMax() then
 				TabTweenObject.TweenProperty({
-					BackgroundColor3 = TabWash();
-					BackgroundTransparency = config.IsSelected and 0.925000011920929 or 1;
+					BackgroundColor3 = config.IsSelected and AccentColor() or Color3.new(1, 1, 1);
+					BackgroundTransparency = config.IsSelected and 0.8 or 1;
 				})
 				References["Tab"].Size = FullTabSize
+				Object:UpdateState()
 			else
 				HoverGrow = nil
 				TabTweenObject.RestoreProperty()
 				References["Tab"].Size = SidebarSize
+				Object:UpdateState()
 			end
 		end, HoverState)} do
 			Object.Signals[#Object.Signals + 1] = signal
@@ -9464,6 +13930,10 @@ return LPH_JIT_MAX(function()
 			end
 	
 			Object:UpdateState()
+
+			if Object.ParentObject and Object.ParentObject.PlayPageTransition then
+				Object.ParentObject.PlayPageTransition(true)
+			end
 		end)} do
 			Object.Signals[#Object.Signals + 1] = signal
 		end
@@ -9666,7 +14136,9 @@ return LPH_JIT_MAX(function()
 			References["SectionFrame"].BorderSizePixel = 0
 			References["SectionFrame"].ClipsDescendants = true
 			References["SectionFrame"].Position = UDim2.new(0.5, 0, 0, 8)
-			References["SectionFrame"].Size = UDim2.new(0.5, -4, 0, 40 + 16)
+			-- Full width: one section per row at every window size. Half width put two sections side
+			-- by side once the window was wide enough, which rescaled the page as it crossed over.
+			References["SectionFrame"].Size = UDim2.new(1, 0, 0, 36 + 20)
 			References["SectionFrame"].Visible = self.config.IsSelected
 			References["SectionFrame"].Name = "SectionFrame" -- Frame
 			References["SectionFrame"].Parent = Parent -- StarterGui.ScreenGui.CanvasGroup.Page.ScrollingFrame.SectionFrame
@@ -9674,7 +14146,7 @@ return LPH_JIT_MAX(function()
 				References["UIPadding_5"].PaddingBottom = UDim.new(0, 0)
 				References["UIPadding_5"].PaddingLeft = UDim.new(0, 0)
 				References["UIPadding_5"].PaddingRight = UDim.new(0, 0)
-				References["UIPadding_5"].PaddingTop = UDim.new(0, 8)
+				References["UIPadding_5"].PaddingTop = UDim.new(0, 4)
 				References["UIPadding_5"].Parent = References["SectionFrame"] -- StarterGui.ScreenGui.CanvasGroup.Page.ScrollingFrame.SectionFrame.UIPadding
 			end
 			do
@@ -9684,7 +14156,7 @@ return LPH_JIT_MAX(function()
 				References["UIStroke_7"].BorderStrokePosition = Enum.BorderStrokePosition.Center
 				References["UIStroke_7"].Color = Color3.fromRGB(45.00000111758709, 45.00000111758709, 45.00000111758709)
 				References["UIStroke_7"].Parent = References["SectionFrame"] -- StarterGui.ScreenGui.CanvasGroup.Page.ScrollingFrame.SectionFrame.UIStroke
-				Theme.Bind(References["SectionFrame"], "Section")
+				References["SectionFrame"].BackgroundTransparency = 1
 				Theme.BindStroke(References["UIStroke_7"])
 			end
 			do
@@ -9695,7 +14167,7 @@ return LPH_JIT_MAX(function()
 				References["Options"].BorderSizePixel = 0
 				References["Options"].LayoutOrder = 2
 				References["Options"].Position = UDim2.new(0.5, 0, 0, 35)
-				References["Options"].Size = UDim2.new(1, -16, 0, 40)
+				References["Options"].Size = UDim2.new(1, 0, 0, 36)
 				References["Options"].Name = "Options" -- Frame
 				References["Options"].Parent = References["SectionFrame"] -- StarterGui.ScreenGui.CanvasGroup.Page.ScrollingFrame.SectionFrame.Options
 				do
@@ -9712,26 +14184,33 @@ return LPH_JIT_MAX(function()
 					OptionScroller.BackgroundTransparency = 1
 					OptionScroller.BorderSizePixel = 0
 					OptionScroller.Size = UDim2.fromScale(1, 1)
-					OptionScroller.ScrollBarThickness = 4
+					OptionScroller.ScrollBarThickness = 0
 					OptionScroller.ScrollingDirection = Enum.ScrollingDirection.X
 					OptionScroller.AutomaticCanvasSize = Enum.AutomaticSize.X
 					OptionScroller.CanvasSize = UDim2.new(0, 0, 0, 0)
 					OptionScroller.ClipsDescendants = true
 					OptionScroller.Parent = References["Options"]
 
+					local OptionScrollPad = Instance.new("UIPadding")
+					OptionScrollPad.PaddingLeft = UDim.new(0, 1)
+					OptionScrollPad.PaddingRight = UDim.new(0, 2)
+					OptionScrollPad.PaddingTop = UDim.new(0, 2)
+					OptionScrollPad.PaddingBottom = UDim.new(0, 2)
+					OptionScrollPad.Parent = OptionScroller
+
 					rawset(References, "OptionScroller", OptionScroller)
 
-					References["UIListLayout_4"].Padding = UDim.new(0, 4)
+					References["UIListLayout_4"].Padding = UDim.new(0, 7)
 					References["UIListLayout_4"].FillDirection = Enum.FillDirection.Horizontal
 					References["UIListLayout_4"].VerticalAlignment = Enum.VerticalAlignment.Center
 					References["UIListLayout_4"].SortOrder = Enum.SortOrder.LayoutOrder
 					References["UIListLayout_4"].Parent = OptionScroller
 				end
 				do
-					References["UIPadding_3"].PaddingBottom = UDim.new(0, 4)
-					References["UIPadding_3"].PaddingLeft = UDim.new(0, 4)
-					References["UIPadding_3"].PaddingRight = UDim.new(0, 4)
-					References["UIPadding_3"].PaddingTop = UDim.new(0, 4)
+					References["UIPadding_3"].PaddingBottom = UDim.new(0, 0)
+					References["UIPadding_3"].PaddingLeft = UDim.new(0, 0)
+					References["UIPadding_3"].PaddingRight = UDim.new(0, 0)
+					References["UIPadding_3"].PaddingTop = UDim.new(0, 0)
 					References["UIPadding_3"].Parent = References["Options"] -- StarterGui.ScreenGui.CanvasGroup.Page.ScrollingFrame.SectionFrame.Options.UIPadding
 				end
 				do
@@ -9739,6 +14218,7 @@ return LPH_JIT_MAX(function()
 					References["UIStroke_8"].Color = Theme.GetPalette().SectionStroke
 					References["UIStroke_8"].Parent = References["Options"] -- StarterGui.ScreenGui.CanvasGroup.Page.ScrollingFrame.SectionFrame.Options.UIStroke
 					Theme.BindStroke(References["UIStroke_8"])
+						References["UIStroke_8"].Transparency = 1
 				end
 			end
 			do
@@ -9749,18 +14229,18 @@ return LPH_JIT_MAX(function()
 				References["Actions"].BorderSizePixel = 0
 				References["Actions"].LayoutOrder = 3
 				References["Actions"].Position = UDim2.new(0.5, 0, 0, 82)
-				References["Actions"].Size = UDim2.new(1, -16, 0, 10)
+				References["Actions"].Size = UDim2.new(1, -2, 0, 10)
 				References["Actions"].Name = "Actions" -- Frame
 				References["Actions"].Parent = References["SectionFrame"] -- StarterGui.ScreenGui.CanvasGroup.Page.ScrollingFrame.SectionFrame.Actions
 				do
 					References["UIListLayout_6"].ItemLineAlignment = Enum.ItemLineAlignment.Center
-					References["UIListLayout_6"].Padding = UDim.new(0, ActionsListLayoutPadding)
+					References["UIListLayout_6"].Padding = UDim.new(0, Rows.ActionsListLayoutPadding)
 					References["UIListLayout_6"].SortOrder = Enum.SortOrder.LayoutOrder
 					References["UIListLayout_6"].Parent = References["Actions"] -- StarterGui.ScreenGui.CanvasGroup.Page.ScrollingFrame.SectionFrame.Actions.UIListLayout
 				end
 			end
 			do
-				References["UIListLayout_7"].Padding = UDim.new(0, 2)
+				References["UIListLayout_7"].Padding = UDim.new(0, 8)
 				References["UIListLayout_7"].Wraps = true
 				References["UIListLayout_7"].FillDirection = Enum.FillDirection.Horizontal
 				References["UIListLayout_7"].HorizontalAlignment = Enum.HorizontalAlignment.Center
@@ -9797,7 +14277,7 @@ return LPH_JIT_MAX(function()
 				end
 			end
 			do
-				References["UISizeConstraint_7"].MinSize = Vector2.new(400, 0)
+				References["UISizeConstraint_7"].MinSize = Vector2.new(340, 0)
 				References["UISizeConstraint_7"].Parent = References["SectionFrame"] -- StarterGui.ScreenGui.CanvasGroup.Page.ScrollingFrame.SectionFrame.UISizeConstraint
 			end
 		end
@@ -9806,6 +14286,50 @@ return LPH_JIT_MAX(function()
 			SectionFrame = References["SectionFrame"].Size,
 			Actions = References["Actions"].Size,
 		}
+
+		-- Section option pills wrap onto more rows when they do not fit, instead of scrolling
+		-- sideways where the last ones were cut in half or out of reach. Options grows by
+		-- OptionsExtra and the section grows with it. CreateSection WrapOptions = false keeps the
+		-- old one-row sideways scroller.
+		Object.OptionsExtra = 0
+
+		do
+			local Scroller = rawget(References, "OptionScroller")
+			local PillLayout = References["UIListLayout_4"]
+
+			if Scroller and config.WrapOptions ~= false then
+				Scroller.AutomaticCanvasSize = Enum.AutomaticSize.None
+				Scroller.CanvasSize = UDim2.new(0, 0, 0, 0)
+				Scroller.CanvasPosition = Vector2.zero
+				Scroller.ScrollingEnabled = false
+				PillLayout.Wraps = true
+
+				local SyncOptionsHeight = function()
+					local Frame = References["SectionFrame"]
+
+					if not Frame.Parent or not Scroller.Parent then
+						return
+					end
+
+					-- One row of 30px pills fits the 36px bar; each extra row adds its height + gap.
+					local Content = LayoutOffset(Scroller, PillLayout.AbsoluteContentSize.Y)
+					local Extra = Content > 32 and math.ceil(Content - 30) or 0
+
+					if Extra == Object.OptionsExtra then
+						return
+					end
+
+					local Delta = Extra - Object.OptionsExtra
+					Object.OptionsExtra = Extra
+					References["Options"].Size = UDim2.new(1, 0, 0, 36 + Extra)
+					Frame.Size = Frame.Size + UDim2.fromOffset(0, Delta)
+				end
+
+				Object.SyncOptionsHeight = SyncOptionsHeight
+				Object.Signals[#Object.Signals + 1] = PillLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(SyncOptionsHeight)
+				task.defer(SyncOptionsHeight)
+			end
+		end
 
 		local Window = self.ParentObject
 
@@ -9848,18 +14372,18 @@ return LPH_JIT_MAX(function()
 			References["Option"].BorderSizePixel = 0
 			References["Option"].AutomaticSize = Enum.AutomaticSize.X
 			References["Option"].LayoutOrder = config.LayoutOrder or OptionIndex
-			References["Option"].Size = UDim2.new(0, 0, 1, -8)
+			References["Option"].Size = UDim2.new(0, 0, 0, 30)
 			References["Option"].Name = "Option" -- Frame
 			References["Option"].Parent = Parent -- StarterGui.ScreenGui.CanvasGroup.Page.ScrollingFrame.SectionFrame.Options.Option
 			do
 				local OptionPadding = Instance.new("UIPadding")
-				OptionPadding.PaddingLeft = UDim.new(0, 10)
-				OptionPadding.PaddingRight = UDim.new(0, 10)
+				OptionPadding.PaddingLeft = UDim.new(0, 15)
+				OptionPadding.PaddingRight = UDim.new(0, 15)
 				OptionPadding.Parent = References["Option"]
 			end
 			do
 				References["TextButton"].Active = true
-				References["TextButton"].FontFace = Font.new("rbxasset://fonts/families/SourceSansPro.json", Enum.FontWeight.Bold, Enum.FontStyle.Normal)
+				References["TextButton"].FontFace = Font.new("rbxasset://fonts/families/Nunito.json", Enum.FontWeight.ExtraBold, Enum.FontStyle.Normal)
 				References["TextButton"].FontSize = Enum.FontSize.Size14
 				References["TextButton"].Text = config.Text or "Farm"
 				References["TextButton"].RichText = true
@@ -9875,7 +14399,7 @@ return LPH_JIT_MAX(function()
 				References["TextButton"].Parent = References["Option"] -- StarterGui.ScreenGui.CanvasGroup.Page.ScrollingFrame.SectionFrame.Options.Option.TextButton
 	
 				References["TextButton_3"].Active = true
-				References["TextButton_3"].FontFace = Font.new("rbxasset://fonts/families/SourceSansPro.json", Enum.FontWeight.Bold, Enum.FontStyle.Normal)
+				References["TextButton_3"].FontFace = Font.new("rbxasset://fonts/families/Nunito.json", Enum.FontWeight.ExtraBold, Enum.FontStyle.Normal)
 				References["TextButton_3"].FontSize = Enum.FontSize.Size14
 				References["TextButton_3"].Text = config.Text or "Farm"
 				References["TextButton_3"].RichText = true
@@ -9892,17 +14416,60 @@ return LPH_JIT_MAX(function()
 				References["TextButton_3"].Parent = References["Option"] -- StarterGui.ScreenGui.CanvasGroup.Page.ScrollingFrame.SectionFrame.Options.Option.TextButton
 			end
 			do
-				References["UICorner_6"].BottomLeftRadius = UDim.new(0, 4)
-				References["UICorner_6"].BottomRightRadius = UDim.new(0, 4)
-				References["UICorner_6"].CornerRadius = UDim.new(0, 4)
-				References["UICorner_6"].TopLeftRadius = UDim.new(0, 4)
-				References["UICorner_6"].TopRightRadius = UDim.new(0, 4)
+				References["UICorner_6"].BottomLeftRadius = UDim.new(1, 0)
+				References["UICorner_6"].BottomRightRadius = UDim.new(1, 0)
+				References["UICorner_6"].CornerRadius = UDim.new(1, 0)
+				References["UICorner_6"].TopLeftRadius = UDim.new(1, 0)
+				References["UICorner_6"].TopRightRadius = UDim.new(1, 0)
 				References["UICorner_6"].Parent = References["Option"] -- StarterGui.ScreenGui.CanvasGroup.Page.ScrollingFrame.SectionFrame.Options.Option.UICorner
 			end
 		end
 	
+		local OptionFontIdle = Font.new("rbxasset://fonts/families/Nunito.json", Enum.FontWeight.SemiBold, Enum.FontStyle.Normal)
+		local OptionFontActive = Font.new("rbxasset://fonts/families/Nunito.json", Enum.FontWeight.Bold, Enum.FontStyle.Normal)
+		References["TextButton"].FontFace = OptionFontIdle
+		References["TextButton"].TextSize = 17
+		References["TextButton_3"].Visible = false
+
+		local OptionStroke = Instance.new("UIStroke")
+		OptionStroke.Name = "PillStroke"
+		OptionStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+		OptionStroke.Thickness = 1
+		OptionStroke.Transparency = 1
+		OptionStroke.Parent = References["Option"]
+
+		local PaintOption = function(hover)
+			local Palette = Theme.GetPalette()
+
+			OptionStroke.Color = AccentColor()
+			SmoothTween(OptionStroke, EaseSmooth, {
+				Transparency = config.IsSelected and 0.52 or 1,
+			})
+
+			if config.IsSelected then
+				References["TextButton"].FontFace = OptionFontActive
+				SmoothTween(References["TextButton"], EaseSmooth, {
+					TextColor3 = Color3.new(1, 1, 1),
+					TextTransparency = 0,
+				})
+			elseif hover then
+				References["TextButton"].FontFace = OptionFontIdle
+				SmoothTween(References["TextButton"], EaseFast, {
+					TextColor3 = Palette.Text,
+					TextTransparency = 0,
+				})
+			else
+				References["TextButton"].FontFace = OptionFontIdle
+				SmoothTween(References["TextButton"], EaseSmooth, {
+					TextColor3 = Color3.fromRGB(255, 240, 240),
+					TextTransparency = 0.38,
+				})
+			end
+		end
+
 		local HoverState = {}
 		local OptionTweenObject = CreateTween(References["Option"])
+
 		Theme.Note(References["Option"], OptionTweenObject)
 	
 		OptionTweenObject.UpdateProperty({
@@ -9935,18 +14502,20 @@ return LPH_JIT_MAX(function()
 			if config.IsSelected then
 				OptionTweenObject.SetProperty({
 					BackgroundColor3 = AccentColor();
-					BackgroundTransparency = 0;
+					BackgroundTransparency = 0.8;
 				})
-	
+
 				OptionTweenObject.RestoreProperty()
 			else
 				OptionTweenObject.SetProperty({
-					BackgroundColor3 = AccentColor();
-					BackgroundTransparency = 1;
+					BackgroundColor3 = Color3.new(1, 1, 1);
+					BackgroundTransparency = 0.955;
 				})
-	
+
 				OptionTweenObject.RestoreProperty()
 			end
+
+			PaintOption(false)
 	
 			local SetActionVisible = function(actionObject, visible)
 				local Root = actionObject.References[1]
@@ -9978,7 +14547,7 @@ return LPH_JIT_MAX(function()
 				end
 
 				for actionIndex = 1, #LabelObject.Actions do
-					SetActionVisible(LabelObject.Actions[actionIndex], config.IsSelected)
+					SetActionVisible(LabelObject.Actions[actionIndex], config.IsSelected and not LabelObject.Collapsed)
 				end
 			end
 
@@ -10008,23 +14577,47 @@ return LPH_JIT_MAX(function()
 		if config.IsSelected then
 			Object:UpdateAllState(false)
 		end
-	
+
 		Object:UpdateState()
-	
+
+		-- Keep the chosen pill's outline in step with the accent, and repaint it whenever its
+		-- section shows again after a tab switch.
+		ThemeListenFor(Object, function()
+			if References["Option"].Parent then
+				PaintOption(false)
+			end
+		end)
+
+		task.defer(function()
+			local OptionSection = References["Option"]:FindFirstAncestor("SectionFrame")
+
+			if OptionSection then
+				Object.Signals[#Object.Signals + 1] = OptionSection:GetPropertyChangedSignal("Visible"):Connect(function()
+					if OptionSection.Visible then
+						PaintOption(false)
+					end
+				end)
+			end
+		end)
+
 		for _, signal in {HoverEvent(References["TextButton"], function(isHovering, x ,y)
+
 			if isHovering then
 				OptionTweenObject.SetProperty({
-					BackgroundColor3 = AccentColor();
-					BackgroundTransparency = config.IsSelected and 0 or 1;
+					BackgroundColor3 = config.IsSelected and AccentColor() or Color3.new(1, 1, 1);
+					BackgroundTransparency = config.IsSelected and 0.8 or 0.955;
 				})
 
 				OptionTweenObject.TweenProperty({
-					BackgroundColor3 = AccentHover();
-					BackgroundTransparency = config.IsSelected and 0 or 0.8;
-					Size = UDim2.new(0, 0, 1, -8);
+					BackgroundColor3 = config.IsSelected and AccentColor() or Color3.new(1, 1, 1);
+					BackgroundTransparency = config.IsSelected and 0.74 or 0.92;
+					Size = UDim2.new(0, 0, 0, 30);
 				})
+
+				PaintOption(true)
 			else
 				OptionTweenObject.RestoreProperty()
+				PaintOption(false)
 			end
 		end, HoverState)} do
 			Object.Signals[#Object.Signals + 1] = signal
@@ -10043,6 +14636,11 @@ return LPH_JIT_MAX(function()
 			end
 	
 			Object:UpdateState()
+
+			local Win = Helpers.GetWindowFromNode(Object)
+			if Win and Win.PlayPageTransition then
+				Win.PlayPageTransition(false)
+			end
 		end)} do
 			Object.Signals[#Object.Signals + 1] = signal
 		end
@@ -10081,7 +14679,7 @@ return LPH_JIT_MAX(function()
 			Gap.Name = "ActionLabelGroupGap"
 			Gap.BackgroundTransparency = 1
 			Gap.BorderSizePixel = 0
-			Gap.Size = UDim2.new(1, 0, 0, LabelGroupBetweenGap)
+			Gap.Size = UDim2.new(1, 0, 0, Rows.LabelGroupBetweenGap)
 			Gap.Visible = self.config.IsSelected
 			Gap.Parent = Parent
 			PrevLabel.GroupGapFrame = Gap
@@ -10093,20 +14691,20 @@ return LPH_JIT_MAX(function()
 			References["ActionLabel"].BackgroundTransparency = 1
 			References["ActionLabel"].BorderColor3 = Color3.fromRGB(0, 0, 0)
 			References["ActionLabel"].BorderSizePixel = 0
-			References["ActionLabel"].LayoutOrder = ResolveActionsLayoutOrder(Object, config, Parent)
+			References["ActionLabel"].LayoutOrder = Rows.ResolveActionsLayoutOrder(Object, config, Parent)
 			Object.LabelHeaderLayoutOrder = References["ActionLabel"].LayoutOrder
 			References["ActionLabel"].ClipsDescendants = false
 			References["ActionLabel"].Size = UDim2.new(1, 0, 0, 68)
 			References["ActionLabel"].Name = "ActionLabel" -- Frame
 			References["ActionLabel"].Parent = Parent -- StarterGui.ScreenGui.CanvasGroup.Page.ScrollingFrame.SectionFrame.Actions.ActionLabel
 			do
-				References["TextLabel_14"].FontFace = Font.new("rbxasset://fonts/families/SourceSansPro.json", Enum.FontWeight.SemiBold, Enum.FontStyle.Normal)
+				References["TextLabel_14"].FontFace = Font.new("rbxasset://fonts/families/Nunito.json", Enum.FontWeight.ExtraBold, Enum.FontStyle.Normal)
 				References["TextLabel_14"].FontSize = Enum.FontSize.Size14
 				References["TextLabel_14"].Text = config.Header or "Actions"
 				References["TextLabel_14"].RichText = true
 				References["TextLabel_14"].TextColor3 = Color3.fromRGB(255, 255, 255)
 				References["TextLabel_14"].TextScaled = false
-				References["TextLabel_14"].TextSize = 14
+				References["TextLabel_14"].TextSize = 19
 				References["TextLabel_14"].TextWrap = true
 				References["TextLabel_14"].TextWrapped = true
 				References["TextLabel_14"].TextXAlignment = Enum.TextXAlignment.Left
@@ -10126,26 +14724,28 @@ return LPH_JIT_MAX(function()
 				References["Frame_11"].BackgroundTransparency = 0.5
 				References["Frame_11"].BorderColor3 = Color3.fromRGB(0, 0, 0)
 				References["Frame_11"].BorderSizePixel = 0
-				References["Frame_11"].Position = UDim2.new(0.5, 0, 0, 8)
-				References["Frame_11"].Size = UDim2.new(1, -2, 0, 36)
+				References["Frame_11"].Position = UDim2.new(0.5, 0, 0, 0)
+				References["Frame_11"].Size = UDim2.new(1, 0, 0, 46)
 				References["Frame_11"].ZIndex = 0
 				References["Frame_11"].Parent = References["ActionLabel"] -- StarterGui.ScreenGui.CanvasGroup.Page.ScrollingFrame.SectionFrame.Actions.ActionLabel.Frame
 				do
-					References["UICorner_23"].BottomLeftRadius = UDim.new(0, 4)
-					References["UICorner_23"].BottomRightRadius = UDim.new(0, 4)
-					References["UICorner_23"].CornerRadius = UDim.new(0, 4)
-					References["UICorner_23"].TopLeftRadius = UDim.new(0, 4)
-					References["UICorner_23"].TopRightRadius = UDim.new(0, 4)
+					References["UICorner_23"].BottomLeftRadius = UDim.new(0, 16)
+					References["UICorner_23"].BottomRightRadius = UDim.new(0, 16)
+					References["UICorner_23"].CornerRadius = UDim.new(0, 16)
+					References["UICorner_23"].TopLeftRadius = UDim.new(0, 16)
+					References["UICorner_23"].TopRightRadius = UDim.new(0, 16)
 					References["UICorner_23"].Parent = References["Frame_11"] -- StarterGui.ScreenGui.CanvasGroup.Page.ScrollingFrame.SectionFrame.Actions.ActionLabel.Frame.UICorner
 				end
 				do
-					References["UIStroke_14"].Color = Color3.fromRGB(48.000000938773155, 54.00000058114529, 70.00000342726707)
-					References["UIStroke_14"].Transparency = 0.25
+					References["UIStroke_14"].ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+					References["UIStroke_14"].Color = Color3.new(1, 1, 1)
+					References["UIStroke_14"].Transparency = 0.92
 					References["UIStroke_14"].Parent = References["Frame_11"] -- StarterGui.ScreenGui.CanvasGroup.Page.ScrollingFrame.SectionFrame.Actions.ActionLabel.Frame.UIStroke
 				end
 			end
 			do
-				References["ImageLabel_9"].ImageContent = Content.fromUri(MenuIcons.Section)
+				References["ImageLabel_9"].ImageContent = Content.fromUri("rbxassetid://133540704903699")
+				References["ImageLabel_9"].ImageTransparency = 1
 				References["ImageLabel_9"].ImageColor3 = AccentColor()
 				References["ImageLabel_9"].AnchorPoint = Vector2.new(0, 0.5)
 				References["ImageLabel_9"].BackgroundColor3 = Color3.fromRGB(255, 255, 255)
@@ -10170,7 +14770,7 @@ return LPH_JIT_MAX(function()
 				References["Separator"].Parent = References["ActionLabel"] -- StarterGui.ScreenGui.CanvasGroup.Page.ScrollingFrame.SectionFrame.Actions.ActionLabel.Separator
 			end
 			do
-				References["TextLabel1"].FontFace = Font.new("rbxasset://fonts/families/SourceSansPro.json", Enum.FontWeight.Regular, Enum.FontStyle.Normal)
+				References["TextLabel1"].FontFace = Font.new("rbxasset://fonts/families/Nunito.json", Enum.FontWeight.SemiBold, Enum.FontStyle.Normal)
 				References["TextLabel1"].FontSize = Enum.FontSize.Size14
 				References["TextLabel1"].Text = config.Description or "Configuration on how to act"
 				References["TextLabel1"].RichText = true
@@ -10194,28 +14794,155 @@ return LPH_JIT_MAX(function()
 
 			local ApplyLabelTheme = function()
 				local Palette = Theme.GetPalette()
+				local IsNativeTheme = Theme.IsGlass()
 
-				References["Frame_11"].BackgroundColor3 = Palette.Page
-				References["UIStroke_14"].Color = Palette.SectionStroke
+				References["Frame_11"].BackgroundColor3 = Palette.Section
+				References["Frame_11"].BackgroundTransparency = Theme.Transparency(Palette.SectionTransparency or 0)
+				if IsNativeTheme then
+					References["UIStroke_14"].Color = Color3.new(1, 1, 1)
+					References["UIStroke_14"].Transparency = 0.92
+				else
+					References["UIStroke_14"].Color = Palette.SectionStroke
+					References["UIStroke_14"].Transparency = 0
+				end
 				References["Separator"].BackgroundColor3 = Palette.SectionStroke
-				References["TextLabel1"].TextColor3 = Palette.Muted
+				References["Separator"].Visible = false
+				References["TextLabel1"].TextColor3 = Color3.fromRGB(255, 235, 235)
+				References["TextLabel1"].TextTransparency = 0.58
+				References["TextLabel_14"].TextColor3 = Palette.Text
+				References["ImageLabel_9"].ImageColor3 = Palette.Muted
 			end
 
 			ApplyLabelTheme()
-			Theme.Listen(ApplyLabelTheme)
+			ThemeListenFor(Object, ApplyLabelTheme)
 		end
 
-		local LabelCardTop = 8
-		local LabelIconInsetX = 14
-		local LabelIconSize = 20
-		local LabelIconTextGap = 8
+		local LabelCardTop = 0
+		local LabelIconInsetX = 16
+		local LabelIconSize = 17
+		local LabelIconTextGap = 9
 		local LabelTextInsetX = LabelIconInsetX + LabelIconSize + LabelIconTextGap
-		local LabelTextMarginRight = 14
-		local LabelContentPadTop = 8
+		local LabelTextMarginRight = 16
+		local LabelContentPadTop = 12
 		local LabelContentPadBottom = 12
-		local LabelTitleDescriptionGap = 4
+		local LabelTitleDescriptionGap = 3
 
 		local LabelContentTop = LabelCardTop + LabelContentPadTop
+
+		References["ImageLabel_9"].Size = UDim2.fromOffset(LabelIconSize, LabelIconSize)
+
+		local LabelCount = Instance.new("TextLabel")
+		LabelCount.Name = "Count"
+		LabelCount.AnchorPoint = Vector2.new(0, 0.5)
+		LabelCount.AutomaticSize = Enum.AutomaticSize.X
+		LabelCount.BackgroundColor3 = Color3.new(1, 1, 1)
+		LabelCount.BackgroundTransparency = 0.94
+		LabelCount.BorderSizePixel = 0
+		LabelCount.FontFace = Font.new("rbxasset://fonts/families/Nunito.json", Enum.FontWeight.ExtraBold, Enum.FontStyle.Normal)
+		LabelCount.Size = UDim2.fromOffset(0, 19)
+		LabelCount.Text = "0"
+		LabelCount.TextSize = 14
+		LabelCount.Visible = false
+		LabelCount.ZIndex = 2
+		LabelCount.Parent = References["ActionLabel"]
+
+		local LabelCountPad = Instance.new("UIPadding")
+		LabelCountPad.PaddingLeft = UDim.new(0, 8)
+		LabelCountPad.PaddingRight = UDim.new(0, 8)
+		LabelCountPad.Parent = LabelCount
+
+		local LabelCountCorner = Instance.new("UICorner")
+		LabelCountCorner.CornerRadius = UDim.new(1, 0)
+		LabelCountCorner.Parent = LabelCount
+
+		local LabelHeaderHit = Instance.new("ImageButton")
+		LabelHeaderHit.Name = "HeaderHit"
+		LabelHeaderHit.AutoButtonColor = false
+		LabelHeaderHit.BackgroundTransparency = 1
+		LabelHeaderHit.Image = ""
+		LabelHeaderHit.Size = UDim2.fromScale(1, 1)
+		LabelHeaderHit.ZIndex = 1
+		LabelHeaderHit.Parent = References["ActionLabel"]
+
+		Object.Collapsed = config.Collapsed == true
+
+		local ChevronLines = {}
+
+		for _, Spec in { { 6.2, 45 }, { 10.8, -45 } } do
+			local Line = Instance.new("Frame")
+			Line.Name = "Chevron"
+			Line.AnchorPoint = Vector2.new(0.5, 0.5)
+			Line.BorderSizePixel = 0
+			Line.Position = UDim2.fromOffset(Spec[1], 8.5)
+			Line.Rotation = Spec[2]
+			Line.Size = UDim2.fromOffset(7, 2)
+			Line.ZIndex = 2
+			Line.Parent = References["ImageLabel_9"]
+
+			local LineCorner = Instance.new("UICorner")
+			LineCorner.CornerRadius = UDim.new(1, 0)
+			LineCorner.Parent = Line
+
+			ChevronLines[#ChevronLines + 1] = Line
+		end
+
+		local LabelMounted = false
+
+		local PaintLabelChrome = function(animate)
+			local Palette = Theme.GetPalette()
+			local Count = #Object.Actions
+
+			LabelCount.TextColor3 = Color3.fromRGB(255, 235, 235)
+			LabelCount.TextTransparency = 0.58
+			LabelCount.Text = tostring(Count)
+			LabelCount.Visible = Count > 0
+
+			local TargetRot = Object.Collapsed and 0 or 180
+			if animate then
+				SmoothTween(References["ImageLabel_9"], EaseSmooth, { Rotation = TargetRot })
+			else
+				References["ImageLabel_9"].Rotation = TargetRot
+			end
+
+			for index = 1, #ChevronLines do
+				ChevronLines[index].BackgroundColor3 = Color3.fromRGB(255, 240, 240)
+				ChevronLines[index].BackgroundTransparency = 0.38
+			end
+		end
+
+		Object.SetCollapsed = function(_, collapsed)
+			Object.Collapsed = collapsed == true
+			LabelMounted = true
+			PaintLabelChrome(true)
+
+			if Object.ParentObject and Object.ParentObject.UpdateState then
+				Object.ParentObject:UpdateState()
+			end
+		end
+
+		Object.Signals[#Object.Signals + 1] = LabelHeaderHit.MouseEnter:Connect(function()
+			if Theme.IsGlass() then
+				SmoothTween(References["UIStroke_14"], EaseFast, { Transparency = 0.85 })
+			end
+			for index = 1, #ChevronLines do
+				SmoothTween(ChevronLines[index], EaseFast, { BackgroundTransparency = 0.10 })
+			end
+		end)
+
+		Object.Signals[#Object.Signals + 1] = LabelHeaderHit.MouseLeave:Connect(function()
+			if Theme.IsGlass() then
+				SmoothTween(References["UIStroke_14"], EaseFast, { Transparency = 0.92 })
+			end
+			for index = 1, #ChevronLines do
+				SmoothTween(ChevronLines[index], EaseFast, { BackgroundTransparency = 0.38 })
+			end
+		end)
+
+		Object.Signals[#Object.Signals + 1] = LabelHeaderHit.MouseButton1Click:Connect(function()
+			Object:SetCollapsed(not Object.Collapsed)
+		end)
+
+		ThemeListenFor(Object, PaintLabelChrome)
 
 		Object.LabelHeaderHeight = LabelContentTop + 18 + LabelContentPadBottom
 
@@ -10263,19 +14990,23 @@ return LPH_JIT_MAX(function()
 
 			TitleLabel.AnchorPoint = Vector2.new(0, 0)
 			TitleLabel.TextScaled = false
-			TitleLabel.TextSize = 14
+			TitleLabel.TextSize = 20
 			TitleLabel.TextWrapped = true
-			TitleLabel.TextYAlignment = Enum.TextYAlignment.Top
+			TitleLabel.TextYAlignment = Enum.TextYAlignment.Center
 			TitleLabel.Position = UDim2.new(0, LabelTextInsetX, 0, LabelContentTop)
-			TitleLabel.Size = UDim2.fromOffset(TextWidth, 18)
+			TitleLabel.Size = UDim2.fromOffset(TextWidth, 22)
 
 			local TitleHeight = LayoutOffset(TitleLabel, TitleLabel.TextBounds.Y)
 
-			if TitleHeight < 18 then
-				TitleHeight = 18
+			if TitleHeight < 22 then
+				TitleHeight = 22
 			end
 
 			TitleLabel.Size = UDim2.fromOffset(TextWidth, TitleHeight)
+
+			local TitleWidth = math.min(LayoutOffset(TitleLabel, TitleLabel.TextBounds.X), TextWidth)
+			LabelCount.Position = UDim2.new(0, LabelTextInsetX + TitleWidth + 9, 0, LabelContentTop + 11)
+			PaintLabelChrome()
 
 			Icon.AnchorPoint = Vector2.new(0, 0.5)
 
@@ -10299,7 +15030,7 @@ return LPH_JIT_MAX(function()
 				TextCenterY = (LabelContentTop + TextBottom) * 0.5
 			end
 
-			Icon.Position = UDim2.new(0, LabelIconInsetX, 0, TextCenterY)
+			Icon.Position = UDim2.new(0, LabelIconInsetX, 0, LabelContentTop + 11)
 
 			local HeaderContentHeight = TextBottom + LabelContentPadBottom
 
@@ -10378,7 +15109,7 @@ return LPH_JIT_MAX(function()
 				HeaderHeight = Object.LabelHeaderHeight or (LabelContentTop + 16 + LabelContentPadBottom)
 			end
 
-			return HeaderHeight + SumActionRowsHeight(Object, ActionsHost, ListPadding)
+			return HeaderHeight + Rows.SumActionRowsHeight(Object, ActionsHost, ListPadding)
 		end
 	
 		local ComputeLabelGroupCardHeight = function(groupHeight)
@@ -10389,7 +15120,7 @@ return LPH_JIT_MAX(function()
 			end
 
 			local Span = math.max(groupHeight, HeaderContent)
-			local BottomPad = Object.HasFollowingLabel and LabelGroupCardBottomPaddingMid or LabelGroupCardBottomPadding
+			local BottomPad = Object.HasFollowingLabel and Rows.LabelGroupCardBottomPaddingMid or Rows.LabelGroupCardBottomPadding
 
 			return math.max(Span - LabelCardTop + BottomPad, 36)
 		end
@@ -10398,7 +15129,7 @@ return LPH_JIT_MAX(function()
 			local ListHeight = LayoutOffset(ActionsHost, References["UIListLayout_6"].AbsoluteContentSize.Y)
 			local GroupHeight = Object:ComputeGroupLayoutHeight()
 			local CardHeight = ComputeLabelGroupCardHeight(GroupHeight)
-			local LayoutHeight = ListHeight + LabelGroupCardBottomPadding
+			local LayoutHeight = ListHeight + Rows.LabelGroupCardBottomPadding
 	
 			if Object.ParentObject.config.IsSelected then
 				local SectionNode = Object.ParentObject.ParentObject
@@ -10410,21 +15141,54 @@ return LPH_JIT_MAX(function()
 					OffsetX = SectionNode.ColumnOffset or -8
 				end
 
-				SectionNode.References["SectionFrame"].Size = UDim2.new(ScaleX, OffsetX, BaseSizes.SectionFrame.Y.Scale, BaseSizes.SectionFrame.Y.Offset + LayoutHeight + 20 - 14 - 4 + 2)
+				SectionNode.References["SectionFrame"].Size = UDim2.new(ScaleX, OffsetX, BaseSizes.SectionFrame.Y.Scale, BaseSizes.SectionFrame.Y.Offset + LayoutHeight + 20 - 14 - 4 + 2 + (SectionNode.OptionsExtra or 0))
 	
 				Object.ParentObject.References["Actions"].Size = UDim2.new(BaseSizes.Actions.X.Scale, BaseSizes.Actions.X.Offset, BaseSizes.Actions.Y.Scale, BaseSizes.Actions.Y.Offset + LayoutHeight)
 			end
 
-			References["Frame_11"].Size = UDim2.new(1, -2, 0, CardHeight)
+			local TargetCardSize = UDim2.new(1, 0, 0, CardHeight)
+			References["Frame_11"].Size = TargetCardSize
+
 		end
 	
 		Object.AddAction = function(self, instance)
 			ExistingActions[instance] = true
 
-			local Window = GetWindowFromNode(self)
+			-- rows are built visible when their sub-tab is selected; a group created with
+			-- Collapsed = true must start with them hidden (only the sub-tab's UpdateState hid them)
+			if Object.Collapsed and typeof(instance) == "Instance" and instance:IsA("GuiObject") then
+				instance.Visible = false
+			end
+
+			if typeof(instance) == "Instance" and instance:IsA("GuiObject") and not instance:FindFirstChild("RowLine") then
+				local RowLine = Instance.new("Frame")
+				RowLine.Name = "RowLine"
+				RowLine.BorderSizePixel = 0
+				RowLine.Position = UDim2.fromOffset(16, 0)
+				RowLine.Size = UDim2.new(1, -32, 0, 1)
+				RowLine.ZIndex = 3
+				RowLine.Parent = instance
+
+				local PaintRowLine = function()
+					if Theme.IsGlass() then
+						RowLine.BackgroundColor3 = Color3.new(1, 1, 1)
+						RowLine.BackgroundTransparency = 0.93
+					else
+						RowLine.BackgroundColor3 = Theme.GetPalette().SectionStroke
+						RowLine.BackgroundTransparency = 0
+					end
+				end
+
+				PaintRowLine()
+				ThemeListenFor(Object, PaintRowLine)
+			end
+
+			PaintLabelChrome()
+
+			local Window = Helpers.GetWindowFromNode(self)
 
 			if Window and typeof(instance) == "Instance" and instance:IsA("GuiObject") then
-				BindHoverDescription(Window, instance, function()
+				Helpers.BindHoverDescription(Window, instance, function()
 					return config.Description
 				end)
 			end
@@ -10434,7 +15198,7 @@ return LPH_JIT_MAX(function()
 
 				local SectionOption = self.ParentObject
 
-				RelayoutSectionOptionLabelOrders(SectionOption)
+				Rows.RelayoutSectionOptionLabelOrders(SectionOption)
 
 				for LabelIndex = 1, #SectionOption.Labels do
 					local Label = SectionOption.Labels[LabelIndex]
@@ -10450,6 +15214,12 @@ return LPH_JIT_MAX(function()
 			ExistingActions[instance] = nil
 
 			task.defer(function()
+				-- a control removing itself while it is destroyed: its References are cleared by now,
+				-- and the group re-lays itself out from its list's AbsoluteContentSize anyway
+				if rawget(self, "__Destroyed") or rawget(Object, "__Destroyed") then
+					return
+				end
+
 				self:UpdateState()
 			end)
 		end
@@ -10481,7 +15251,7 @@ return LPH_JIT_MAX(function()
 
 		task.defer(function()
 			RunService.Heartbeat:Wait()
-			RelayoutSectionOptionLabelOrders(Object.ParentObject)
+			Rows.RelayoutSectionOptionLabelOrders(Object.ParentObject)
 
 			for LabelIndex = 1, #Object.ParentObject.Labels do
 				local Label = Object.ParentObject.Labels[LabelIndex]
@@ -10494,10 +15264,10 @@ return LPH_JIT_MAX(function()
 			SyncLabelHeaderLayout()
 		end)
 
-		local LabelWindow = GetWindowFromNode(Object)
+		local LabelWindow = Helpers.GetWindowFromNode(Object)
 
 		if LabelWindow then
-			BindHoverDescription(LabelWindow, References["ActionLabel"], function()
+			Helpers.BindHoverDescription(LabelWindow, References["ActionLabel"], function()
 				return config.Description
 			end)
 		end
@@ -10508,6 +15278,20 @@ return LPH_JIT_MAX(function()
 	Library.CreateButton = function(self, config)
 		config = config or {}
 		
+		local ButtonFaceText = type(config.ButtonText) == "string" and config.ButtonText ~= "" and config.ButtonText or "Click"
+
+		local ButtonFaceFit = function(text)
+			local Plain = string.gsub(text, "<.->", "")
+			local Ok, Size = pcall(function()
+				return TextService:GetTextSize(Plain, 17, Enum.Font.Nunito, Vector2.new(1000, 24))
+			end)
+			local Width = (Ok and Size and Size.X or #Plain * 9) * 1.08
+
+			return math.clamp(math.ceil(Width) + 32, 74, Rows.ActionRowButtonControlWidth)
+		end
+
+		local ButtonFaceWidth = ButtonFaceFit(ButtonFaceText)
+
 		local Object = setmetatable({config = config}, self)
 		Object.__index = Object
 	
@@ -10520,7 +15304,7 @@ return LPH_JIT_MAX(function()
 		Object.References = References
 		Object.Signals = {}
 		Object.Threads = {}
-		Object.Offset = 40
+		Object.Offset = Rows.ActionRowHeight
 	
 		do
 			References["ActionButton"].Visible = self.ParentObject.config.IsSelected
@@ -10528,14 +15312,14 @@ return LPH_JIT_MAX(function()
 			References["ActionButton"].BackgroundTransparency = 1
 			References["ActionButton"].BorderColor3 = Color3.fromRGB(0, 0, 0)
 			References["ActionButton"].BorderSizePixel = 0
-			References["ActionButton"].LayoutOrder = ResolveActionsLayoutOrder(Object, config, Parent)
+			References["ActionButton"].LayoutOrder = Rows.ResolveActionsLayoutOrder(Object, config, Parent)
 			References["ActionButton"].ClipsDescendants = true
-			References["ActionButton"].Size = UDim2.new(1, 0, 0, 40)
+			References["ActionButton"].Size = UDim2.new(1, 0, 0, Rows.ActionRowHeight)
 			References["ActionButton"].ZIndex = 2
 			References["ActionButton"].Name = "ActionButton" -- Frame
 			References["ActionButton"].Parent = Parent -- StarterGui.ScreenGui.CanvasGroup.Page.ScrollingFrame.SectionFrame.Actions.ActionButton
 			do
-				ApplyActionRowTitleLabel(References["TextLabel_3"], config.Text or "Button", ActionRowTitleRightInset + ActionRowButtonControlWidth)
+				Rows.ApplyActionRowTitleLabel(References["TextLabel_3"], config.Text or "Button", Rows.ActionRowTitleRightInset + Rows.ActionRowButtonControlWidth)
 				References["TextLabel_3"].TextXAlignment = Enum.TextXAlignment.Left
 				References["TextLabel_3"].BackgroundColor3 = Color3.fromRGB(255, 255, 255)
 				References["TextLabel_3"].BackgroundTransparency = 1
@@ -10555,26 +15339,26 @@ return LPH_JIT_MAX(function()
 				References["InputBox_2"].BackgroundTransparency = 0.999
 				References["InputBox_2"].BorderColor3 = Color3.fromRGB(0, 0, 0)
 				References["InputBox_2"].BorderSizePixel = 0
-				References["InputBox_2"].Position = UDim2.new(1, -12, 0.5, 0)
-				References["InputBox_2"].Size = UDim2.new(0, ActionRowButtonControlWidth, 1, 0)
+				References["InputBox_2"].Position = UDim2.new(1, -Rows.ActionRowTitleRightInset, 0.5, 0)
+				References["InputBox_2"].Size = UDim2.new(0, Rows.ActionRowButtonControlWidth, 1, 0)
 				References["InputBox_2"].Name = "InputBox" -- ImageButton
 				References["InputBox_2"].Parent = References["ActionButton"] -- StarterGui.ScreenGui.CanvasGroup.Page.ScrollingFrame.SectionFrame.Actions.ActionButton.InputBox
 				do
 					References["Frame"].Active = false
 					References["Frame"].Interactable = false
 					References["Frame"].AnchorPoint = Vector2.new(1, 0.5)
-					References["Frame"].BackgroundColor3 = AccentColor()
+					References["Frame"].BackgroundColor3 = Color3.fromRGB(255, 255, 255)
 					References["Frame"].BorderColor3 = Color3.fromRGB(0, 0, 0)
 					References["Frame"].BorderSizePixel = 0
 					References["Frame"].Position = UDim2.new(1, 0, 0.5, 0)
-					References["Frame"].Size = UDim2.new(0, 97, 0.800000011920929, 0)
+					References["Frame"].Size = UDim2.new(0, ButtonFaceWidth, 0, 32)
 					References["Frame"].Parent = References["InputBox_2"] -- StarterGui.ScreenGui.CanvasGroup.Page.ScrollingFrame.SectionFrame.Actions.ActionButton.InputBox.Frame
 					do
-						References["UICorner_8"].BottomLeftRadius = UDim.new(0, 4)
-						References["UICorner_8"].BottomRightRadius = UDim.new(0, 4)
-						References["UICorner_8"].CornerRadius = UDim.new(0, 4)
-						References["UICorner_8"].TopLeftRadius = UDim.new(0, 4)
-						References["UICorner_8"].TopRightRadius = UDim.new(0, 4)
+						References["UICorner_8"].BottomLeftRadius = UDim.new(0, 10)
+						References["UICorner_8"].BottomRightRadius = UDim.new(0, 10)
+						References["UICorner_8"].CornerRadius = UDim.new(0, 10)
+						References["UICorner_8"].TopLeftRadius = UDim.new(0, 10)
+						References["UICorner_8"].TopRightRadius = UDim.new(0, 10)
 						References["UICorner_8"].Parent = References["Frame"] -- StarterGui.ScreenGui.CanvasGroup.Page.ScrollingFrame.SectionFrame.Actions.ActionButton.InputBox.Frame.UICorner
 					end
 					do
@@ -10591,22 +15375,23 @@ return LPH_JIT_MAX(function()
 						do
 							References["TextLabel_4"].Active = false
 							References["TextLabel_4"].Interactable = false
-							References["TextLabel_4"].FontFace = Font.new("rbxasset://fonts/families/SourceSansPro.json", Enum.FontWeight.SemiBold, Enum.FontStyle.Normal)
+							References["TextLabel_4"].FontFace = Font.new("rbxasset://fonts/families/Nunito.json", Enum.FontWeight.ExtraBold, Enum.FontStyle.Normal)
 							References["TextLabel_4"].FontSize = Enum.FontSize.Size14
-							References["TextLabel_4"].Text = "Click"
+							References["TextLabel_4"].Text = ButtonFaceText
 							References["TextLabel_4"].TextColor3 = Color3.fromRGB(255, 255, 255)
-							References["TextLabel_4"].TextScaled = true
-							References["TextLabel_4"].TextSize = 14
-							References["TextLabel_4"].TextWrap = true
-							References["TextLabel_4"].TextWrapped = true
+							References["TextLabel_4"].TextScaled = false
+							References["TextLabel_4"].TextSize = 17
+							References["TextLabel_4"].TextWrap = false
+							References["TextLabel_4"].TextWrapped = false
+							References["TextLabel_4"].TextTruncate = Enum.TextTruncate.AtEnd
 							References["TextLabel_4"].AnchorPoint = Vector2.new(0.5, 0.5)
 							References["TextLabel_4"].BackgroundColor3 = Color3.fromRGB(255, 255, 255)
 							References["TextLabel_4"].BackgroundTransparency = 1
 							References["TextLabel_4"].BorderColor3 = Color3.fromRGB(0, 0, 0)
 							References["TextLabel_4"].BorderSizePixel = 0
 							References["TextLabel_4"].LayoutOrder = 2
-							References["TextLabel_4"].Position = UDim2.new(0.5, 10, 0.5, 0)
-							References["TextLabel_4"].Size = UDim2.new(0, 26, 0, 14)
+							References["TextLabel_4"].Position = UDim2.new(0.5, 0, 0.5, 0)
+							References["TextLabel_4"].Size = UDim2.new(1, -20, 0, 22)
 							References["TextLabel_4"].Parent = References["Frame_2"] -- StarterGui.ScreenGui.CanvasGroup.Page.ScrollingFrame.SectionFrame.Actions.ActionButton.InputBox.Frame.Frame.TextLabel
 						end
 						do
@@ -10618,6 +15403,7 @@ return LPH_JIT_MAX(function()
 							References["Frame_3"].BorderColor3 = Color3.fromRGB(0, 0, 0)
 							References["Frame_3"].BorderSizePixel = 0
 							References["Frame_3"].LayoutOrder = 1
+							References["Frame_3"].Visible = false
 							References["Frame_3"].Position = UDim2.new(0.5, -17, 0.5, 0)
 							References["Frame_3"].Size = UDim2.new(1, 0, 1, 0)
 							References["Frame_3"].SizeConstraint = Enum.SizeConstraint.RelativeYY
@@ -10652,7 +15438,16 @@ return LPH_JIT_MAX(function()
 		
 		local HoverState = {}
 		local FrameTweenObject = CreateTween(References["Frame"])
-		Theme.Note(References["Frame"], FrameTweenObject)
+
+		local ButtonGradient = Instance.new("UIGradient")
+		ButtonGradient.Name = "ButtonGradient"
+		ButtonGradient.Rotation = 20
+		ButtonGradient.Color = AccentGradient()
+		ButtonGradient.Parent = References["Frame"]
+
+		ThemeListenFor(Object, function()
+			ButtonGradient.Color = AccentGradient()
+		end)
 	
 		FrameTweenObject.UpdateProperty({
 			BackgroundColor3 = true;
@@ -10663,8 +15458,8 @@ return LPH_JIT_MAX(function()
 			HoverState.Hovering = false
 			
 			FrameTweenObject.SetProperty({
-				BackgroundColor3 = AccentColor();
-				Size = UDim2.new(0, 97, 0.800000011920929, 0);
+				BackgroundColor3 = Color3.fromRGB(255, 255, 255);
+				Size = UDim2.new(0, ButtonFaceWidth, 0, 32);
 			})
 	
 			FrameTweenObject.RestoreProperty()
@@ -10677,12 +15472,13 @@ return LPH_JIT_MAX(function()
 		for _, signal in {HoverEvent(References["InputBox_2"], function(isHovering, x ,y)
 			if isHovering then
 				FrameTweenObject.SetProperty({
-					BackgroundColor3 = AccentColor();
+					BackgroundColor3 = Color3.fromRGB(255, 255, 255);
+					Size = UDim2.new(0, ButtonFaceWidth, 0, 32);
 				})
 
 				FrameTweenObject.TweenProperty({
-					BackgroundColor3 = AccentHover();
-					Size = UDim2.new(0, 97 + 2, 0.800000011920929, 0 + 2);
+					BackgroundColor3 = Color3.fromRGB(232, 232, 232);
+					Size = UDim2.new(0, ButtonFaceWidth + 2, 0, 34);
 				})
 			else
 				FrameTweenObject.RestoreProperty()
@@ -10698,12 +15494,12 @@ return LPH_JIT_MAX(function()
 
 			Object:Updated()
 
-			task.spawn(config.Callback)
+			task.spawn(config.Callback or NoCallback)
 		end)} do
 			Object.Signals[#Object.Signals + 1] = signal
 		end
 	
-		AttachActionLock(Object, config, References["TextLabel_3"], function()
+		Rows.AttachActionLock(Object, config, References["TextLabel_3"], function()
 			return { References["InputBox_2"], References["Frame"] }
 		end)
 
@@ -10711,8 +15507,22 @@ return LPH_JIT_MAX(function()
 			config.Text = text
 			References["TextLabel_3"].Text = text
 		end
+
+		-- New: the label on the button face ("Click" when unset).
+		Object.SetButtonText = function(_, text)
+			config.ButtonText = text
+			ButtonFaceText = type(text) == "string" and text ~= "" and text or "Click"
+			ButtonFaceWidth = ButtonFaceFit(ButtonFaceText)
+			References["TextLabel_4"].Text = ButtonFaceText
+			FrameTweenObject.SetProperty({
+				Size = UDim2.new(0, ButtonFaceWidth, 0, 32);
+			})
+			-- SetProperty only stores the size to return to after hover; resize the face now
+			References["Frame"].Size = UDim2.new(0, ButtonFaceWidth, 0, 32)
+		end
 	
-		BindOwnHoverDescription(self, References[1], config)
+		Rows.AttachActionRowDescription(Object, References[1], References["TextLabel_3"], config)
+		Helpers.BindOwnHoverDescription(self, References[1], config)
 		self:AddAction(References[1])
 	
 		return Object
@@ -10722,7 +15532,7 @@ return LPH_JIT_MAX(function()
 		config = config or {}
 
 		if config.State == nil then
-			local Saved = Recall(ControlId(config))
+			local Saved = Persist.Recall(Persist.ControlId(config))
 
 			if type(Saved) == "boolean" then
 				config.State = Saved
@@ -10743,7 +15553,7 @@ return LPH_JIT_MAX(function()
 		Object.References = References
 		Object.Signals = {}
 		Object.Threads = {}
-		Object.Offset = 40
+		Object.Offset = Rows.ActionRowHeight
 	
 		do
 			References["ActionToggle"].Visible = self.ParentObject.config.IsSelected
@@ -10751,14 +15561,14 @@ return LPH_JIT_MAX(function()
 			References["ActionToggle"].BackgroundTransparency = 1
 			References["ActionToggle"].BorderColor3 = Color3.fromRGB(0, 0, 0)
 			References["ActionToggle"].BorderSizePixel = 0
-			References["ActionToggle"].LayoutOrder = ResolveActionsLayoutOrder(Object, config, Parent)
+			References["ActionToggle"].LayoutOrder = Rows.ResolveActionsLayoutOrder(Object, config, Parent)
 			References["ActionToggle"].ClipsDescendants = true
-			References["ActionToggle"].Size = UDim2.new(1, 0, 0, 40)
+			References["ActionToggle"].Size = UDim2.new(1, 0, 0, Rows.ActionRowHeight)
 			References["ActionToggle"].ZIndex = 2
 			References["ActionToggle"].Name = "ActionToggle" -- Frame
 			References["ActionToggle"].Parent = Parent -- StarterGui.ScreenGui.CanvasGroup.Page.ScrollingFrame.SectionFrame.Actions.ActionToggle
 			do
-				ApplyActionRowTitleLabel(References["TextLabel_5"], config.Text or "Toggle", ActionRowTitleRightInset + ActionRowToggleControlWidth)
+				Rows.ApplyActionRowTitleLabel(References["TextLabel_5"], config.Text or "Toggle", Rows.ActionRowTitleRightInset + Rows.ActionRowToggleControlWidth)
 				References["TextLabel_5"].TextXAlignment = Enum.TextXAlignment.Left
 				References["TextLabel_5"].BackgroundColor3 = Color3.fromRGB(255, 255, 255)
 				References["TextLabel_5"].BackgroundTransparency = 1
@@ -10775,7 +15585,7 @@ return LPH_JIT_MAX(function()
 				References["InputBox_3"].BackgroundTransparency = 1
 				References["InputBox_3"].BorderColor3 = Color3.fromRGB(0, 0, 0)
 				References["InputBox_3"].BorderSizePixel = 0
-				References["InputBox_3"].Position = UDim2.new(1, -12, 0.5, 0)
+				References["InputBox_3"].Position = UDim2.new(1, -Rows.ActionRowTitleRightInset, 0.5, 0)
 				References["InputBox_3"].Size = UDim2.new(0.075, 0, 1, 0)
 				References["InputBox_3"].Name = "InputBox" -- ImageButton
 				References["InputBox_3"].Parent = References["ActionToggle"] -- StarterGui.ScreenGui.CanvasGroup.Page.ScrollingFrame.SectionFrame.Actions.ActionToggle.InputBox
@@ -10836,6 +15646,37 @@ return LPH_JIT_MAX(function()
 		end
 
 		References["Frame_4"].Active = false
+		References["Frame_4"].ZIndex = 2
+		References["InputBox_3"].Size = UDim2.new(0, Rows.ActionRowToggleControlWidth, 1, 0)
+		References["Frame_4"].Size = UDim2.fromOffset(Rows.ActionRowToggleControlWidth, 23)
+		References["UICorner_10"].CornerRadius = UDim.new(1, 0)
+		References["UIPadding_6"].PaddingLeft = UDim.new(0, 2)
+		References["UIPadding_6"].PaddingRight = UDim.new(0, 2)
+		References["Frame_5"].AutomaticSize = Enum.AutomaticSize.None
+		References["Frame_5"].SizeConstraint = Enum.SizeConstraint.RelativeXY
+		References["Frame_5"].Size = UDim2.fromOffset(19, 19)
+		References["Frame_5"].ZIndex = 3
+		References["UICorner_11"].CornerRadius = UDim.new(1, 0)
+		References["ToggleKnobIcon"].Visible = false
+
+		local ToggleFill = Instance.new("Frame")
+		ToggleFill.Name = "Fill"
+		ToggleFill.Active = false
+		ToggleFill.BackgroundColor3 = Color3.new(1, 1, 1)
+		ToggleFill.BackgroundTransparency = 1
+		ToggleFill.BorderSizePixel = 0
+		ToggleFill.Position = UDim2.fromOffset(-2, 0)
+		ToggleFill.Size = UDim2.new(1, 4, 1, 0)
+		ToggleFill.ZIndex = 2
+		ToggleFill.Parent = References["Frame_4"]
+
+		local ToggleFillCorner = Instance.new("UICorner")
+		ToggleFillCorner.CornerRadius = UDim.new(1, 0)
+		ToggleFillCorner.Parent = ToggleFill
+
+		local ToggleGradient = Instance.new("UIGradient")
+		ToggleGradient.Rotation = 18
+		ToggleGradient.Parent = ToggleFill
 	
 		local FrameTweenObject = CreateTween(References["Frame_4"])
 		local Frame2TweenObject = CreateTween(References["Frame_5"])
@@ -10846,40 +15687,187 @@ return LPH_JIT_MAX(function()
 			BackgroundTransparency = true;
 			Size = true;
 		})
+
+		local ToggleHover = false
+
+		-- Glass checkbox (the default toggle look): a frosted square that fills with the accent as
+		-- glass, with a red edge, a soft glow and a rose tick. CreateToggle({ Style = "Switch" }) or
+		-- Library.ToggleStyle = "Switch" keeps the sliding switch.
+		local CheckboxStyle = (config.Style or Library.ToggleStyle or "Checkbox") ~= "Switch"
+		local CheckStroke, CheckTick, CheckTickScale, CheckGlow = nil, nil, nil, nil
+		local CheckBars = {}
+		local CheckWasOn = nil
+
+		if CheckboxStyle then
+			References["Frame_4"].Size = UDim2.fromOffset(22, 22)
+			References["UICorner_10"].CornerRadius = UDim.new(0, 7)
+			References["UIPadding_6"].PaddingLeft = UDim.new(0, 0)
+			References["UIPadding_6"].PaddingRight = UDim.new(0, 0)
+			References["Frame_5"].Visible = false
+			ToggleFillCorner.CornerRadius = UDim.new(0, 7)
+			ToggleFill.Position = UDim2.fromOffset(0, 0)
+			ToggleFill.Size = UDim2.fromScale(1, 1)
+			ToggleGradient.Enabled = false
+
+			CheckStroke = Instance.new("UIStroke")
+			CheckStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+			CheckStroke.Color = Color3.new(1, 1, 1)
+			CheckStroke.Transparency = 0.86
+			CheckStroke.Parent = References["Frame_4"]
+
+			CheckGlow = Instance.new("ImageLabel")
+			CheckGlow.Name = "Glow"
+			CheckGlow.Active = false
+			CheckGlow.BackgroundTransparency = 1
+			CheckGlow.Image = "rbxassetid://8992230677"
+			CheckGlow.ImageTransparency = 1
+			CheckGlow.AnchorPoint = Vector2.new(0.5, 0.5)
+			CheckGlow.Position = UDim2.new(1, -11, 0.5, 0)
+			CheckGlow.Size = UDim2.fromOffset(54, 54)
+			CheckGlow.ZIndex = 1
+			CheckGlow:SetAttribute("ThemeFixed", true)
+			CheckGlow.Parent = References["InputBox_3"]
+
+			CheckTick = Instance.new("Frame")
+			CheckTick.Name = "Tick"
+			CheckTick.Active = false
+			CheckTick.BackgroundTransparency = 1
+			CheckTick.AnchorPoint = Vector2.new(0.5, 0.5)
+			CheckTick.Position = UDim2.fromScale(0.5, 0.5)
+			CheckTick.Size = UDim2.fromOffset(14, 14)
+			CheckTick.ZIndex = 4
+			CheckTick.Parent = References["Frame_4"]
+
+			CheckTickScale = Instance.new("UIScale")
+			CheckTickScale.Parent = CheckTick
+
+			for index = 1, 2 do
+				local Bar = Instance.new("Frame")
+				Bar.Active = false
+				Bar.BorderSizePixel = 0
+				Bar.AnchorPoint = Vector2.new(0, 0)
+				Bar.BackgroundColor3 = Color3.new(1, 1, 1)
+				Bar.BackgroundTransparency = 1
+				Bar.Size = index == 1 and UDim2.fromOffset(6, 2) or UDim2.fromOffset(11, 2)
+				Bar.Position = index == 1 and UDim2.fromOffset(1, 8) or UDim2.fromOffset(3, 6)
+				Bar.Rotation = index == 1 and 45 or -50
+				Bar.ZIndex = 4
+				Bar:SetAttribute("ThemeFixed", true)
+				Bar.Parent = CheckTick
+
+				local BarCorner = Instance.new("UICorner")
+				BarCorner.CornerRadius = UDim.new(1, 0)
+				BarCorner.Parent = Bar
+
+				CheckBars[index] = Bar
+			end
+		end
 	
 		Object.UpdateState = function(self)
 			local KnobIcon = References["ToggleKnobIcon"]
+			local Locked = config.Locked == true
+
+			if CheckboxStyle then
+				local Accent = AccentColor()
+				local On = config.State == true
+				local Rose = Accent:Lerp(Color3.new(1, 1, 1), 0.55)
+				local Rest = Locked and 0.96 or ((ToggleHover and not On) and 0.89 or 0.93)
+
+				ToggleFill.BackgroundColor3 = Accent
+				SmoothTween(ToggleFill, EaseSmooth, { BackgroundTransparency = On and (Locked and 0.86 or 0.7) or 1 })
+				FrameTweenObject.SetProperty({
+					BackgroundColor3 = Color3.new(1, 1, 1);
+					BackgroundTransparency = Locked and 0.96 or 0.93;
+				})
+				FrameTweenObject.TweenProperty({
+					BackgroundColor3 = Color3.new(1, 1, 1);
+					BackgroundTransparency = Rest;
+				})
+
+				CheckStroke.Color = On and Accent or Color3.new(1, 1, 1)
+				SmoothTween(CheckStroke, EaseSmooth, {
+					Transparency = Locked and 0.92 or (On and 0.4 or (ToggleHover and 0.78 or 0.86)),
+				})
+				CheckGlow.ImageColor3 = Accent
+				SmoothTween(CheckGlow, EaseSmooth, { ImageTransparency = (On and not Locked) and 0.64 or 1 })
+
+				for index = 1, #CheckBars do
+					CheckBars[index].BackgroundColor3 = Rose
+					SmoothTween(CheckBars[index], EaseSmooth, { BackgroundTransparency = On and (Locked and 0.5 or 0) or 1 })
+				end
+
+				if On and CheckWasOn == false then
+					CheckTickScale.Scale = 0.55
+					SmoothTween(CheckTickScale, TweenInfo.new(0.28, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { Scale = 1 })
+				end
+
+				CheckWasOn = On
+				return
+			end
 
 			if config.State then
 				KnobIcon.ImageContent = Content.fromUri("rbxassetid://102586401053545")
-	
+				ToggleGradient.Color = AccentGradient()
+				SmoothTween(ToggleFill, EaseSmooth, { BackgroundTransparency = Locked and 0.55 or 0 })
+
+				local TrackTrans = Locked and 0.93 or 0.88
 				FrameTweenObject.SetProperty({
-					BackgroundColor3 = AccentColor();
+					BackgroundColor3 = Color3.new(1, 1, 1);
+					BackgroundTransparency = TrackTrans;
 				})
-	
-				Frame2TweenObject.SetProperty({
-					AnchorPoint = Vector2.new(1, 0.5);
-					Position = UDim2.new(1, 0, 0.5, 0);
+				FrameTweenObject.TweenProperty({
+					BackgroundColor3 = Color3.new(1, 1, 1);
+					BackgroundTransparency = TrackTrans;
 				})
+
 	
-				FrameTweenObject.RestoreProperty()
-				Frame2TweenObject.RestoreProperty()
+				SmoothTween(References["Frame_5"], EaseSmooth, {
+					AnchorPoint = Vector2.new(1, 0.5),
+					Position = UDim2.new(1, 0, 0.5, 0),
+					BackgroundTransparency = Locked and 0.55 or 0,
+				})
 			else
 				KnobIcon.ImageContent = Content.fromUri("rbxassetid://116133320586695")
-	
+				SmoothTween(ToggleFill, EaseSmooth, { BackgroundTransparency = 1 })
+
+				local TargetTrans = Locked and 0.93 or (ToggleHover and 0.82 or 0.88)
 				FrameTweenObject.SetProperty({
-					BackgroundColor3 = ControlColor();
+					BackgroundColor3 = Color3.new(1, 1, 1);
+					BackgroundTransparency = Locked and 0.93 or 0.88;
+				})
+				FrameTweenObject.TweenProperty({
+					BackgroundColor3 = Color3.new(1, 1, 1);
+					BackgroundTransparency = TargetTrans;
 				})
 	
-				Frame2TweenObject.SetProperty({
-					AnchorPoint = Vector2.new(0, 0.5);
-					Position = UDim2.new(0, 0, 0.5, 0);
+				SmoothTween(References["Frame_5"], EaseSmooth, {
+					AnchorPoint = Vector2.new(0, 0.5),
+					Position = UDim2.new(0, 0, 0.5, 0),
+					BackgroundTransparency = Locked and 0.55 or 0,
 				})
-	
-				FrameTweenObject.RestoreProperty()
-				Frame2TweenObject.RestoreProperty()
 			end
 		end
+
+		Object.Signals[#Object.Signals + 1] = References["InputBox_3"].MouseEnter:Connect(function()
+			if config.Locked then
+				return
+			end
+			ToggleHover = true
+			if CheckboxStyle then
+				Object:UpdateState()
+			elseif not config.State then
+				SmoothTween(References["Frame_4"], EaseFast, { BackgroundTransparency = 0.82 })
+			end
+		end)
+
+		Object.Signals[#Object.Signals + 1] = References["InputBox_3"].MouseLeave:Connect(function()
+			ToggleHover = false
+			if CheckboxStyle then
+				Object:UpdateState()
+			elseif not config.State and not config.Locked then
+				SmoothTween(References["Frame_4"], EaseFast, { BackgroundTransparency = 0.88 })
+			end
+		end)
 	
 		Object.CleanUp = function(self)
 			self:RemoveAction(References[1])
@@ -10887,7 +15875,7 @@ return LPH_JIT_MAX(function()
 	
 		Object:UpdateState()
 
-		Theme.Listen(function()
+		ThemeListenFor(Object, function()
 			Object:UpdateState()
 		end)
 	
@@ -10899,20 +15887,27 @@ return LPH_JIT_MAX(function()
 			config.State = not config.State
 
 			Object:UpdateState()
-			Remember(ControlId(config), config.State == true)
+			Persist.Remember(Persist.ControlId(config), config.State == true)
 
 			if Object.ReportEnabled then
 				Object.ReportEnabled()
 			end
 
-			task.spawn(config.Callback, config.State)
+			task.spawn(config.Callback or NoCallback, config.State)
 		end)} do
 			Object.Signals[#Object.Signals + 1] = signal
 		end
 	
-		AttachActionLock(Object, config, References["TextLabel_5"], function()
+		Rows.AttachActionLock(Object, config, References["TextLabel_5"], function()
 			return { References["InputBox_3"] }
 		end, References["ActionToggle"])
+
+		local BaseToggleLockUpdate = Object.UpdateLockState
+		Object.UpdateLockState = function(self)
+			BaseToggleLockUpdate(self)
+			self:UpdateState()
+		end
+		Object:UpdateState()
 
 		Object.SetText = function(_, text)
 			config.Text = text
@@ -10928,7 +15923,7 @@ return LPH_JIT_MAX(function()
 
 			config.State = state
 			Object:UpdateState()
-			Remember(ControlId(config), config.State == true)
+			Persist.Remember(Persist.ControlId(config), config.State == true)
 
 			if fireCallback == false then
 				return
@@ -10939,11 +15934,12 @@ return LPH_JIT_MAX(function()
 			end
 
 			if config.Callback then
-				task.spawn(config.Callback, config.State)
+				task.spawn(config.Callback or NoCallback, config.State)
 			end
 		end
 	
-		BindOwnHoverDescription(self, References[1], config)
+		Rows.AttachActionRowDescription(Object, References[1], References["TextLabel_5"], config)
+		Helpers.BindOwnHoverDescription(self, References[1], config)
 		self:AddAction(References[1])
 	
 		return Object
@@ -10963,9 +15959,14 @@ return LPH_JIT_MAX(function()
 		if config.Increment == nil then
 			config.Increment = 1
 		end
+
+		-- math.clamp throws when Min > Max (e.g. Min = 150 with the default Max of 100)
+		if config.Min > config.Max then
+			config.Min, config.Max = config.Max, config.Min
+		end
 		
 		if config.Value == nil then
-			local Saved = Recall(ControlId(config))
+			local Saved = Persist.Recall(Persist.ControlId(config))
 
 			if type(Saved) == "number" then
 				config.Value = Saved
@@ -10978,11 +15979,12 @@ return LPH_JIT_MAX(function()
 			config.Value = config.Min
 		end
 
-		local IntegerOnly = config.Increment % 1 == 0
+		-- Increment = 0 is a continuous slider, not an integer one (0 % 1 == 0)
+		local IntegerOnly = config.Increment > 0 and config.Increment % 1 == 0
 		local IgnoreFocusLost = false
 
-		local ValueChipFont = Font.new("rbxasset://fonts/families/SourceSansPro.json", Enum.FontWeight.SemiBold, Enum.FontStyle.Normal)
-		local ValueChipTextSize = 14
+		local ValueChipFont = Font.new("rbxasset://fonts/families/Nunito.json", Enum.FontWeight.Bold, Enum.FontStyle.Normal)
+		local ValueChipTextSize = 17
 
 		local FormatValue = function(value)
 			if IntegerOnly then
@@ -11009,6 +16011,11 @@ return LPH_JIT_MAX(function()
 			Places += 1
 		end
 
+		-- a continuous slider (Increment = 0) shows two decimals instead of rounding to whole numbers
+		if Step <= 0 then
+			Places = 2
+		end
+
 		if Places == 0 then
 			return tostring(math.round(value))
 		end
@@ -11030,7 +16037,7 @@ return LPH_JIT_MAX(function()
 		Object.References = References
 		Object.Signals = {}
 		Object.Threads = {}
-		Object.Offset = 40
+		Object.Offset = Rows.ActionRowHeight
 	
 		do
 			References["ActionSlider"].Visible = self.ParentObject.config.IsSelected
@@ -11038,17 +16045,17 @@ return LPH_JIT_MAX(function()
 			References["ActionSlider"].BackgroundTransparency = 1
 			References["ActionSlider"].BorderColor3 = Color3.fromRGB(0, 0, 0)
 			References["ActionSlider"].BorderSizePixel = 0
-			References["ActionSlider"].LayoutOrder = ResolveActionsLayoutOrder(Object, config, Parent)
+			References["ActionSlider"].LayoutOrder = Rows.ResolveActionsLayoutOrder(Object, config, Parent)
 			References["ActionSlider"].ClipsDescendants = true
-			References["ActionSlider"].Size = UDim2.new(1, 0, 0, 40)
+			References["ActionSlider"].Size = UDim2.new(1, 0, 0, Rows.ActionRowHeight)
 			References["ActionSlider"].ZIndex = 2
 			References["ActionSlider"].Name = "ActionSlider" -- Frame
 			References["ActionSlider"].Parent = Parent -- StarterGui.ScreenGui.CanvasGroup.Page.ScrollingFrame.SectionFrame.Actions.ActionSlider
 			do
-				ApplyActionRowTitleLabel(
+				Rows.ApplyActionRowTitleLabel(
 					References["TextLabel_8"],
 					config.Text or "Slider",
-					ActionRowTitleRightInset + ActionRowSliderValueMinWidth + ActionRowSliderTrackGap + ActionRowSliderMinTrack
+					Rows.ActionRowTitleRightInset + Rows.ActionRowSliderValueMinWidth + Rows.ActionRowSliderTrackGap + Rows.ActionRowSliderMinTrack
 				)
 				References["TextLabel_8"].TextXAlignment = Enum.TextXAlignment.Left
 				References["TextLabel_8"].BackgroundColor3 = Color3.fromRGB(255, 255, 255)
@@ -11067,7 +16074,7 @@ return LPH_JIT_MAX(function()
 				References["InputBox_6"].BorderColor3 = Color3.fromRGB(0, 0, 0)
 				References["InputBox_6"].BorderSizePixel = 0
 				References["InputBox_6"].Position = UDim2.new(1, -72, 0.5, 0)
-				References["InputBox_6"].Size = UDim2.new(0.5, -8, 1, 0)
+				References["InputBox_6"].Size = UDim2.new(0.4, -8, 1, 0)
 				References["InputBox_6"].Name = "InputBox" -- ImageButton
 				References["InputBox_6"].Parent = References["ActionSlider"] -- StarterGui.ScreenGui.CanvasGroup.Page.ScrollingFrame.SectionFrame.Actions.ActionSlider.InputBox
 				do
@@ -11078,7 +16085,7 @@ return LPH_JIT_MAX(function()
 					References["BarFrame"].BorderSizePixel = 0
 					References["BarFrame"].LayoutOrder = 4
 					References["BarFrame"].Position = UDim2.new(1, 0, 0.5, 0)
-					References["BarFrame"].Size = UDim2.new(1, 0, 0, 4)
+					References["BarFrame"].Size = UDim2.new(1, 0, 0, 7)
 					References["BarFrame"].Name = "BarFrame" -- Frame
 					References["BarFrame"].Parent = References["InputBox_6"] -- StarterGui.ScreenGui.CanvasGroup.Page.ScrollingFrame.SectionFrame.Actions.ActionSlider.InputBox.BarFrame
 					do
@@ -11088,6 +16095,7 @@ return LPH_JIT_MAX(function()
 						References["UIStroke_9"].BorderStrokePosition = Enum.BorderStrokePosition.Center
 						References["UIStroke_9"].Color = Color3.fromRGB(45.00000111758709, 45.00000111758709, 45.00000111758709)
 						References["UIStroke_9"].Thickness = 0.75
+						References["UIStroke_9"].Transparency = 1
 						References["UIStroke_9"].Parent = References["BarFrame"] -- StarterGui.ScreenGui.CanvasGroup.Page.ScrollingFrame.SectionFrame.Actions.ActionSlider.InputBox.BarFrame.UIStroke
 					end
 					do
@@ -11097,8 +16105,8 @@ return LPH_JIT_MAX(function()
 						References["ImageLabel_6"].BorderColor3 = Color3.fromRGB(0, 0, 0)
 						References["ImageLabel_6"].BorderSizePixel = 0
 						References["ImageLabel_6"].Position = UDim2.new(0.5, 0, 0.5, 0)
-						References["ImageLabel_6"].Size = UDim2.new(0, 13, 0, 13)
-						References["ImageLabel_6"].SizeConstraint = Enum.SizeConstraint.RelativeYY
+						References["ImageLabel_6"].Size = UDim2.new(0, 16, 0, 16)
+						References["ImageLabel_6"].SizeConstraint = Enum.SizeConstraint.RelativeXY
 						References["ImageLabel_6"].ZIndex = 2
 						References["ImageLabel_6"].Parent = References["BarFrame"] -- StarterGui.ScreenGui.CanvasGroup.Page.ScrollingFrame.SectionFrame.Actions.ActionSlider.InputBox.BarFrame.ImageLabel
 						do
@@ -11110,15 +16118,16 @@ return LPH_JIT_MAX(function()
 							References["UICorner_15"].Parent = References["ImageLabel_6"] -- StarterGui.ScreenGui.CanvasGroup.Page.ScrollingFrame.SectionFrame.Actions.ActionSlider.InputBox.BarFrame.ImageLabel.UICorner
 						end
 						do
-							References["UIStroke_10"].BorderStrokePosition = Enum.BorderStrokePosition.Center
-							References["UIStroke_10"].Color = Color3.fromRGB(45.00000111758709, 45.00000111758709, 45.00000111758709)
-							References["UIStroke_10"].Thickness = 0.75
+							References["UIStroke_10"].ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+							References["UIStroke_10"].Color = AccentColor()
+							References["UIStroke_10"].Thickness = 1
+							References["UIStroke_10"].Transparency = 1
 							References["UIStroke_10"].Parent = References["ImageLabel_6"] -- StarterGui.ScreenGui.CanvasGroup.Page.ScrollingFrame.SectionFrame.Actions.ActionSlider.InputBox.BarFrame.ImageLabel.UIStroke
 						end
 					end
 					do
 						References["TextLabel_9"].Visible = false
-						References["TextLabel_9"].FontFace = Font.new("rbxasset://fonts/families/SourceSansPro.json", Enum.FontWeight.Regular, Enum.FontStyle.Normal)
+						References["TextLabel_9"].FontFace = Font.new("rbxasset://fonts/families/Nunito.json", Enum.FontWeight.SemiBold, Enum.FontStyle.Normal)
 						References["TextLabel_9"].Text = "50/100"
 						References["TextLabel_9"].TextColor3 = Color3.fromRGB(106.00000128149986, 114.0000008046627, 128.0000075697899)
 						References["TextLabel_9"].TextScaled = true
@@ -11142,7 +16151,7 @@ return LPH_JIT_MAX(function()
 						References["BarFrame_2"].BorderSizePixel = 0
 						References["BarFrame_2"].LayoutOrder = 4
 						References["BarFrame_2"].Position = UDim2.new(0, 0, 0.5, 0)
-						References["BarFrame_2"].Size = UDim2.new(0.5, 0, 0, 4)
+						References["BarFrame_2"].Size = UDim2.new(0.5, 0, 0, 8)
 						References["BarFrame_2"].Name = "BarFrame" -- Frame
 						References["BarFrame_2"].Parent = References["BarFrame"] -- StarterGui.ScreenGui.CanvasGroup.Page.ScrollingFrame.SectionFrame.Actions.ActionSlider.InputBox.BarFrame.BarFrame
 						do
@@ -11155,11 +16164,11 @@ return LPH_JIT_MAX(function()
 				References["TextBoxFrame_4"].AnchorPoint = Vector2.new(1, 0.5)
 				References["TextBoxFrame_4"].BackgroundColor3 = ControlColor()
 				Theme.Bind(References["TextBoxFrame_4"], "Control")
-				References["TextBoxFrame_4"].BackgroundTransparency = 0.88
+				References["TextBoxFrame_4"].BackgroundTransparency = 1
 				References["TextBoxFrame_4"].BorderColor3 = Color3.fromRGB(0, 0, 0)
 				References["TextBoxFrame_4"].BorderSizePixel = 0
-				References["TextBoxFrame_4"].Position = UDim2.new(1, -12, 0.5, 0)
-				References["TextBoxFrame_4"].Size = UDim2.new(0, 40, 0, 22)
+				References["TextBoxFrame_4"].Position = UDim2.new(1, -Rows.ActionRowTitleRightInset, 0.5, 0)
+				References["TextBoxFrame_4"].Size = UDim2.new(0, 42, 0, 22)
 				References["TextBoxFrame_4"].ZIndex = 3
 				References["TextBoxFrame_4"].Name = "TextBoxFrame"
 				References["TextBoxFrame_4"].Parent = References["ActionSlider"]
@@ -11173,21 +16182,21 @@ return LPH_JIT_MAX(function()
 					ValueStroke.Color = Theme.GetPalette().SectionStroke
 					Theme.BindStroke(ValueStroke)
 					ValueStroke.Thickness = 1
-					ValueStroke.Transparency = 0.72
+					ValueStroke.Transparency = 1
 					ValueStroke.Parent = References["TextBoxFrame_4"]
 				end
 				do
 					References["TextBox_4"].ClearTextOnFocus = false
-					References["TextBox_4"].FontFace = Font.new("rbxasset://fonts/families/SourceSansPro.json", Enum.FontWeight.SemiBold, Enum.FontStyle.Normal)
+					References["TextBox_4"].FontFace = Font.new("rbxasset://fonts/families/Nunito.json", Enum.FontWeight.Bold, Enum.FontStyle.Normal)
 					References["TextBox_4"].FontSize = Enum.FontSize.Size14
 					References["TextBox_4"].PlaceholderColor3 = Theme.GetPalette().Muted
 					References["TextBox_4"].PlaceholderText = ""
 					References["TextBox_4"].Text = ""
-					References["TextBox_4"].TextColor3 = Theme.GetPalette().Muted
+					References["TextBox_4"].TextColor3 = Theme.GetPalette().Text
 					References["TextBox_4"].TextScaled = false
 					References["TextBox_4"].TextSize = ValueChipTextSize
 					References["TextBox_4"].TextWrapped = false
-					References["TextBox_4"].TextXAlignment = Enum.TextXAlignment.Center
+					References["TextBox_4"].TextXAlignment = Enum.TextXAlignment.Right
 					References["TextBox_4"].AnchorPoint = Vector2.new(0.5, 0.5)
 					References["TextBox_4"].BackgroundColor3 = Color3.fromRGB(255, 255, 255)
 					References["TextBox_4"].BackgroundTransparency = 1
@@ -11197,7 +16206,7 @@ return LPH_JIT_MAX(function()
 					References["TextBox_4"].Size = UDim2.new(1, -6, 0, 16)
 					References["TextBox_4"].Parent = References["TextBoxFrame_4"]
 
-					Theme.Listen(function()
+					ThemeListenFor(Object, function()
 						local Muted = Theme.GetPalette().Muted
 
 						References["TextBox_4"].PlaceholderColor3 = Muted
@@ -11206,16 +16215,17 @@ return LPH_JIT_MAX(function()
 							return
 						end
 
-						References["TextBox_4"].TextColor3 = Muted
+						References["TextBox_4"].TextColor3 = Theme.GetPalette().Text
 					end)
 				end
 			end
 		end
 	
-		local ValueMarginRight = 12
-		local ValueTrackGap = 8
-		local ValueChipMinWidth = 36
-		local ValueChipMinTrack = 72
+		local ValueMarginRight = Rows.ActionRowTitleRightInset
+		local ValueTrackGap = Rows.ActionRowSliderTrackGap
+		local ValueChipMinWidth = Rows.ActionRowSliderValueMinWidth
+		local ValueChipMinTrack = Rows.ActionRowSliderMinTrack
+		local TargetSliderTrackWidth = 184
 
 		local MeasureValueChipWidth = function(displayText)
 			if displayText == "" then
@@ -11233,10 +16243,10 @@ return LPH_JIT_MAX(function()
 			end)
 
 			if Ok and Bounds then
-				return math.max(ValueChipMinWidth, math.ceil(Bounds.X) + 12)
+				return math.max(ValueChipMinWidth, math.ceil(Bounds.X) + 8)
 			end
 
-			return math.max(ValueChipMinWidth, #displayText * 7 + 14)
+			return math.max(ValueChipMinWidth, #displayText * 7 + 10)
 		end
 
 		local UpdateValueChipLayout = function(displayText)
@@ -11245,25 +16255,42 @@ return LPH_JIT_MAX(function()
 			local HostWidth = LayoutOffset(Host, Host.AbsoluteSize.X)
 
 			if HostWidth < 1 then
-				HostWidth = 320
+				HostWidth = 480
 			end
 
 			local MaxChip = math.max(ValueChipMinWidth, HostWidth - ValueMarginRight - ValueTrackGap - ValueChipMinTrack)
 			local ValueWidth = math.min(MeasureValueChipWidth(displayText), MaxChip)
 			local Track = References["InputBox_6"]
-			local TrackWidth = LayoutOffset(Track, Track.AbsoluteSize.X)
+			local TrackWidth = math.clamp(math.min(TargetSliderTrackWidth, HostWidth * 0.42), ValueChipMinTrack, TargetSliderTrackWidth)
 
-			if TrackWidth < ValueChipMinTrack then
-				TrackWidth = ValueChipMinTrack
-			end
-
+			Track.Size = UDim2.new(0, TrackWidth, 1, 0)
 			ValueFrame.Size = UDim2.new(0, ValueWidth, 0, 22)
 			Track.Position = UDim2.new(1, -(ValueMarginRight + ValueWidth + ValueTrackGap), 0.5, 0)
 
-			References["TextLabel_8"].Size = ActionRowTitleSize(
-				ValueMarginRight + ValueWidth + ValueTrackGap + TrackWidth
+			References["TextLabel_8"].Size = Rows.ActionRowTitleSize(
+				ValueMarginRight + ValueWidth + ValueTrackGap + TrackWidth + 8
 			)
 		end
+
+		References["TextBox_4"].FontFace = Font.new("rbxasset://fonts/families/Nunito.json", Enum.FontWeight.ExtraBold, Enum.FontStyle.Normal)
+		References["TextBox_4"].TextColor3 = Theme.GetPalette().Text
+		References["BarFrame"].BackgroundTransparency = 0.90
+		References["BarFrame_2"].BackgroundColor3 = Color3.new(1, 1, 1)
+
+		local TrackCorner = References["BarFrame"]:FindFirstChildOfClass("UICorner") or Instance.new("UICorner")
+		TrackCorner.CornerRadius = UDim.new(1, 0)
+		TrackCorner.Parent = References["BarFrame"]
+		References["UICorner_16"].CornerRadius = UDim.new(1, 0)
+
+		local FillGradient = Instance.new("UIGradient")
+		FillGradient.Color = AccentGradient()
+		FillGradient.Parent = References["BarFrame_2"]
+
+		ThemeListenFor(Object, function()
+			FillGradient.Color = AccentGradient()
+			References["BarFrame_2"].BackgroundColor3 = Color3.new(1, 1, 1)
+			References["UIStroke_10"].Color = AccentColor()
+		end)
 
 		Object.UpdateState = function(self)
 			local Track = References["InputBox_6"]
@@ -11297,8 +16324,12 @@ return LPH_JIT_MAX(function()
 				Alpha = (Value - config.Min) / Range
 			end
 
-			Knob.Position = UDim2.new(Alpha, 0, 0.5, 0)
-			TrackBar.Size = UDim2.new(Alpha, 0, 0, 4)
+			SmoothTween(Knob, Helpers.EaseSlider, {
+				Position = UDim2.new(Alpha, 0, 0.5, 0),
+			})
+			SmoothTween(TrackBar, Helpers.EaseSlider, {
+				Size = UDim2.new(Alpha, 0, 0, 7),
+			})
 
 			local DisplayText = FormatValue(Value)
 
@@ -11310,6 +16341,20 @@ return LPH_JIT_MAX(function()
 
 			config.Value = Value
 		end
+
+		Object.Signals[#Object.Signals + 1] = References["InputBox_6"].MouseEnter:Connect(function()
+			if config.Locked then
+				return
+			end
+			SmoothTween(References["ImageLabel_6"], EaseFast, { Size = UDim2.fromOffset(18, 18) })
+		end)
+
+		Object.Signals[#Object.Signals + 1] = References["InputBox_6"].MouseLeave:Connect(function()
+			if config.X then
+				return
+			end
+			SmoothTween(References["ImageLabel_6"], EaseFast, { Size = UDim2.fromOffset(16, 16) })
+		end)
 
 		Object.Signals[#Object.Signals + 1] = References["TextBox_4"].Focused:Connect(function()
 			References["TextBox_4"].TextColor3 = Color3.fromRGB(255, 255, 255)
@@ -11338,11 +16383,11 @@ return LPH_JIT_MAX(function()
 
 			if not isDragging then
 				config.X = nil
-				Remember(ControlId(config), config.Value)
+				Persist.Remember(Persist.ControlId(config), config.Value)
 			end
 
 			if config.Callback then
-				task.spawn(config.Callback, isDragging, config.Value)
+				task.spawn(config.Callback or NoCallback, isDragging, config.Value)
 			end
 		end)} do
 			Object.Signals[#Object.Signals + 1] = signal
@@ -11354,7 +16399,7 @@ return LPH_JIT_MAX(function()
 			end
 
 			local Content = References["TextBox_4"].Text
-			local Sanitized = SanitizeNumberInput(Content, IntegerOnly)
+			local Sanitized = Helpers.SanitizeNumberInput(Content, IntegerOnly)
 
 			if Sanitized == Content then
 				return
@@ -11376,7 +16421,7 @@ return LPH_JIT_MAX(function()
 				return
 			end
 
-			References["TextBox_4"].TextColor3 = Theme.GetPalette().Muted
+			References["TextBox_4"].TextColor3 = Theme.GetPalette().Text
 
 			if config.Locked then
 				References["TextBox_4"].Text = FormatValue(config.Value)
@@ -11394,10 +16439,10 @@ return LPH_JIT_MAX(function()
 			config.Value = Number
 
 			Object:UpdateState()
-			Remember(ControlId(config), config.Value)
+			Persist.Remember(Persist.ControlId(config), config.Value)
 
 			if config.Callback then
-				task.spawn(config.Callback, false, config.Value)
+				task.spawn(config.Callback or NoCallback, false, config.Value)
 			end
 		end)
 
@@ -11408,7 +16453,7 @@ return LPH_JIT_MAX(function()
 			UpdateValueChipLayout(DisplayText)
 		end)
 
-		AttachActionLock(Object, config, References["TextLabel_8"], function()
+		Rows.AttachActionLock(Object, config, References["TextLabel_8"], function()
 			return { References["InputBox_6"], References["TextBox_4"] }
 		end)
 
@@ -11425,14 +16470,15 @@ return LPH_JIT_MAX(function()
 			config.X = nil
 			config.Value = value
 			Object:UpdateState()
-			Remember(ControlId(config), config.Value)
+			Persist.Remember(Persist.ControlId(config), config.Value)
 
 			if fireCallback ~= false and config.Callback then
-				task.spawn(config.Callback, false, config.Value)
+				task.spawn(config.Callback or NoCallback, false, config.Value)
 			end
 		end
 	
-		BindOwnHoverDescription(self, References[1], config)
+		Rows.AttachActionRowDescription(Object, References[1], References["TextLabel_8"], config, UDim2.new(0.6, -(Rows.ActionRowTitleLeftInset + 72), 0, 20))
+		Helpers.BindOwnHoverDescription(self, References[1], config)
 		self:AddAction(References[1])
 	
 		return Object
@@ -11442,7 +16488,7 @@ return LPH_JIT_MAX(function()
 		config = config or {}
 
 		if config.Value == nil then
-			local Saved = Recall(ControlId(config))
+			local Saved = Persist.Recall(Persist.ControlId(config))
 
 			if type(Saved) == "string" then
 				config.Value = Saved
@@ -11463,7 +16509,7 @@ return LPH_JIT_MAX(function()
 		Object.References = References
 		Object.Signals = {}
 		Object.Threads = {}
-		Object.Offset = 40
+		Object.Offset = Rows.ActionRowHeight
 	
 		do
 			References["ActionInput"].Visible = self.ParentObject.config.IsSelected
@@ -11471,17 +16517,17 @@ return LPH_JIT_MAX(function()
 			References["ActionInput"].BackgroundTransparency = 1
 			References["ActionInput"].BorderColor3 = Color3.fromRGB(0, 0, 0)
 			References["ActionInput"].BorderSizePixel = 0
-			References["ActionInput"].LayoutOrder = ResolveActionsLayoutOrder(Object, config, Parent)
+			References["ActionInput"].LayoutOrder = Rows.ResolveActionsLayoutOrder(Object, config, Parent)
 			References["ActionInput"].ClipsDescendants = true
-			References["ActionInput"].Size = UDim2.new(1, 0, 0, 40)
+			References["ActionInput"].Size = UDim2.new(1, 0, 0, Rows.ActionRowHeight)
 			References["ActionInput"].ZIndex = 2
 			References["ActionInput"].Name = "ActionInput" -- Frame
 			References["ActionInput"].Parent = Parent -- StarterGui.ScreenGui.CanvasGroup.Page.ScrollingFrame.SectionFrame.Actions.ActionInput
 			do
-				ApplyActionRowTitleLabel(
+				Rows.ApplyActionRowTitleLabel(
 					References["TextLabel_7"],
 					config.Text or "Input",
-					ActionRowTitleRightInset + ActionRowFieldControlWidth
+					Rows.ActionRowTitleRightInset + Rows.ActionRowFieldControlWidth
 				)
 				References["TextLabel_7"].TextXAlignment = Enum.TextXAlignment.Left
 				References["TextLabel_7"].BackgroundColor3 = Color3.fromRGB(255, 255, 255)
@@ -11499,24 +16545,30 @@ return LPH_JIT_MAX(function()
 				References["InputBox_5"].BackgroundTransparency = 1
 				References["InputBox_5"].BorderColor3 = Color3.fromRGB(0, 0, 0)
 				References["InputBox_5"].BorderSizePixel = 0
-				References["InputBox_5"].Position = UDim2.new(1, -ActionRowTitleRightInset, 0.5, 0)
-				References["InputBox_5"].Size = UDim2.new(0, ActionRowFieldControlWidth, 1, 0)
+				References["InputBox_5"].Position = UDim2.new(1, -Rows.ActionRowTitleRightInset, 0.5, 0)
+				References["InputBox_5"].Size = UDim2.new(0, Rows.ActionRowFieldControlWidth, 1, 0)
 				References["InputBox_5"].Name = "InputBox" -- ImageButton
 				References["InputBox_5"].Parent = References["ActionInput"] -- StarterGui.ScreenGui.CanvasGroup.Page.ScrollingFrame.SectionFrame.Actions.ActionInput.InputBox
 				do
 					References["TextBoxFrame_3"].AnchorPoint = Vector2.new(1, 0.5)
-					References["TextBoxFrame_3"].BackgroundColor3 = ControlColor()
-					Theme.Bind(References["TextBoxFrame_3"], "Control")
-					References["TextBoxFrame_3"].BackgroundTransparency = 0.6000000238418579
+					References["TextBoxFrame_3"].BackgroundColor3 = Color3.new(1, 1, 1)
+					References["TextBoxFrame_3"].BackgroundTransparency = 0.93
 					References["TextBoxFrame_3"].BorderColor3 = Color3.fromRGB(0, 0, 0)
 					References["TextBoxFrame_3"].BorderSizePixel = 0
 					References["TextBoxFrame_3"].LayoutOrder = 4
 					References["TextBoxFrame_3"].Position = UDim2.new(1, 0, 0.5, 0)
-					References["TextBoxFrame_3"].Size = UDim2.new(1, 0, 1, -8)
+					References["TextBoxFrame_3"].Size = UDim2.new(1, 0, 0, 34)
 					References["TextBoxFrame_3"].Name = "TextBoxFrame" -- Frame
 					References["TextBoxFrame_3"].Parent = References["InputBox_5"] -- StarterGui.ScreenGui.CanvasGroup.Page.ScrollingFrame.SectionFrame.Actions.ActionInput.InputBox.TextBoxFrame
 					do
+						References["UICorner_13"].CornerRadius = UDim.new(0, 10)
 						References["UICorner_13"].Parent = References["TextBoxFrame_3"] -- StarterGui.ScreenGui.CanvasGroup.Page.ScrollingFrame.SectionFrame.Actions.ActionInput.InputBox.TextBoxFrame.UICorner
+						local InputStroke = Instance.new("UIStroke")
+						InputStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+						InputStroke.Color = Color3.new(1, 1, 1)
+						InputStroke.Thickness = 1
+						InputStroke.Transparency = 0.93
+						InputStroke.Parent = References["TextBoxFrame_3"]
 					end
 					do
 						References["ImageLabel_5"].ImageContent = Content.fromUri("rbxassetid://75115213722716")
@@ -11533,14 +16585,14 @@ return LPH_JIT_MAX(function()
 					do
 						References["TextBox_3"].MultiLine = false
 						References["TextBox_3"].ClearTextOnFocus = false
-						References["TextBox_3"].FontFace = Font.new("rbxasset://fonts/families/SourceSansPro.json", Enum.FontWeight.Regular, Enum.FontStyle.Normal)
+						References["TextBox_3"].FontFace = Font.new("rbxasset://fonts/families/Nunito.json", Enum.FontWeight.SemiBold, Enum.FontStyle.Normal)
 						References["TextBox_3"].FontSize = Enum.FontSize.Size14
 						References["TextBox_3"].PlaceholderColor3 = Color3.fromRGB(106.00000128149986, 114.0000008046627, 128.0000075697899)
 						References["TextBox_3"].PlaceholderText = config.PlaceholderText or "Input..."
 						References["TextBox_3"].TextColor3 = Color3.fromRGB(255, 255, 255)
 						References["TextBox_3"].TextScaled = false
 						References["TextBox_3"].Text = config.Value or ""
-						References["TextBox_3"].TextSize = 14
+						References["TextBox_3"].TextSize = 16
 						References["TextBox_3"].TextWrap = false
 						References["TextBox_3"].TextWrapped = false
 						References["TextBox_3"].TextTruncate = Enum.TextTruncate.AtEnd
@@ -11562,7 +16614,7 @@ return LPH_JIT_MAX(function()
 		local ProcessTextbox = function(enterPressed)
 			if config.NumberOnly then
 				local Content = References["TextBox_3"].ContentText
-				local Sanitized = SanitizeNumberInput(Content, config.IntegerOnly)
+				local Sanitized = Helpers.SanitizeNumberInput(Content, config.IntegerOnly)
 	
 				if Sanitized ~= Content then
 					local Cursor = References["TextBox_3"].CursorPosition
@@ -11576,8 +16628,13 @@ return LPH_JIT_MAX(function()
 			end
 	
 			config.Value = References["TextBox_3"].ContentText
-	
-			local Result, CursorOffset = sandboxcall(config.Callback, config.Value, enterPressed)
+
+			-- Callback is optional; sandboxcall would rethrow "attempt to call a nil value"
+			if type(config.Callback) ~= "function" then
+				return
+			end
+
+			local Result, CursorOffset = Runtime.sandboxcall(config.Callback, config.Value, enterPressed)
 	
 			if typeof(Result) == "string" then
 				config.Value = Result
@@ -11612,7 +16669,7 @@ return LPH_JIT_MAX(function()
 	
 		Object.Signals[#Object.Signals + 1] = References["TextBox_3"].FocusLost:Connect(function(enterPressed, inputObject)
 			ProcessTextbox(enterPressed)
-			Remember(ControlId(config), config.Value)
+			Persist.Remember(Persist.ControlId(config), config.Value)
 		end)
 
 		Object.Get = function()
@@ -11630,16 +16687,16 @@ return LPH_JIT_MAX(function()
 
 			config.Value = Text
 			References["TextBox_3"].Text = Text
-			Remember(ControlId(config), Text)
+			Persist.Remember(Persist.ControlId(config), Text)
 
 			if fireCallback == false or not config.Callback then
 				return
 			end
 
-			task.spawn(config.Callback, Text, false)
+			task.spawn(config.Callback or NoCallback, Text, false)
 		end
 	
-		AttachActionLock(Object, config, References["TextLabel_7"], function()
+		Rows.AttachActionLock(Object, config, References["TextLabel_7"], function()
 			return { References["TextBox_3"], References["InputBox_5"] }
 		end)
 
@@ -11648,7 +16705,8 @@ return LPH_JIT_MAX(function()
 			References["TextLabel_7"].Text = text
 		end
 	
-		BindOwnHoverDescription(self, References[1], config)
+		Rows.AttachActionRowDescription(Object, References[1], References["TextLabel_7"], config)
+		Helpers.BindOwnHoverDescription(self, References[1], config)
 		self:AddAction(References[1])
 	
 		return Object
@@ -11673,7 +16731,7 @@ return LPH_JIT_MAX(function()
 		table.insert(self.Actions, Object)
 
 		local Parent = self.References["Actions"]
-		local PadX = 12
+		local PadX = 16
 		local PadY = 11
 		local Gap = 16
 		local Line = 18
@@ -11684,17 +16742,17 @@ return LPH_JIT_MAX(function()
 		Row.BackgroundTransparency = 1
 		Row.BorderSizePixel = 0
 		Row.Active = false
-		Row.LayoutOrder = ResolveActionsLayoutOrder(Object, config, Parent)
+		Row.LayoutOrder = Rows.ResolveActionsLayoutOrder(Object, config, Parent)
 		Row.Size = UDim2.new(1, 0, 0, PadY + Line + PadY)
 		Row.Parent = Parent
 
 		local Title = Instance.new("TextLabel")
 		Title.Name = "Title"
-		Title.FontFace = ActionRowTitleFont
+		Title.FontFace = Rows.ActionRowTitleFont
 		Title.Text = config.Text or "Status"
 		Title.RichText = true
 		Title.TextColor3 = Color3.fromRGB(255, 255, 255)
-		Title.TextSize = ActionRowTitleTextSize
+		Title.TextSize = Rows.ActionRowTitleTextSize
 		Title.TextScaled = false
 		Title.TextWrapped = false
 		Title.TextXAlignment = Enum.TextXAlignment.Left
@@ -11807,7 +16865,7 @@ return LPH_JIT_MAX(function()
 		Object.Signals[#Object.Signals + 1] = Title:GetPropertyChangedSignal("TextBounds"):Connect(SyncReadout)
 		Object.Signals[#Object.Signals + 1] = Body:GetPropertyChangedSignal("TextBounds"):Connect(SyncReadout)
 
-		BindOwnHoverDescription(self, Row, config)
+		Helpers.BindOwnHoverDescription(self, Row, config)
 		self:AddAction(Row)
 		task.defer(SyncReadout)
 
@@ -11818,7 +16876,7 @@ return LPH_JIT_MAX(function()
 		config = config or {}
 
 		if config.Value == nil then
-			local Saved = Recall(ControlId(config))
+			local Saved = Persist.Recall(Persist.ControlId(config))
 
 			if type(Saved) == "table" and type(Saved.R) == "number" and type(Saved.G) == "number" and type(Saved.B) == "number" then
 				config.Value = Color3.fromRGB(Saved.R, Saved.G, Saved.B)
@@ -11827,7 +16885,7 @@ return LPH_JIT_MAX(function()
 			end
 		end
 
-		config.Value = ColorRgb.UnpackRgb(config.Value, ColorRgb.UnpackRgb(config.Default))
+		config.Value = Persist.ColorRgb.UnpackRgb(config.Value, Persist.ColorRgb.UnpackRgb(config.Default))
 
 		local Object = setmetatable({ config = config }, self)
 		Object.__index = Object
@@ -11841,32 +16899,32 @@ return LPH_JIT_MAX(function()
 		Object.References = References
 		Object.Signals = {}
 		Object.Threads = {}
-		Object.Offset = 40
+		Object.Offset = Rows.ActionRowHeight
 		Object._PickerH = 0
 		Object._PickerS = 1
 		Object._PickerV = 1
 		Object._PopoverOpen = false
 		Object.PopoverAnchor = nil
 
-		local Window = GetWindowFromNode(self)
-		local SwatchWidth = 28
-		local HexFieldWidth = ActionRowFieldControlWidth - SwatchWidth - 6
+		local Window = Helpers.GetWindowFromNode(self)
+		local SwatchWidth = 25
+		local HexFieldWidth = Rows.ActionRowFieldControlWidth - SwatchWidth - 10
 
 		do
 			References["ActionColorPicker"].Visible = self.ParentObject.config.IsSelected
 			References["ActionColorPicker"].BackgroundTransparency = 1
 			References["ActionColorPicker"].BorderSizePixel = 0
-			References["ActionColorPicker"].LayoutOrder = ResolveActionsLayoutOrder(Object, config, Parent)
+			References["ActionColorPicker"].LayoutOrder = Rows.ResolveActionsLayoutOrder(Object, config, Parent)
 			References["ActionColorPicker"].ClipsDescendants = true
-			References["ActionColorPicker"].Size = UDim2.new(1, 0, 0, 40)
+			References["ActionColorPicker"].Size = UDim2.new(1, 0, 0, Rows.ActionRowHeight)
 			References["ActionColorPicker"].ZIndex = 2
 			References["ActionColorPicker"].Name = "ActionColorPicker"
 			References["ActionColorPicker"].Parent = Parent
 
-			ApplyActionRowTitleLabel(
+			Rows.ApplyActionRowTitleLabel(
 				References["TextLabel_20"],
 				config.Text or "Color",
-				ActionRowTitleRightInset + ActionRowFieldControlWidth
+				Rows.ActionRowTitleRightInset + Rows.ActionRowFieldControlWidth
 			)
 			References["TextLabel_20"].TextXAlignment = Enum.TextXAlignment.Left
 			References["TextLabel_20"].BackgroundTransparency = 1
@@ -11878,52 +16936,57 @@ return LPH_JIT_MAX(function()
 			References["InputBox_20"].AnchorPoint = Vector2.new(1, 0.5)
 			References["InputBox_20"].BackgroundTransparency = 1
 			References["InputBox_20"].BorderSizePixel = 0
-			References["InputBox_20"].Position = UDim2.new(1, -ActionRowTitleRightInset, 0.5, 0)
-			References["InputBox_20"].Size = UDim2.new(0, ActionRowFieldControlWidth, 1, 0)
+			References["InputBox_20"].Position = UDim2.new(1, -Rows.ActionRowTitleRightInset, 0.5, 0)
+			References["InputBox_20"].Size = UDim2.new(0, Rows.ActionRowFieldControlWidth, 1, 0)
 			References["InputBox_20"].Parent = References["ActionColorPicker"]
 
 			References["ColorSwatchButton"].AutoButtonColor = false
 			References["ColorSwatchButton"].AnchorPoint = Vector2.new(1, 0.5)
-			References["ColorSwatchButton"].Position = UDim2.new(1, -HexFieldWidth - 8, 0.5, 0)
-			References["ColorSwatchButton"].Size = UDim2.fromOffset(SwatchWidth, 22)
+			References["ColorSwatchButton"].Position = UDim2.new(1, 0, 0.5, 0)
+			References["ColorSwatchButton"].Size = UDim2.fromOffset(SwatchWidth, SwatchWidth)
 			References["ColorSwatchButton"].BorderSizePixel = 0
 			References["ColorSwatchButton"].BackgroundColor3 = config.Value
 			References["ColorSwatchButton"].Parent = References["InputBox_20"]
 
-			References["UICorner_31"].CornerRadius = UDim.new(0, 4)
+			References["UICorner_31"].CornerRadius = UDim.new(0, 8)
 			References["UICorner_31"].Parent = References["ColorSwatchButton"]
 
-			References["UIStroke_20"].Color = Color3.fromRGB(45, 45, 45)
-			References["UIStroke_20"].Thickness = 0.75
+			References["UIStroke_20"].ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+			References["UIStroke_20"].Color = Color3.fromRGB(255, 255, 255)
+			References["UIStroke_20"].Transparency = 0.80
+			References["UIStroke_20"].Thickness = 1
 			References["UIStroke_20"].Parent = References["ColorSwatchButton"]
 
 			Object.PopoverAnchor = References["ColorSwatchButton"]
 
 			References["TextBoxFrame_20"].AnchorPoint = Vector2.new(1, 0.5)
-			References["TextBoxFrame_20"].BackgroundColor3 = ColorPickerFieldFill
-			References["TextBoxFrame_20"].BackgroundTransparency = 0.88
+			References["TextBoxFrame_20"].BackgroundColor3 = Helpers.ColorPickerFieldFill
+			References["TextBoxFrame_20"].BackgroundTransparency = 1
 			References["TextBoxFrame_20"].BorderSizePixel = 0
-			References["TextBoxFrame_20"].Position = UDim2.new(1, 0, 0.5, 0)
-			References["TextBoxFrame_20"].Size = UDim2.fromOffset(HexFieldWidth, 22)
+			References["TextBoxFrame_20"].Position = UDim2.new(1, -(SwatchWidth + 10), 0.5, 0)
+			References["TextBoxFrame_20"].Size = UDim2.fromOffset(HexFieldWidth - 4, 32)
 			References["TextBoxFrame_20"].Parent = References["InputBox_20"]
 
-			References["UICorner_32"].CornerRadius = UDim.new(0, 4)
+			References["UICorner_32"].CornerRadius = UDim.new(0, 10)
 			References["UICorner_32"].Parent = References["TextBoxFrame_20"]
 
-			References["UIStroke_21"].Color = Color3.fromRGB(45, 45, 45)
-			References["UIStroke_21"].Thickness = 0.75
+			References["UIStroke_21"].Color = Color3.fromRGB(255, 255, 255)
+			References["UIStroke_21"].Transparency = 1
+			References["UIStroke_21"].Thickness = 1
 			References["UIStroke_21"].Parent = References["TextBoxFrame_20"]
 
 			References["TextBox_20"].ClearTextOnFocus = false
-			References["TextBox_20"].FontFace = Font.new("rbxasset://fonts/families/SourceSansPro.json", Enum.FontWeight.SemiBold, Enum.FontStyle.Normal)
-			References["TextBox_20"].PlaceholderColor3 = ColorPickerMuted
-			References["TextBox_20"].TextColor3 = Color3.fromRGB(255, 255, 255)
-			References["TextBox_20"].TextSize = 13
+			References["TextBox_20"].FontFace = Font.new("rbxasset://fonts/families/Nunito.json", Enum.FontWeight.SemiBold, Enum.FontStyle.Normal)
+			References["TextBox_20"].PlaceholderColor3 = Helpers.ColorPickerMuted
+			References["TextBox_20"].TextColor3 = Color3.fromRGB(255, 240, 240)
+			References["TextBox_20"].TextTransparency = 0.38
+			References["TextBox_20"].TextXAlignment = Enum.TextXAlignment.Right
+			References["TextBox_20"].TextSize = 16
 			References["TextBox_20"].BackgroundTransparency = 1
 			References["TextBox_20"].BorderSizePixel = 0
 			References["TextBox_20"].Size = UDim2.new(1, -8, 1, 0)
 			References["TextBox_20"].Position = UDim2.fromOffset(4, 0)
-			References["TextBox_20"].Text = ColorRgb.FormatHex(config.Value)
+			References["TextBox_20"].Text = Persist.ColorRgb.FormatHex(config.Value)
 			References["TextBox_20"].Parent = References["TextBoxFrame_20"]
 		end
 
@@ -11945,9 +17008,9 @@ return LPH_JIT_MAX(function()
 			Host.Syncing = true
 			Host.SvBase.BackgroundColor3 = Color3.fromHSV(self._PickerH, 1, 1)
 			Host.Reticle.Position = UDim2.fromScale(self._PickerS, 1 - self._PickerV)
-			Host.HueCursor.Position = UDim2.new(0.5, 0, self._PickerH, 0)
+			Host.HueCursor.Position = UDim2.new(self._PickerH, 0, 0.5, 0)
 
-			local Packed = ColorRgb.PackRgb(config.Value)
+			local Packed = Persist.ColorRgb.PackRgb(config.Value)
 
 			Host.ChannelBoxes[1].Text = tostring(Packed.R)
 			Host.ChannelBoxes[2].Text = tostring(Packed.G)
@@ -11964,7 +17027,7 @@ return LPH_JIT_MAX(function()
 			config.Value = Color3.fromHSV(hue, saturation, value)
 
 			References["ColorSwatchButton"].BackgroundColor3 = config.Value
-			References["TextBox_20"].Text = ColorRgb.FormatHex(config.Value)
+			References["TextBox_20"].Text = Persist.ColorRgb.FormatHex(config.Value)
 			self:_ApplyPopoverVisuals()
 
 			if fireCallback then
@@ -11973,16 +17036,16 @@ return LPH_JIT_MAX(function()
 		end
 
 		Object._CommitColorPicker = function(self, fireCallback)
-			Remember(ControlId(config), ColorRgb.PackRgb(config.Value))
+			Persist.Remember(Persist.ControlId(config), Persist.ColorRgb.PackRgb(config.Value))
 
 			if fireCallback and config.Callback then
-				task.spawn(config.Callback, config.Value, true)
+				task.spawn(config.Callback or NoCallback, config.Value, true)
 			end
 		end
 
 		Object.UpdateState = function(self)
 			References["ColorSwatchButton"].BackgroundColor3 = config.Value
-			References["TextBox_20"].Text = ColorRgb.FormatHex(config.Value)
+			References["TextBox_20"].Text = Persist.ColorRgb.FormatHex(config.Value)
 			self:_SyncHsvFromColor()
 
 			if self._PopoverOpen then
@@ -12049,12 +17112,12 @@ return LPH_JIT_MAX(function()
 		end
 
 		Object.SetValue = function(self, color, fireCallback)
-			config.Value = ColorRgb.UnpackRgb(color, config.Value)
+			config.Value = Persist.ColorRgb.UnpackRgb(color, config.Value)
 			self:UpdateState()
-			Remember(ControlId(config), ColorRgb.PackRgb(config.Value))
+			Persist.Remember(Persist.ControlId(config), Persist.ColorRgb.PackRgb(config.Value))
 
 			if fireCallback ~= false and config.Callback then
-				task.spawn(config.Callback, config.Value, fireCallback == true)
+				task.spawn(config.Callback or NoCallback, config.Value, fireCallback == true)
 			end
 		end
 
@@ -12068,6 +17131,19 @@ return LPH_JIT_MAX(function()
 			self:RemoveAction(References[1])
 		end
 
+		Object.Signals[#Object.Signals + 1] = References["ColorSwatchButton"].MouseEnter:Connect(function()
+			if config.Locked then
+				return
+			end
+			SmoothTween(References["ColorSwatchButton"], EaseFast, { Size = UDim2.fromOffset(27, 27) })
+			SmoothTween(References["UIStroke_20"], EaseFast, { Transparency = 0.45 })
+		end)
+
+		Object.Signals[#Object.Signals + 1] = References["ColorSwatchButton"].MouseLeave:Connect(function()
+			SmoothTween(References["ColorSwatchButton"], EaseFast, { Size = UDim2.fromOffset(25, 25) })
+			SmoothTween(References["UIStroke_20"], EaseFast, { Transparency = 0.80 })
+		end)
+
 		Object.Signals[#Object.Signals + 1] = References["ColorSwatchButton"].MouseButton1Click:Connect(function()
 			if config.Locked then
 				return
@@ -12080,22 +17156,32 @@ return LPH_JIT_MAX(function()
 			end
 		end)
 
+		Object.Signals[#Object.Signals + 1] = References["TextBox_20"].Focused:Connect(function()
+			References["TextBoxFrame_20"].BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+			References["TextBoxFrame_20"].BackgroundTransparency = 0.93
+			References["UIStroke_21"].Transparency = 0.9
+			References["TextBox_20"].TextTransparency = 0
+		end)
+
 		Object.Signals[#Object.Signals + 1] = References["TextBox_20"].FocusLost:Connect(function()
+			References["TextBoxFrame_20"].BackgroundTransparency = 1
+			References["UIStroke_21"].Transparency = 1
+			References["TextBox_20"].TextTransparency = 0.38
 			if config.Locked then
 				return
 			end
 
-			local Parsed = ColorRgb.ParseHex(References["TextBox_20"].Text)
+			local Parsed = Persist.ColorRgb.ParseHex(References["TextBox_20"].Text)
 
 			if not Parsed then
-				References["TextBox_20"].Text = ColorRgb.FormatHex(config.Value)
+				References["TextBox_20"].Text = Persist.ColorRgb.FormatHex(config.Value)
 				return
 			end
 
 			Object:SetValue(Parsed, true)
 		end)
 
-		AttachActionLock(Object, config, References["TextLabel_20"], function()
+		Rows.AttachActionLock(Object, config, References["TextLabel_20"], function()
 			return { References["ColorSwatchButton"], References["TextBox_20"], References["InputBox_20"] }
 		end)
 
@@ -12112,12 +17198,342 @@ return LPH_JIT_MAX(function()
 		Object:_SyncHsvFromColor()
 		Object:UpdateState()
 
-		BindOwnHoverDescription(self, References[1], config)
+		Rows.AttachActionRowDescription(Object, References[1], References["TextLabel_20"], config)
+		Helpers.BindOwnHoverDescription(self, References[1], config)
 		self:AddAction(References[1])
 
 		return Object
 	end
-	
+
+	-- Option culling (2026-12-15). Moving a window (drag, the open/close slide) makes Roblox lay out
+	-- every object inside it again on each frame, hidden ones too, and a dropdown builds a row for
+	-- every option up front. Fisch had 2,772 rows, 33k of its window's 38k objects, so dragging spent
+	-- about 5ms of each frame on layout. A row that is scrolled out of its list, scrolled off the
+	-- page, or on a hidden tab keeps only its 30px shell, so the list height and scrolling stay the
+	-- same. Its name, hit box and check wait in a hidden holder in the same ScreenGui, outside the
+	-- window, so moving the window skips them. They come back before the frame draws as soon as the
+	-- row can be seen. The holder sits in the same ScreenGui on purpose: a move inside one ScreenGui
+	-- fires no DescendantAdded on it, so the cursor guard does not hook the row's parts again.
+	Helpers.OptionCull = {}
+
+	do
+		local Lists = {}
+		-- Rows this many pixels past the visible part of a list stay built, so slow scrolling does
+		-- not move rows in and out on every frame.
+		local Margin = 64
+		-- Hiding can wait, showing cannot. At most this many objects are parked per frame, so
+		-- leaving a tab full of long lists does not hitch. Rows that come into view always return
+		-- in the same frame.
+		local ParkBudget = 240
+		local Budget = ParkBudget
+		local Stepper = nil
+		local SweepAt = 0
+		local ParkHooks = setmetatable({}, { __mode = "k" })
+
+		local ParkingLot = function(node)
+			local Gui = node:FindFirstAncestorWhichIsA("LayerCollector")
+
+			if not Gui then
+				return nil
+			end
+
+			local Lot = Gui:FindFirstChild("NativeParking")
+
+			if not Lot then
+				Lot = Instance.new("Frame")
+				Lot.Name = "NativeParking"
+				Lot.Active = false
+				Lot.BackgroundTransparency = 1
+				Lot.BorderSizePixel = 0
+				Lot.Size = UDim2.fromOffset(0, 0)
+				Lot.Visible = false
+				Lot.Parent = Gui
+			end
+
+			return Lot
+		end
+
+		-- Every GuiObject between the list's panel and the window's root frame. If one is hidden
+		-- (another tab or sub-tab, a folded card) the list cannot be seen.
+		local Rebuild = function(list)
+			local Chain = {}
+			local Node = list.Panel
+
+			while Node and Node.Parent and not Node.Parent:IsA("LayerCollector") do
+				if Node:IsA("GuiObject") then
+					Chain[#Chain + 1] = Node
+				end
+
+				Node = Node.Parent
+			end
+
+			list.Chain = Chain
+			list.Rooted = Node ~= nil and Node.Parent ~= nil
+			list.PageScroll = list.Panel:FindFirstAncestorWhichIsA("ScrollingFrame")
+			list.Lot = list.Rooted and ParkingLot(list.Panel) or nil
+			list.AllParked = false
+			list.Dirty = true
+		end
+
+		local Park = function(list, row)
+			if list.Parked[row] or not list.Lot then
+				return true
+			end
+
+			local Kids = row:GetChildren()
+
+			if #Kids == 0 then
+				return true
+			end
+
+			if Budget <= 0 then
+				return false
+			end
+
+			Budget -= #Kids
+
+			-- MouseLeave never comes for a row that leaves while hovered; drop the hover look first.
+			local Hook = ParkHooks[row]
+
+			if Hook then
+				Hook()
+			end
+
+			list.Parked[row] = Kids
+
+			if not list.Hooked[row] then
+				list.Hooked[row] = true
+
+				-- Parked parts are no longer under the row, so a destroyed row takes them along here.
+				row.Destroying:Connect(function()
+					local Left = list.Parked[row]
+
+					list.Parked[row] = nil
+					list.Hooked[row] = nil
+
+					if not Left then
+						return
+					end
+
+					for index = 1, #Left do
+						if Left[index].Parent == list.Lot then
+							Left[index]:Destroy()
+						end
+					end
+				end)
+			end
+
+			for index = 1, #Kids do
+				Kids[index].Parent = list.Lot
+			end
+
+			return true
+		end
+
+		local Unpark = function(list, row)
+			local Kids = list.Parked[row]
+
+			if not Kids then
+				return
+			end
+
+			list.Parked[row] = nil
+
+			for index = 1, #Kids do
+				local Kid = Kids[index]
+
+				if Kid.Parent == list.Lot then
+					Kid.Parent = row
+				end
+			end
+		end
+
+		local ParkAll = function(list)
+			if list.AllParked then
+				return
+			end
+
+			local Done = true
+
+			for _, Row in list.Scroll:GetChildren() do
+				if Row:IsA("GuiObject") and not Park(list, Row) then
+					Done = false
+					break
+				end
+			end
+
+			list.AllParked = Done
+		end
+
+		local Cull = function(list)
+			local Scroll = list.Scroll
+			local Top = Scroll.AbsolutePosition.Y
+			local Bottom = Top + Scroll.AbsoluteWindowSize.Y
+			local Page = list.PageScroll
+
+			if Page then
+				local PageTop = Page.AbsolutePosition.Y
+				local PageBottom = PageTop + Page.AbsoluteWindowSize.Y
+
+				if PageTop > Top then
+					Top = PageTop
+				end
+
+				if PageBottom < Bottom then
+					Bottom = PageBottom
+				end
+			end
+
+			Top -= Margin
+			Bottom += Margin
+
+			if Bottom <= Top then
+				ParkAll(list)
+				list.Dirty = not list.AllParked
+				return
+			end
+
+			local Done = true
+			local AnyShown = false
+
+			for _, Row in Scroll:GetChildren() do
+				if not Row:IsA("GuiObject") then
+					continue
+				end
+
+				local Y = Row.AbsolutePosition.Y
+
+				if Row.Visible and Y + Row.AbsoluteSize.Y >= Top and Y <= Bottom then
+					Unpark(list, Row)
+					AnyShown = true
+				elseif not Park(list, Row) then
+					Done = false
+				end
+			end
+
+			list.AllParked = Done and not AnyShown
+			list.Dirty = not Done
+		end
+
+		local Step = function()
+			Budget = ParkBudget
+
+			local Now = os.clock()
+			local Sweep = Now >= SweepAt
+
+			if Sweep then
+				SweepAt = Now + 1
+			end
+
+			for index = #Lists, 1, -1 do
+				local list = Lists[index]
+
+				if list.Dead then
+					table.remove(Lists, index)
+					continue
+				end
+
+				if list.Stale then
+					list.Stale = false
+					Rebuild(list)
+				end
+
+				if not list.Rooted then
+					continue
+				end
+
+				local Shown = true
+				local Chain = list.Chain
+
+				for chainIndex = 1, #Chain do
+					if not Chain[chainIndex].Visible then
+						Shown = false
+						break
+					end
+				end
+
+				if not Shown then
+					list.Shown = false
+					ParkAll(list)
+					continue
+				end
+
+				local Scroll = list.Scroll
+				local Page = list.PageScroll
+				local CanvasY = Scroll.CanvasPosition.Y
+				local ViewH = Scroll.AbsoluteWindowSize.Y
+				local Offset = Page and math.floor(Scroll.AbsolutePosition.Y - Page.AbsolutePosition.Y + 0.5) or 0
+				local PageH = Page and Page.AbsoluteWindowSize.Y or 0
+
+				if Sweep or list.Dirty or not list.Shown or CanvasY ~= list.CanvasY or ViewH ~= list.ViewH or Offset ~= list.Offset or PageH ~= list.PageH then
+					list.Shown = true
+					list.CanvasY, list.ViewH, list.Offset, list.PageH = CanvasY, ViewH, Offset, PageH
+					Cull(list)
+				end
+			end
+
+			if #Lists == 0 and Stepper then
+				Stepper:Disconnect()
+				Stepper = nil
+			end
+		end
+
+		-- Runs when a row is parked (it is out of view by then).
+		Helpers.OptionCull.OnPark = function(row, callback)
+			ParkHooks[row] = callback
+
+			-- the hook holds the row's object, which holds the row, so weak keys never let it go
+			row.Destroying:Connect(function()
+				ParkHooks[row] = nil
+			end)
+		end
+
+		-- Starts culling a list's rows. Returns a function that asks for a re-check, for changes
+		-- the list cannot see itself, like options sorted into a new order.
+		Helpers.OptionCull.Track = function(panel, scroll, layout, search)
+			local List = {
+				Panel = panel,
+				Scroll = scroll,
+				Parked = {},
+				Hooked = {},
+				Dirty = true,
+				Stale = true,
+				AllParked = false,
+			}
+
+			local Mark = function()
+				List.Dirty = true
+				-- rows added or changed while the list is hidden or scrolled off the page must be
+				-- parked too; ParkAll skips lists still flagged as fully parked
+				List.AllParked = false
+			end
+
+			scroll.ChildAdded:Connect(Mark)
+			scroll.ChildRemoved:Connect(Mark)
+			layout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(Mark)
+
+			if search then
+				search:GetPropertyChangedSignal("ContentText"):Connect(Mark)
+			end
+
+			panel.AncestryChanged:Connect(function()
+				List.Stale = true
+			end)
+
+			panel.Destroying:Connect(function()
+				List.Dead = true
+			end)
+
+			Lists[#Lists + 1] = List
+
+			if not Stepper or not Stepper.Connected then
+				Stepper = Runtime.TrackInterfaceConnection(RunService.RenderStepped:Connect(Step))
+			end
+
+			return Mark
+		end
+	end
+
 	Library.CreateDropdown = function(self, config)
 		config = config or {}
 
@@ -12125,7 +17541,12 @@ return LPH_JIT_MAX(function()
 			config.Options = config.Default
 		end
 
-		ApplySavedChoice(config)
+		-- Options is optional (filled later with UpdateOptions); every loop below needs a table
+		if type(config.Options) ~= "table" then
+			config.Options = {}
+		end
+
+		Persist.ApplySavedChoice(config)
 	
 		local Object = setmetatable({config = config}, self)
 		Object.__index = Object
@@ -12162,16 +17583,17 @@ return LPH_JIT_MAX(function()
 
 		local DropdownOptionsPerFrame = 5
 	
-		local DefaultDropdownPanelHeight = 136
+		-- whole rows only: 4 rows (30 + 2 gap) + padding, or 3 rows above the Select All footer
+		local DefaultDropdownPanelHeight = config.MultiSelect and 136 or 142
 		local DropdownPanelPadding = 16
 		local DropdownOptionHeight = 30
 		local DropdownSelectAllHeight = DropdownOptionHeight - 8
 		local DropdownPanelHeight = config.MaxDropdownHeight or DefaultDropdownPanelHeight
 		local LabelObject = self
-		local DropdownHeaderOrder = ResolveActionsLayoutOrder(Object, config, Parent)
-		local DropdownPanelOrder = config.LayoutOrder and (config.LayoutOrder + 1) or ResolveActionsLayoutOrder(Object, config, Parent)
+		local DropdownHeaderOrder = Rows.ResolveActionsLayoutOrder(Object, config, Parent)
+		local DropdownPanelOrder = config.LayoutOrder and (config.LayoutOrder + 1) or Rows.ResolveActionsLayoutOrder(Object, config, Parent)
 	
-		Object.Offset = 40 + DropdownPanelHeight
+		Object.Offset = Rows.ActionRowHeight + DropdownPanelHeight
 	
 		do
 			References["ActionDropdown"].Visible = self.ParentObject.config.IsSelected
@@ -12181,15 +17603,15 @@ return LPH_JIT_MAX(function()
 			References["ActionDropdown"].BorderSizePixel = 0
 			References["ActionDropdown"].LayoutOrder = DropdownHeaderOrder
 			References["ActionDropdown"].ClipsDescendants = true
-			References["ActionDropdown"].Size = UDim2.new(1, 0, 0, 40)
+			References["ActionDropdown"].Size = UDim2.new(1, 0, 0, Rows.ActionRowHeight)
 			References["ActionDropdown"].ZIndex = 2
 			References["ActionDropdown"].Name = "ActionDropdown" -- Frame
 			References["ActionDropdown"].Parent = Parent -- StarterGui.ScreenGui.CanvasGroup.Page.ScrollingFrame.SectionFrame.Actions.ActionDropdown
 	
 			References["ActionDropdown2"].Visible = self.ParentObject.config.IsSelected
-			References["ActionDropdown2"].BackgroundColor3 = Theme.GetPalette().Section
-			Theme.Listen(function()
-				References["ActionDropdown2"].BackgroundColor3 = Theme.GetPalette().Section
+			References["ActionDropdown2"].BackgroundColor3 = (Theme.GetPalette().Popover or Theme.GetPalette().Section)
+			ThemeListenFor(Object, function()
+				References["ActionDropdown2"].BackgroundColor3 = (Theme.GetPalette().Popover or Theme.GetPalette().Section)
 			end)
 			References["ActionDropdown2"].BackgroundTransparency = 0.6000000238418579
 			References["ActionDropdown2"].BorderColor3 = Color3.fromRGB(0, 0, 0)
@@ -12200,10 +17622,10 @@ return LPH_JIT_MAX(function()
 			References["ActionDropdown2"].Name = "ActionDropdown2" -- Frame
 			References["ActionDropdown2"].Parent = Parent -- StarterGui.ScreenGui.CanvasGroup.Page.ScrollingFrame.SectionFrame.Actions.ActionDropdown2
 			do
-				ApplyActionRowTitleLabel(
+				Rows.ApplyActionRowTitleLabel(
 					References["TextLabel_6"],
 					config.Text or "Dropdown",
-					ActionRowTitleRightInset + ActionRowFieldControlWidth
+					Rows.ActionRowTitleRightInset + Rows.ActionRowFieldControlWidth
 				)
 				References["TextLabel_6"].TextXAlignment = Enum.TextXAlignment.Left
 				References["TextLabel_6"].BackgroundColor3 = Color3.fromRGB(255, 255, 255)
@@ -12221,8 +17643,8 @@ return LPH_JIT_MAX(function()
 				References["InputBox_4"].BackgroundTransparency = 1
 				References["InputBox_4"].BorderColor3 = Color3.fromRGB(0, 0, 0)
 				References["InputBox_4"].BorderSizePixel = 0
-				References["InputBox_4"].Position = UDim2.new(1, -ActionRowTitleRightInset, 0.5, 0)
-				References["InputBox_4"].Size = UDim2.new(0, ActionRowFieldControlWidth, 1, 0)
+				References["InputBox_4"].Position = UDim2.new(1, -Rows.ActionRowTitleRightInset, 0.5, 0)
+				References["InputBox_4"].Size = UDim2.new(0, Rows.ActionRowFieldControlWidth, 1, 0)
 				References["InputBox_4"].Name = "InputBox" -- ImageButton
 				References["InputBox_4"].Parent = References["ActionDropdown"] -- StarterGui.ScreenGui.CanvasGroup.Page.ScrollingFrame.SectionFrame.Actions.ActionDropdown.InputBox
 				do
@@ -12296,14 +17718,14 @@ return LPH_JIT_MAX(function()
 				end
 				do
 					References["TextBoxFrame_2"].AnchorPoint = Vector2.new(1, 0.5)
-					References["TextBoxFrame_2"].BackgroundColor3 = ControlColor()
-					Theme.Bind(References["TextBoxFrame_2"], "Control")
-					References["TextBoxFrame_2"].BackgroundTransparency = 0.6000000238418579
+					-- light glass field, same as the CreateMiniDropdown chip
+					References["TextBoxFrame_2"].BackgroundColor3 = Color3.new(1, 1, 1)
+					References["TextBoxFrame_2"].BackgroundTransparency = 0.93
 					References["TextBoxFrame_2"].BorderColor3 = Color3.fromRGB(0, 0, 0)
 					References["TextBoxFrame_2"].BorderSizePixel = 0
 					References["TextBoxFrame_2"].LayoutOrder = 4
 					References["TextBoxFrame_2"].Position = UDim2.new(1, 0, 0.5, 0)
-					References["TextBoxFrame_2"].Size = UDim2.new(1, 0, 1, -8)
+					References["TextBoxFrame_2"].Size = UDim2.new(1, 0, 0, 34)
 					References["TextBoxFrame_2"].Name = "TextBoxFrame" -- Frame
 					References["TextBoxFrame_2"].Parent = References["InputBox_4"] -- StarterGui.ScreenGui.CanvasGroup.Page.ScrollingFrame.SectionFrame.Actions.ActionDropdown.InputBox.TextBoxFrame
 					do
@@ -12324,14 +17746,14 @@ return LPH_JIT_MAX(function()
 					do
 						References["TextBox_2"].MultiLine = false
 						References["TextBox_2"].ClearTextOnFocus = false
-						References["TextBox_2"].FontFace = Font.new("rbxasset://fonts/families/SourceSansPro.json", Enum.FontWeight.Regular, Enum.FontStyle.Normal)
+						References["TextBox_2"].FontFace = Font.new("rbxasset://fonts/families/Nunito.json", Enum.FontWeight.SemiBold, Enum.FontStyle.Normal)
 						References["TextBox_2"].FontSize = Enum.FontSize.Size14
 						References["TextBox_2"].PlaceholderColor3 = Theme.GetPalette().Muted
 						References["TextBox_2"].PlaceholderText = config.PlaceholderText or "Option"
 						References["TextBox_2"].Text = ""
 						References["TextBox_2"].TextColor3 = Color3.fromRGB(255, 255, 255)
 						References["TextBox_2"].TextScaled = false
-						References["TextBox_2"].TextSize = 14
+						References["TextBox_2"].TextSize = 17
 						References["TextBox_2"].TextWrap = false
 						References["TextBox_2"].TextWrapped = false
 						References["TextBox_2"].TextTruncate = Enum.TextTruncate.AtEnd
@@ -12352,7 +17774,9 @@ return LPH_JIT_MAX(function()
 				References["ScrollingFrame_3"].AutomaticCanvasSize = Enum.AutomaticSize.Y
 				References["ScrollingFrame_3"].CanvasSize = UDim2.new(0, 0, 0, 0)
 				References["ScrollingFrame_3"].ElasticBehavior = Enum.ElasticBehavior.Always
-				References["ScrollingFrame_3"].ScrollBarThickness = 6
+				References["ScrollingFrame_3"].ScrollBarThickness = 3
+				References["ScrollingFrame_3"].ScrollBarImageColor3 = Color3.new(1, 1, 1)
+				References["ScrollingFrame_3"].ScrollBarImageTransparency = 0.72
 				References["ScrollingFrame_3"].ScrollingDirection = Enum.ScrollingDirection.Y
 				References["ScrollingFrame_3"].VerticalScrollBarInset = Enum.ScrollBarInset.Always
 				References["ScrollingFrame_3"].Active = true
@@ -12372,6 +17796,7 @@ return LPH_JIT_MAX(function()
 					References["UIListLayout_5"].Parent = References["ScrollingFrame_3"] -- StarterGui.ScreenGui.CanvasGroup.Page.ScrollingFrame.SectionFrame.Actions.ActionDropdown2.ScrollingFrame.UIListLayout
 				end
 				do
+					References["UIPadding_4"].PaddingRight = UDim.new(0, 4)
 					References["UIPadding_4"].Parent = References["ScrollingFrame_3"] -- StarterGui.ScreenGui.CanvasGroup.Page.ScrollingFrame.SectionFrame.Actions.ActionDropdown2.ScrollingFrame.UIPadding
 				end
 			end
@@ -12406,7 +17831,7 @@ return LPH_JIT_MAX(function()
 						References["UICorner_21"].Parent = References["Frame_10"] -- StarterGui.ScreenGui.CanvasGroup.Page.ScrollingFrame.SectionFrame.Actions.ActionDropdown2.InputBox.Frame.UICorner
 					end
 					do
-						References["TextLabel_13"].FontFace = Font.new("rbxasset://fonts/families/SourceSansPro.json", Enum.FontWeight.Regular, Enum.FontStyle.Normal)
+						References["TextLabel_13"].FontFace = Font.new("rbxasset://fonts/families/Nunito.json", Enum.FontWeight.SemiBold, Enum.FontStyle.Normal)
 						References["TextLabel_13"].FontSize = Enum.FontSize.Size14
 						References["TextLabel_13"].Text = "Unselect All"
 						References["TextLabel_13"].TextColor3 = Color3.fromRGB(255, 255, 255)
@@ -12449,15 +17874,28 @@ return LPH_JIT_MAX(function()
 				end
 			end
 			do
+				References["UICorner_22"].CornerRadius = UDim.new(0, 10)
+				References["UIListLayout_5"].Padding = UDim.new(0, 2)
+
+				-- outlined glass panel, like the dropdown sheet
+				local PanelStroke = Instance.new("UIStroke")
+				PanelStroke.Name = "PanelStroke"
+				PanelStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+				PanelStroke.Color = Color3.new(1, 1, 1)
+				PanelStroke.Transparency = 0.9
+				PanelStroke.Parent = References["ActionDropdown2"]
+
 				References["UICorner_22"].Parent = References["ActionDropdown2"] -- StarterGui.ScreenGui.CanvasGroup.Page.ScrollingFrame.SectionFrame.Actions.ActionDropdown2.UICorner
 			end
 		end
 	
+		Object.MarkOptionsDirty = Helpers.OptionCull.Track(References["ActionDropdown2"], References["ScrollingFrame_3"], References["UIListLayout_5"], References["TextBox_2"])
+
 		Object.UpdateDropdownPanelHeight = function(self)
 			if not config.FitDropdownHeight then
 				return
 			end
-	
+
 			local ContentY = LayoutOffset(References["ActionDropdown2"], References["UIListLayout_5"].AbsoluteContentSize.Y)
 			local CanvasY = LayoutOffset(References["ScrollingFrame_3"], References["ScrollingFrame_3"].AbsoluteCanvasSize.Y)
 
@@ -12478,7 +17916,7 @@ return LPH_JIT_MAX(function()
 	
 			References["ActionDropdown2"].Size = UDim2.new(1, -24, 0, Height)
 			References["ScrollingFrame_3"].ScrollingEnabled = RequiredHeight > Height
-			Object.Offset = 40 + Height
+			Object.Offset = Rows.ActionRowHeight + Height
 
 			if LabelObject.UpdateState then
 				LabelObject:UpdateState()
@@ -12502,8 +17940,153 @@ return LPH_JIT_MAX(function()
 				Size = true;
 			})
 	
+			-- Glass checkbox (same as CreateToggle): a frosted square that fills with the accent, with a red
+			-- edge, a soft glow and a rose tick. Style = "Switch" (or Library.ToggleStyle) keeps the switch.
+			local CheckboxStyle = (config.Style or Library.ToggleStyle or "Checkbox") ~= "Switch"
+			local Check = { Bars = {}, Hover = false, WasOn = nil }
+
+			if CheckboxStyle then
+				-- mini check: a 16px box (even, so the tick lands on the exact center) inside a 26px click area
+				References["InputBox_3"].Position = UDim2.new(0, 4, 0.5, 0)
+				References["InputBox_3"].Size = UDim2.fromOffset(26, 26)
+				References["Frame_4"].AnchorPoint = Vector2.new(0.5, 0.5)
+				References["Frame_4"].Position = UDim2.fromScale(0.5, 0.5)
+				References["Frame_4"].Size = UDim2.fromOffset(16, 16)
+				FrameTweenObject.SetProperty({ Size = UDim2.fromOffset(16, 16) })
+				References["UICorner_10"].CornerRadius = UDim.new(0, 5)
+				References["UIPadding_6"].PaddingLeft = UDim.new(0, 0)
+				References["UIPadding_6"].PaddingRight = UDim.new(0, 0)
+				References["Frame_5"].Visible = false
+				References["TextBox_2"].Position = UDim2.new(0, 34, 0.5, 0)
+				References["TextBox_2"].Size = UDim2.new(1, -66, 0, 16)
+
+
+				local Fill = Instance.new("Frame")
+				Fill.Name = "Fill"
+				Fill.Active = false
+				Fill.BackgroundColor3 = AccentColor()
+				Fill.BackgroundTransparency = 1
+				Fill.BorderSizePixel = 0
+				Fill.Size = UDim2.fromScale(1, 1)
+				Fill.ZIndex = 2
+				Fill.Parent = References["Frame_4"]
+
+				local FillCorner = Instance.new("UICorner")
+				FillCorner.CornerRadius = UDim.new(0, 5)
+				FillCorner.Parent = Fill
+
+				local Stroke = Instance.new("UIStroke")
+				Stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+				Stroke.Color = Color3.new(1, 1, 1)
+				Stroke.Transparency = 0.86
+				Stroke.Parent = References["Frame_4"]
+
+				local Glow = Instance.new("ImageLabel")
+				Glow.Name = "Glow"
+				Glow.Active = false
+				Glow.BackgroundTransparency = 1
+				Glow.Image = "rbxassetid://8992230677"
+				Glow.ImageTransparency = 1
+				Glow.AnchorPoint = Vector2.new(0.5, 0.5)
+				Glow.Position = UDim2.fromScale(0.5, 0.5)
+				Glow.Size = UDim2.fromOffset(34, 34)
+				Glow.ZIndex = 1
+				Glow:SetAttribute("ThemeFixed", true)
+				Glow.Parent = References["InputBox_3"]
+
+				local Tick = Instance.new("Frame")
+				Tick.Name = "Tick"
+				Tick.Active = false
+				Tick.BackgroundTransparency = 1
+				Tick.AnchorPoint = Vector2.new(0.5, 0.5)
+				Tick.Position = UDim2.fromScale(0.5, 0.5)
+				Tick.Size = UDim2.fromOffset(14, 14)
+				Tick.ZIndex = 4
+				Tick.Parent = References["Frame_4"]
+
+				local TickScale = Instance.new("UIScale")
+				TickScale.Scale = 0.72
+				TickScale.Parent = Tick
+
+				for index = 1, 2 do
+					local Bar = Instance.new("Frame")
+					Bar.Active = false
+					Bar.BorderSizePixel = 0
+					Bar.AnchorPoint = Vector2.new(0, 0)
+					Bar.BackgroundColor3 = Color3.new(1, 1, 1)
+					Bar.BackgroundTransparency = 1
+					Bar.Size = index == 1 and UDim2.fromOffset(6, 2) or UDim2.fromOffset(11, 2)
+					Bar.Position = index == 1 and UDim2.fromOffset(1, 8) or UDim2.fromOffset(3, 6)
+					Bar.Rotation = index == 1 and 45 or -50
+					Bar.ZIndex = 4
+					Bar:SetAttribute("ThemeFixed", true)
+					Bar.Parent = Tick
+
+					local BarCorner = Instance.new("UICorner")
+					BarCorner.CornerRadius = UDim.new(1, 0)
+					BarCorner.Parent = Bar
+
+					Check.Bars[index] = Bar
+				end
+
+				Check.Fill, Check.Stroke, Check.Glow, Check.Scale = Fill, Stroke, Glow, TickScale
+
+				Object.Signals[#Object.Signals + 1] = References["InputBox_3"].MouseEnter:Connect(function()
+					Check.Hover = true
+					Object:UpdateToggleState()
+				end)
+
+				Object.Signals[#Object.Signals + 1] = References["InputBox_3"].MouseLeave:Connect(function()
+					Check.Hover = false
+					Object:UpdateToggleState()
+				end)
+			end
+
 			Object.UpdateToggleState = function(self)
 				local KnobIcon = References["ToggleKnobIcon"]
+
+				if CheckboxStyle then
+					local Accent = AccentColor()
+					local On = config.State == true
+					local Locked = config.Locked == true
+					local Rose = Accent:Lerp(Color3.new(1, 1, 1), 0.55)
+					local Rest = Locked and 0.96 or ((Check.Hover and not On) and 0.89 or 0.93)
+
+					References["ActionDropdown2"].GroupTransparency = On and 0 or 0.5
+					KnobIcon.Visible = false
+
+					Check.Fill.BackgroundColor3 = Accent
+					SmoothTween(Check.Fill, EaseSmooth, { BackgroundTransparency = On and (Locked and 0.86 or 0.7) or 1 })
+					FrameTweenObject.SetProperty({
+						BackgroundColor3 = Color3.new(1, 1, 1);
+						BackgroundTransparency = Locked and 0.96 or 0.93;
+					})
+					FrameTweenObject.TweenProperty({
+						BackgroundColor3 = Color3.new(1, 1, 1);
+						BackgroundTransparency = Rest;
+					})
+
+					Check.Stroke.Color = On and Accent or Color3.new(1, 1, 1)
+					SmoothTween(Check.Stroke, EaseSmooth, {
+						Transparency = Locked and 0.92 or (On and 0.4 or (Check.Hover and 0.78 or 0.86)),
+					})
+					Check.Glow.ImageColor3 = Accent
+					SmoothTween(Check.Glow, EaseSmooth, { ImageTransparency = (On and not Locked) and 0.72 or 1 })
+
+					for index = 1, #Check.Bars do
+						Check.Bars[index].BackgroundColor3 = Rose
+						SmoothTween(Check.Bars[index], EaseSmooth, { BackgroundTransparency = On and (Locked and 0.5 or 0) or 1 })
+					end
+
+					if On and Check.WasOn == false then
+						Check.Scale.Scale = 0.72 * 0.55
+						SmoothTween(Check.Scale, TweenInfo.new(0.28, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { Scale = 0.72 })
+					end
+
+					Check.WasOn = On
+					return
+				end
+
 
 				if config.State then
 					References["ActionDropdown2"].GroupTransparency = 0
@@ -12542,7 +18125,7 @@ return LPH_JIT_MAX(function()
 	
 			Object:UpdateToggleState()
 
-			Theme.Listen(function()
+			ThemeListenFor(Object, function()
 				Object:UpdateToggleState()
 			end)
 	
@@ -12555,7 +18138,7 @@ return LPH_JIT_MAX(function()
 	
 				Object:UpdateToggleState()
 	
-				task.spawn(config.Callback, "__toggle", config.State, Object.ConfigOptions)
+				task.spawn(config.Callback or NoCallback, "__toggle", config.State, Object.ConfigOptions)
 			end)} do
 				Object.Signals[#Object.Signals + 1] = signal
 			end
@@ -12759,6 +18342,9 @@ return LPH_JIT_MAX(function()
 				end
 			end
 
+			-- reordered rows move without changing the list's height
+			Object.MarkOptionsDirty()
+
 			if Object.UpdateLockState then
 				Object:UpdateLockState()
 			end
@@ -12767,7 +18353,7 @@ return LPH_JIT_MAX(function()
 				local Selected = nil
 
 				if type(config.StateKey) == "string" then
-					Selected = StateGet(config.StateKey, "SelectedOption")
+					Selected = Persist.StateGet(config.StateKey, "SelectedOption")
 				end
 
 				if type(Selected) ~= "string" or Selected == "" or Object.ConfigOptions[Selected] == nil then
@@ -12790,7 +18376,9 @@ return LPH_JIT_MAX(function()
 			self:PumpOptionInstances()
 		end
 	
-		Object.UpdateAllState = function(self, state)
+		-- silent = true skips the "__all" callback: single-select uses it to clear the other options
+		-- right before reporting the one picked, so the host gets one callback, not an all-false map first
+		Object.UpdateAllState = function(self, state, silent)
 			for optionName in self.ConfigOptions do
 				self.ConfigOptions[optionName] = state
 			end
@@ -12811,7 +18399,11 @@ return LPH_JIT_MAX(function()
 				end
 			end
 
-			task.spawn(config.Callback, "__all", nil, Object.ConfigOptions)
+			if silent then
+				return
+			end
+
+			task.spawn(config.Callback or NoCallback, "__all", nil, Object.ConfigOptions)
 		end
 
 		Object.CleanUp = function(self)
@@ -12880,7 +18472,7 @@ return LPH_JIT_MAX(function()
 								continue
 							end
 	
-							if value:lower():match(String:lower()) then
+							if string.find(value:lower(), String:lower(), 1, true) then
 								Matched = true
 							end
 						end
@@ -12892,7 +18484,7 @@ return LPH_JIT_MAX(function()
 						continue
 					end
 	
-					if value:lower():match(String:lower()) then
+					if string.find(value:lower(), String:lower(), 1, true) then
 						Matched = true
 					end
 				end
@@ -12920,7 +18512,7 @@ return LPH_JIT_MAX(function()
 		end)
 	
 		Object.Signals[#Object.Signals + 1] = References["ActionDropdown"]:GetPropertyChangedSignal("Visible"):Connect(function()
-			References["ActionDropdown2"].Visible = References["ActionDropdown"].Visible
+			References["ActionDropdown2"].Visible = References["ActionDropdown"].Visible and not Object.Collapsed
 
 			if References["ActionDropdown"].Visible then
 				Object:PumpOptionInstances()
@@ -12935,6 +18527,11 @@ return LPH_JIT_MAX(function()
 	
 		if config.MultiSelect then
 			References["InputBox_10"].Visible = true
+
+			-- the list stops above the Select All footer instead of running under it
+			References["ScrollingFrame_3"].AnchorPoint = Vector2.new(0.5, 0)
+			References["ScrollingFrame_3"].Position = UDim2.new(0.5, 0, 0, 8)
+			References["ScrollingFrame_3"].Size = UDim2.new(1, -16, 1, -(16 + DropdownSelectAllHeight + 4))
 	
 			for _, signal in {ClickEvent(References["InputBox_10"], function()
 				if config.Locked then
@@ -12965,9 +18562,142 @@ return LPH_JIT_MAX(function()
 			References["InputBox_10"].Visible = false
 		end
 	
-		BindOwnHoverDescription(self, References[1], config)
+		Helpers.BindOwnHoverDescription(self, References[1], config)
+		for _, Child in References["TextBoxFrame_2"]:GetChildren() do
+			if Child:IsA("UICorner") then
+				Child.CornerRadius = UDim.new(0, 10)
+			elseif Child:IsA("UIStroke") then
+				Child:Destroy()
+			end
+		end
+
+		do
+			local FieldStroke = Instance.new("UIStroke")
+			FieldStroke.Name = "FieldStroke"
+			FieldStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+			FieldStroke.Color = Color3.new(1, 1, 1)
+			FieldStroke.Thickness = 1
+			FieldStroke.Transparency = 0.93
+			FieldStroke.Parent = References["TextBoxFrame_2"]
+		end
+
+		References["ImageLabel_4"].ImageTransparency = 1
+
+		local FieldChevron = {}
+
+		for _, Spec in { { -2.5, 45 }, { 2.5, -45 } } do
+			local Line = Instance.new("Frame")
+			Line.Name = "Chevron"
+			Line.AnchorPoint = Vector2.new(0.5, 0.5)
+			Line.BorderSizePixel = 0
+			Line.Position = UDim2.new(0.5, Spec[1], 0.5, 1)
+			Line.Rotation = Spec[2]
+			Line.Size = UDim2.fromOffset(8, 2)
+			Line.ZIndex = References["ImageLabel_4"].ZIndex + 1
+			Line.Parent = References["ImageLabel_4"]
+
+			local LineCorner = Instance.new("UICorner")
+			LineCorner.CornerRadius = UDim.new(1, 0)
+			LineCorner.Parent = Line
+
+			FieldChevron[#FieldChevron + 1] = Line
+		end
+
+		local PaintFieldChevron = function()
+			for index = 1, #FieldChevron do
+				FieldChevron[index].BackgroundColor3 = Theme.GetPalette().Muted
+			end
+		end
+
+		PaintFieldChevron()
+		ThemeListenFor(Object, PaintFieldChevron)
+
 		self:AddAction(References[1])
 		self:AddAction(References[2])
+
+		-- the chevron hides and shows the option list (CreateDropdown{ Collapsed = true } starts hidden)
+		do
+			local Chevron = References["ImageLabel_4"]
+			local Hovered = false
+
+			Object.Collapsed = config.Collapsed == true
+
+			local CollapseButton = Instance.new("TextButton")
+			CollapseButton.Name = "CollapseButton"
+			CollapseButton.Active = false
+			CollapseButton.AutoButtonColor = false
+			CollapseButton.BackgroundTransparency = 1
+			CollapseButton.BorderSizePixel = 0
+			CollapseButton.Text = ""
+			CollapseButton.AnchorPoint = Vector2.new(1, 0.5)
+			CollapseButton.Position = UDim2.new(1, 0, 0.5, 0)
+			CollapseButton.Size = UDim2.new(0, 34, 1, 0)
+			CollapseButton.ZIndex = Chevron.ZIndex + 3
+			CollapseButton.Parent = References["TextBoxFrame_2"]
+			References["CollapseButton"] = CollapseButton
+
+			local PaintChevron = function()
+				local Color = Hovered and Theme.GetPalette().Text or Theme.GetPalette().Muted
+
+				for _, Line in Chevron:GetChildren() do
+					if Line.Name == "Chevron" then
+						Line.BackgroundColor3 = Color
+					end
+				end
+			end
+
+			local ApplyCollapsed = function(instant)
+				local Shown = References["ActionDropdown"].Visible and not Object.Collapsed
+				local Rotation = Object.Collapsed and 0 or 180
+
+				References["ActionDropdown2"].Visible = Shown
+
+				if Shown then
+					self:AddAction(References[2])
+				else
+					self:RemoveAction(References[2])
+				end
+
+				if instant then
+					Chevron.Rotation = Rotation
+				else
+					SmoothTween(Chevron, EaseFast, { Rotation = Rotation })
+				end
+			end
+
+			Object.SetCollapsed = function(_, collapsed)
+				Object.Collapsed = collapsed == true
+				ApplyCollapsed(false)
+			end
+
+			Object.IsCollapsed = function()
+				return Object.Collapsed == true
+			end
+
+			Object.Signals[#Object.Signals + 1] = CollapseButton.MouseButton1Click:Connect(function()
+				Object:SetCollapsed(not Object.Collapsed)
+			end)
+
+			Object.Signals[#Object.Signals + 1] = CollapseButton.MouseEnter:Connect(function()
+				Hovered = true
+				PaintChevron()
+			end)
+
+			Object.Signals[#Object.Signals + 1] = CollapseButton.MouseLeave:Connect(function()
+				Hovered = false
+				PaintChevron()
+			end)
+
+			-- typing a search opens a hidden list
+			Object.Signals[#Object.Signals + 1] = References["TextBox_2"].Focused:Connect(function()
+				if Object.Collapsed then
+					Object:SetCollapsed(false)
+				end
+			end)
+
+			ThemeListenFor(Object, PaintChevron)
+			ApplyCollapsed(true)
+		end
 	
 		if config.FitDropdownHeight then
 			task.defer(function()
@@ -12975,7 +18705,7 @@ return LPH_JIT_MAX(function()
 			end)
 		end
 	
-		AttachActionLock(Object, config, References["TextLabel_6"], function()
+		Rows.AttachActionLock(Object, config, References["TextLabel_6"], function()
 			local instances = { References["InputBox_3"], References["TextBox_2"] }
 	
 			if References["InputBox_10"].Visible then
@@ -13002,7 +18732,7 @@ return LPH_JIT_MAX(function()
 			end
 
 			if not config.MultiSelect then
-				Object:UpdateAllState(false)
+				Object:UpdateAllState(false, true)
 			end
 
 			Object.ConfigOptions[optionName] = true
@@ -13023,16 +18753,16 @@ return LPH_JIT_MAX(function()
 			end
 
 			if fireCallback ~= false and config.Callback then
-				task.spawn(config.Callback, optionName, true, Object.ConfigOptions)
+				task.spawn(config.Callback or NoCallback, optionName, true, Object.ConfigOptions)
 			end
 
 			if Object.SaveReady then
-				Remember(ControlId(config), ChoiceValue(config, Object.ConfigOptions))
+				Persist.Remember(Persist.ControlId(config), Persist.ChoiceValue(config, Object.ConfigOptions))
 			end
 		end
 
 		Object.Get = function()
-			return ChoiceValue(config, Object.ConfigOptions)
+			return Persist.ChoiceValue(config, Object.ConfigOptions)
 		end
 
 		Object:PumpOptionInstances()
@@ -13069,7 +18799,7 @@ return LPH_JIT_MAX(function()
 			References["ActionToggle_2"].Name = "ActionToggle" -- Frame
 			References["ActionToggle_2"].Parent = Parent -- StarterGui.ScreenGui.CanvasGroup.Page.ScrollingFrame.SectionFrame.Actions.ActionDropdown2.ScrollingFrame.ActionToggle
 			do
-				References["TextLabel_11"].FontFace = Font.new("rbxasset://fonts/families/SourceSansPro.json", Enum.FontWeight.Regular, Enum.FontStyle.Normal)
+				References["TextLabel_11"].FontFace = Font.new("rbxasset://fonts/families/Nunito.json", Enum.FontWeight.SemiBold, Enum.FontStyle.Normal)
 				References["TextLabel_11"].FontSize = Enum.FontSize.Size14
 				References["TextLabel_11"].Text = config.Text or "Option"
 				References["TextLabel_11"].RichText = true
@@ -13146,9 +18876,71 @@ return LPH_JIT_MAX(function()
 			end
 		end
 
+		-- Soft list row (same look as CreateMiniDropdown): the whole row is the button, the old
+		-- checkbox frame becomes the check on the right, and names truncate instead of shrinking.
+		do
+			local Hit = References["InputBox_8"]
+			Hit.AnchorPoint = Vector2.new(0, 0.5)
+			Hit.Position = UDim2.new(0, 0, 0.5, 0)
+			Hit.Size = UDim2.new(1, 0, 1, 0)
+			Hit.AutoButtonColor = false
+			Hit.BackgroundColor3 = Color3.new(1, 1, 1)
+			Hit.BackgroundTransparency = 1
+
+			local Corner = Instance.new("UICorner")
+			Corner.CornerRadius = UDim.new(0, 9)
+			Corner.Parent = Hit
+
+			local RowStroke = Instance.new("UIStroke")
+			RowStroke.Name = "SoftStroke"
+			RowStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+			RowStroke.BorderStrokePosition = Enum.BorderStrokePosition.Inner
+			RowStroke.Color = Color3.new(1, 1, 1)
+			RowStroke.Transparency = 1
+			RowStroke.Parent = Hit
+			References["SoftStroke"] = RowStroke
+
+			local Check = References["Frame_8"]
+			Check.AnchorPoint = Vector2.new(1, 0.5)
+			Check.Position = UDim2.new(1, -10, 0.5, 0)
+			Check.Size = UDim2.fromOffset(14, 14)
+			Check.SizeConstraint = Enum.SizeConstraint.RelativeXY
+			Check.BackgroundTransparency = 1
+			Check.Visible = false
+			References["UIStroke_11"].Enabled = false
+			References["ImageButton_6"].Visible = false
+
+			local Bars = {}
+
+			for BarIndex = 1, 2 do
+				local Bar = Instance.new("Frame")
+				Bar.Name = "Tick"
+				Bar.BorderSizePixel = 0
+				Bar.AnchorPoint = Vector2.new(0, 0)
+				Bar.BackgroundColor3 = AccentSecond()
+				Bar.Size = BarIndex == 1 and UDim2.fromOffset(6, 2) or UDim2.fromOffset(11, 2)
+				Bar.Position = BarIndex == 1 and UDim2.fromOffset(1, 8) or UDim2.fromOffset(3, 6)
+				Bar.Rotation = BarIndex == 1 and 45 or -50
+				Bar.ZIndex = 3
+				Bar.Parent = Check
+				Bars[BarIndex] = Bar
+			end
+
+			References["CheckBars"] = Bars
+
+			local Name = References["TextLabel_11"]
+			Name.Position = UDim2.new(0, 11, 0.5, 0)
+			Name.Size = UDim2.new(1, -40, 0, 16)
+			Name.TextScaled = false
+			Name.TextWrapped = false
+			Name.TextTruncate = Enum.TextTruncate.AtEnd
+			Name.TextSize = 16
+			Name.ZIndex = 2
+		end
+
 		local NameLabel = References["TextLabel_11"]
 		local NameSize = NameLabel.Size
-		local NameLeft = 28
+		local NameLeft = 11
 		local SuffixGap = 12
 		local SuffixRightInset = 16
 		local LayoutToken = 0
@@ -13175,7 +18967,7 @@ return LPH_JIT_MAX(function()
 		SuffixLabel.ZIndex = NameLabel.ZIndex
 		SuffixLabel.Parent = References["ActionToggle_2"]
 
-		local MeasureText = function(text, rich)
+		local MeasureText = function(text, rich, size)
 			if text == "" then
 				return 0
 			end
@@ -13184,7 +18976,7 @@ return LPH_JIT_MAX(function()
 				local Params = Instance.new("GetTextBoundsParams")
 
 				Params.Font = NameLabel.FontFace
-				Params.Size = 14
+				Params.Size = size or 14
 				Params.Width = 10000
 				Params.Text = text
 				Params.RichText = rich
@@ -13201,9 +18993,9 @@ return LPH_JIT_MAX(function()
 
 		local RestoreNameLabel = function()
 			NameLabel.Size = NameSize
-			NameLabel.TextScaled = true
-			NameLabel.TextWrapped = true
-			NameLabel.TextTruncate = Enum.TextTruncate.None
+			NameLabel.TextScaled = false
+			NameLabel.TextWrapped = false
+			NameLabel.TextTruncate = Enum.TextTruncate.AtEnd
 		end
 
 		local LayoutSuffix = function(force)
@@ -13231,7 +19023,7 @@ return LPH_JIT_MAX(function()
 			LayoutToken += 1
 
 			local Token = LayoutToken
-			local NameNatural = MeasureText(NameLabel.Text, true)
+			local NameNatural = MeasureText(NameLabel.Text, true, NameLabel.TextSize)
 
 			if Token ~= LayoutToken then
 				return
@@ -13280,13 +19072,59 @@ return LPH_JIT_MAX(function()
 		end
 		
 		local FrameTweenObject = CreateTween(References["Frame_8"])
-		Theme.Note(References["Frame_8"], FrameTweenObject)
 	
 		FrameTweenObject.UpdateProperty({
 			BackgroundColor3 = true;
 			BackgroundTransparency = true;
 		})
 	
+		local Hovered = false
+		local OptionFontIdle = Font.new("rbxasset://fonts/families/Nunito.json", Enum.FontWeight.SemiBold, Enum.FontStyle.Normal)
+		local OptionFontChosen = Font.new("rbxasset://fonts/families/Nunito.json", Enum.FontWeight.Bold, Enum.FontStyle.Normal)
+
+		-- idle rows have no fill; hover is a faint white wash; the chosen row is a red glass wash with a check
+		local PaintOption = function()
+			local On = config.State == true
+			local Accent = AccentColor()
+			local Lit = On or Hovered
+			local Hit = References["InputBox_8"]
+
+			Hit.BackgroundColor3 = On and Accent or Color3.new(1, 1, 1)
+			SmoothTween(Hit, EaseFast, { BackgroundTransparency = On and 0.83 or (Hovered and 0.945 or 1) })
+
+			References["SoftStroke"].Color = Accent
+			References["SoftStroke"].Transparency = On and 0.72 or 1
+			References["Frame_8"].Visible = On
+
+			for _, Bar in References["CheckBars"] do
+				Bar.BackgroundColor3 = Accent:Lerp(Color3.new(1, 1, 1), 0.35)
+			end
+
+			NameLabel.FontFace = On and OptionFontChosen or OptionFontIdle
+			NameLabel.TextColor3 = On and Color3.new(1, 1, 1) or (Lit and Theme.GetPalette().Text or Color3.fromRGB(255, 240, 240))
+			NameLabel.TextTransparency = Lit and 0 or 0.32
+			SuffixLabel.TextColor3 = On and Color3.new(1, 1, 1) or Theme.GetPalette().Muted
+		end
+
+		Object.Signals[#Object.Signals + 1] = References["InputBox_8"].MouseEnter:Connect(function()
+			Hovered = not Object.ParentObject.config.Locked
+			PaintOption()
+		end)
+
+		Object.Signals[#Object.Signals + 1] = References["InputBox_8"].MouseLeave:Connect(function()
+			Hovered = false
+			PaintOption()
+		end)
+
+		Helpers.OptionCull.OnPark(References["ActionToggle_2"], function()
+			if Hovered then
+				Hovered = false
+				PaintOption()
+			end
+		end)
+
+		PaintOption()
+
 		Object.UpdateLayoutOrder = function(self)
 			References[1].LayoutOrder = config.LayoutOrder
 		end
@@ -13320,23 +19158,15 @@ return LPH_JIT_MAX(function()
 			end
 	
 			if config.State then
+				-- counted once per option, not on every UpdateState while it is on
 				if not Object.AddedOptionsEnabled then
 					Object.AddedOptionsEnabled = true
+					Object.ParentObject.OptionsEnabled += 1
 				end
-	
-				Object.ParentObject.OptionsEnabled += 1
 	
 				Object.ParentObject.ConfigOptions[config.Text] = true
 	
-				References["ImageButton_6"].ImageTransparency = 0
-				References["UIStroke_11"].Transparency = 1
-	
-				FrameTweenObject.SetProperty({
-					BackgroundColor3 = AccentColor();
-					BackgroundTransparency = 0;
-				})
-	
-				FrameTweenObject.RestoreProperty()
+				PaintOption()
 			else
 				if Object.AddedOptionsEnabled then
 					Object.AddedOptionsEnabled = false
@@ -13346,15 +19176,7 @@ return LPH_JIT_MAX(function()
 	
 				Object.ParentObject.ConfigOptions[config.Text] = false
 	
-				References["ImageButton_6"].ImageTransparency = 1
-				References["UIStroke_11"].Transparency = 0.8999999761581421
-	
-				FrameTweenObject.SetProperty({
-					BackgroundColor3 = ControlColor();
-					BackgroundTransparency = 0.5;
-				})
-	
-				FrameTweenObject.RestoreProperty()
+				PaintOption()
 			end
 	
 			if Object.ParentObject.OptionsEnabled > 0 then
@@ -13364,26 +19186,15 @@ return LPH_JIT_MAX(function()
 			end
 
 			if Object.ParentObject.SaveReady then
-				Remember(ControlId(Object.ParentObject.config), ChoiceValue(Object.ParentObject.config, Object.ParentObject.ConfigOptions))
+				Persist.Remember(Persist.ControlId(Object.ParentObject.config), Persist.ChoiceValue(Object.ParentObject.config, Object.ParentObject.ConfigOptions))
 			end
 		end
 
-		Theme.Listen(function()
+		ThemeListenFor(Object, function()
 			local Palette = Theme.GetPalette()
 
-			References["TextLabel_11"].TextColor3 = Palette.Muted
-			SuffixLabel.TextColor3 = Palette.Muted
 			Object.ParentObject.References["TextBox_2"].PlaceholderColor3 = Palette.Muted
-
-			if config.State then
-				return
-			end
-
-			References["Frame_8"].BackgroundColor3 = Palette.Control
-			FrameTweenObject.SetProperty({
-				BackgroundColor3 = Palette.Control,
-				BackgroundTransparency = 0.5,
-			})
+			PaintOption()
 		end)
 	
 		Object.CleanUp = function(self)
@@ -13414,7 +19225,7 @@ return LPH_JIT_MAX(function()
 			Object.ParentObject.ConfigOptions[config.Text] = nil
 			Object.ParentObject.OptionsLookUp[config.Text] = nil
 	
-			task.spawn(config.Callback, config.Text, nil, Object.ParentObject.ConfigOptions)
+			task.spawn(config.Callback or NoCallback, config.Text, nil, Object.ParentObject.ConfigOptions)
 		end
 		
 		if not Object.ParentObject.config.MultiSelect and config.State then
@@ -13437,8 +19248,9 @@ return LPH_JIT_MAX(function()
 
 		Object:UpdateState()
 
+		-- spawned: an erroring callback must not kill the build thread that is creating the rows
 		if config.State and not Object.ParentObject.config.MultiSelect and config.Callback then
-			config.Callback(config.Text, true, Object.ParentObject.ConfigOptions)
+			task.spawn(config.Callback, config.Text, true, Object.ParentObject.ConfigOptions)
 		end
 	
 		for _, signal in {ClickEvent(References["InputBox_8"], function()
@@ -13449,12 +19261,12 @@ return LPH_JIT_MAX(function()
 			config.State = not config.State
 	
 			if not Object.ParentObject.config.MultiSelect and config.State then
-				Object:UpdateAllState(false)
+				Object:UpdateAllState(false, true)
 			end
 			
 			Object:UpdateState()
 	
-			task.spawn(config.Callback, config.Text, config.State, Object.ParentObject.ConfigOptions)
+			task.spawn(config.Callback or NoCallback, config.Text, config.State, Object.ParentObject.ConfigOptions)
 		end)} do
 			Object.Signals[#Object.Signals + 1] = signal
 		end
@@ -13477,7 +19289,17 @@ return LPH_JIT_MAX(function()
 			config.Options = {}
 		end
 
-		ApplySavedChoice(config)
+		-- every listed mode needs a key: SelectMode and the saved-choice restore only walk existing
+		-- keys, so a mode missing from a host's saved map could never be picked or restored
+		if type(config.Modes) == "table" then
+			for _, modeName in config.Modes do
+				if config.Options[modeName] == nil then
+					config.Options[modeName] = false
+				end
+			end
+		end
+
+		Persist.ApplySavedChoice(config)
 	
 		local Object = setmetatable({ config = config }, self)
 		Object.__index = Object
@@ -13492,7 +19314,7 @@ return LPH_JIT_MAX(function()
 		Object.Signals = {}
 		Object.Threads = {}
 		Object.ModeSegments = {}
-		Object.Offset = 40
+		Object.Offset = Rows.ActionRowHeight
 	
 		local ModeOrder = config.Modes
 	
@@ -13516,9 +19338,9 @@ return LPH_JIT_MAX(function()
 			References["ActionMode"].BackgroundTransparency = 1
 			References["ActionMode"].BorderColor3 = Color3.fromRGB(0, 0, 0)
 			References["ActionMode"].BorderSizePixel = 0
-			References["ActionMode"].LayoutOrder = ResolveActionsLayoutOrder(Object, config, Parent)
+			References["ActionMode"].LayoutOrder = Rows.ResolveActionsLayoutOrder(Object, config, Parent)
 			References["ActionMode"].ClipsDescendants = true
-			References["ActionMode"].Size = UDim2.new(1, 0, 0, 40)
+			References["ActionMode"].Size = UDim2.new(1, 0, 0, Rows.ActionRowHeight)
 			References["ActionMode"].ZIndex = 2
 			References["ActionMode"].Name = "ActionMode"
 			References["ActionMode"].Parent = Parent
@@ -13532,36 +19354,93 @@ return LPH_JIT_MAX(function()
 			TitleLabel.ZIndex = 1
 			TitleLabel.Parent = References["ActionMode"]
 	
+			local Variant = config.Variant == "Solid" and "Solid" or "Glass"
+			local SegmentGap = 2
+			local StripPad = 3
+
 			local ModeStrip = Instance.new("Frame")
+			ModeStrip.Name = "ModeStrip"
 			ModeStrip.AnchorPoint = Vector2.new(1, 0.5)
-			ModeStrip.AutomaticSize = Enum.AutomaticSize.X
-			ModeStrip.BackgroundTransparency = 1
+			ModeStrip.BackgroundColor3 = Color3.new(0, 0, 0)
+			ModeStrip.BackgroundTransparency = 0.8
 			ModeStrip.BorderSizePixel = 0
-			ModeStrip.Position = UDim2.new(1, -12, 0.5, 0)
-			ModeStrip.Size = UDim2.new(0, 0, 0, ActionRowModeSegmentHeight)
+			ModeStrip.Position = UDim2.new(1, -Rows.ActionRowTitleRightInset, 0.5, 0)
+			ModeStrip.Size = UDim2.fromOffset(0, Rows.ActionRowModeSegmentHeight + StripPad * 2)
 			ModeStrip.ZIndex = 3
 			ModeStrip.Parent = References["ActionMode"]
-	
-			local ModeLayout = Instance.new("UIListLayout")
-			ModeLayout.FillDirection = Enum.FillDirection.Horizontal
-			ModeLayout.HorizontalAlignment = Enum.HorizontalAlignment.Right
-			ModeLayout.VerticalAlignment = Enum.VerticalAlignment.Center
-			ModeLayout.Padding = UDim.new(0, 4)
-			ModeLayout.SortOrder = Enum.SortOrder.LayoutOrder
-			ModeLayout.Parent = ModeStrip
+
+			local ModeStripCorner = Instance.new("UICorner")
+			ModeStripCorner.CornerRadius = UDim.new(0, 11)
+			ModeStripCorner.Parent = ModeStrip
+
+			local ModeStripStroke = Instance.new("UIStroke")
+			ModeStripStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+			ModeStripStroke.Color = Color3.new(1, 1, 1)
+			ModeStripStroke.Transparency = 0.92
+			ModeStripStroke.Thickness = 1
+			ModeStripStroke.Parent = ModeStrip
+
+			-- One thumb slides under the chosen segment.
+			local Thumb = Instance.new("Frame")
+			Thumb.Name = "Thumb"
+			Thumb.Active = false
+			Thumb.AnchorPoint = Vector2.new(0, 0.5)
+			Thumb.BackgroundColor3 = AccentColor()
+			Thumb.BackgroundTransparency = 0.78
+			Thumb.BorderSizePixel = 0
+			Thumb.Position = UDim2.new(0, StripPad, 0.5, 0)
+			Thumb.Size = UDim2.fromOffset(0, Rows.ActionRowModeSegmentHeight)
+			Thumb.Visible = false
+			Thumb.ZIndex = 1
+			Thumb.Parent = ModeStrip
+
+			local ThumbCorner = Instance.new("UICorner")
+			ThumbCorner.CornerRadius = UDim.new(0, 8)
+			ThumbCorner.Parent = Thumb
+
+			local ThumbStroke = Instance.new("UIStroke")
+			ThumbStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+			ThumbStroke.Thickness = 1
+			ThumbStroke.Parent = Thumb
+
+			local ThumbGradient = Instance.new("UIGradient")
+			ThumbGradient.Rotation = Variant == "Solid" and 18 or 90
+			ThumbGradient.Parent = Thumb
+
+			local ThumbSheen = Instance.new("Frame")
+			ThumbSheen.Name = "Sheen"
+			ThumbSheen.Active = false
+			ThumbSheen.BackgroundColor3 = Color3.new(1, 1, 1)
+			ThumbSheen.BackgroundTransparency = 0.72
+			ThumbSheen.BorderSizePixel = 0
+			ThumbSheen.Position = UDim2.fromOffset(7, 0)
+			ThumbSheen.Size = UDim2.new(1, -14, 0, 1)
+			ThumbSheen.ZIndex = 1
+			ThumbSheen.Parent = Thumb
+
+			local ThumbPlaced = false
+
+			local MeasureSegment = function(name)
+				local Plain = string.gsub(name, "<.->", "")
+				local Ok, Width = pcall(function()
+					return TextService:GetTextSize(Plain, 17, Enum.Font.Nunito, Vector2.new(2000, 24)).X
+				end)
+
+				if not Ok or type(Width) ~= "number" then
+					Width = #Plain * 8
+				end
+
+				return math.max(math.ceil(Width * 1.1) + 26, 52)
+			end
 
 			local EstimateModeStripWidth = function()
-				local Total = 0
+				local Total = StripPad * 2
 
 				for index = 1, #ModeOrder do
-					local ModeName = ModeOrder[index]
-					local PlainMode = string.gsub(ModeName, "<.->", "")
-					local SegmentWidth = math.clamp(#PlainMode * 7 + 20, 52, 88)
-
-					Total += SegmentWidth
+					Total += MeasureSegment(ModeOrder[index])
 
 					if index < #ModeOrder then
-						Total += 4
+						Total += SegmentGap
 					end
 				end
 
@@ -13569,135 +19448,211 @@ return LPH_JIT_MAX(function()
 			end
 
 			local SyncModeTitleLayout = function()
-				local StripWidth = LayoutOffset(ModeStrip, ModeStrip.AbsoluteSize.X)
+				local StripWidth = ModeStrip.Size.X.Offset
 
 				if StripWidth < 1 then
 					StripWidth = EstimateModeStripWidth()
 				end
 
-				ApplyActionRowTitleLabel(TitleLabel, config.Text or "Mode", ActionRowTitleRightInset + StripWidth + 4)
+				Rows.ApplyActionRowTitleLabel(TitleLabel, config.Text or "Mode", Rows.ActionRowTitleRightInset + StripWidth + 4)
 			end
 
 			Object.Signals[#Object.Signals + 1] = ModeStrip:GetPropertyChangedSignal("AbsoluteSize"):Connect(SyncModeTitleLayout)
-			Object.Signals[#Object.Signals + 1] = ModeLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(SyncModeTitleLayout)
-	
-			Object.SelectMode = function(_, modeName)
-				if config.Locked or config.Options[modeName] then
+
+			local PlaceThumb = function(animate)
+				local Selected = nil
+
+				for index = 1, #Object.ModeSegments do
+					local Segment = Object.ModeSegments[index]
+
+					if config.Options[Segment.Name] == true then
+						Selected = Segment
+						break
+					end
+				end
+
+				if not Selected then
+					Thumb.Visible = false
+					ThumbPlaced = false
 					return
 				end
-	
+
+				local Target = {
+					Position = UDim2.new(0, Selected.X, 0.5, 0),
+					Size = UDim2.fromOffset(Selected.Width, Rows.ActionRowModeSegmentHeight),
+				}
+
+				if animate and ThumbPlaced then
+					SmoothTween(Thumb, TweenInfo.new(0.3, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), Target)
+				else
+					Thumb.Position = Target.Position
+					Thumb.Size = Target.Size
+				end
+
+				Thumb.Visible = true
+				ThumbPlaced = true
+			end
+
+			Object.SelectMode = function(_, modeName)
+				-- nil: not a mode of this control (clicking it used to clear every mode)
+				if config.Locked or config.Options[modeName] ~= false then
+					return
+				end
+
 				for optionName in config.Options do
 					config.Options[optionName] = optionName == modeName
 				end
-	
-				Object:UpdateAllSegments()
-				Remember(ControlId(config), ChoiceValue(config, config.Options))
 
-				task.spawn(config.Callback, modeName, true, config.Options)
+				Object:UpdateAllSegments()
+				Persist.Remember(Persist.ControlId(config), Persist.ChoiceValue(config, config.Options))
+
+				task.spawn(config.Callback or NoCallback, modeName, true, config.Options)
 			end
 
 			Object.Get = function()
-				return ChoiceValue(config, config.Options)
+				return Persist.ChoiceValue(config, config.Options)
 			end
-	
+
+			local SegmentFontIdle = Font.new("rbxasset://fonts/families/Nunito.json", Enum.FontWeight.SemiBold, Enum.FontStyle.Normal)
+			local SegmentFontActive = Font.new("rbxasset://fonts/families/Nunito.json", Enum.FontWeight.Bold, Enum.FontStyle.Normal)
+
 			Object.UpdateAllSegments = function(_)
+				local Palette = Theme.GetPalette()
+				local Accent = AccentColor()
+				local Glass = Theme.IsGlass()
+				local Locked = config.Locked == true
+
+				ModeStripStroke.Color = Glass and Color3.new(1, 1, 1) or Palette.SectionStroke
+				ModeStripStroke.Transparency = Glass and 0.92 or 0
+				ModeStrip.BackgroundTransparency = Glass and 0.8 or 0.7
+
+				if Variant == "Solid" then
+					Thumb.BackgroundColor3 = Color3.new(1, 1, 1)
+					Thumb.BackgroundTransparency = Locked and 0.55 or 0
+					ThumbGradient.Color = AccentGradient()
+					ThumbGradient.Transparency = NumberSequence.new(0)
+					ThumbStroke.Transparency = 1
+					ThumbSheen.BackgroundTransparency = Locked and 0.9 or 0.74
+				else
+					Thumb.BackgroundColor3 = Accent
+					Thumb.BackgroundTransparency = Locked and 0.9 or 0.76
+					ThumbGradient.Color = ColorSequence.new(Color3.new(1, 1, 1))
+					ThumbGradient.Transparency = NumberSequence.new({
+						NumberSequenceKeypoint.new(0, 0),
+						NumberSequenceKeypoint.new(1, 0.4),
+					})
+					ThumbStroke.Color = Accent
+					ThumbStroke.Transparency = Locked and 0.82 or 0.45
+					ThumbSheen.BackgroundTransparency = Locked and 0.92 or 0.8
+				end
+
 				for index = 1, #Object.ModeSegments do
 					local Segment = Object.ModeSegments[index]
 					local IsSelected = config.Options[Segment.Name] == true
-					local TweenObject = Segment.TweenObject
-	
+
+					Segment.Label.FontFace = IsSelected and SegmentFontActive or SegmentFontIdle
+					SmoothTween(Segment.Label, EaseSmooth, {
+						TextColor3 = IsSelected and Color3.new(1, 1, 1) or Color3.fromRGB(255, 240, 240),
+						TextTransparency = IsSelected and 0 or 0.38,
+					})
+
 					if IsSelected then
-						TweenObject.SetProperty({
-							BackgroundColor3 = AccentColor(),
-							BackgroundTransparency = 0,
-						})
-						Segment.Stroke.Transparency = 1
-					else
-						TweenObject.SetProperty({
-							BackgroundColor3 = ControlColor(),
-							BackgroundTransparency = 0.82,
-						})
-						Segment.Stroke.Transparency = 0.65
+						SmoothTween(Segment.Button, EaseFast, { BackgroundTransparency = 1 })
 					end
-
-					TweenObject.RestoreProperty()
-
-					Segment.Label.TextColor3 = IsSelected and Color3.fromRGB(255, 255, 255) or Theme.GetPalette().Muted
-					Segment.Stroke.Color = Theme.GetPalette().SectionStroke
 				end
+
+				PlaceThumb(true)
 			end
 
-			Theme.Listen(function()
+			ThemeListenFor(Object, function()
 				Object:UpdateAllSegments()
 			end)
-	
+
+			local CursorX = StripPad
+
 			for order = 1, #ModeOrder do
 				local ModeName = ModeOrder[order]
-				local PlainMode = string.gsub(ModeName, "<.->", "")
-				local TextWidth = math.clamp(#PlainMode * 7 + 20, 52, 88)
+				local Width = MeasureSegment(ModeName)
 
 				local SegmentButton = Instance.new("ImageButton")
 				SegmentButton.AutoButtonColor = false
 				SegmentButton.ImageTransparency = 1
-				SegmentButton.BackgroundColor3 = ControlColor()
-				SegmentButton.BackgroundTransparency = 0.82
+				SegmentButton.AnchorPoint = Vector2.new(0, 0.5)
+				SegmentButton.BackgroundColor3 = Color3.new(1, 1, 1)
+				SegmentButton.BackgroundTransparency = 1
 				SegmentButton.BorderSizePixel = 0
 				SegmentButton.LayoutOrder = order
-				SegmentButton.Size = UDim2.new(0, TextWidth, 0, ActionRowModeSegmentHeight)
+				SegmentButton.Position = UDim2.new(0, CursorX, 0.5, 0)
+				SegmentButton.Size = UDim2.fromOffset(Width, Rows.ActionRowModeSegmentHeight)
+				SegmentButton.ZIndex = 2
 				SegmentButton.Name = ModeName
 				SegmentButton.Parent = ModeStrip
-	
+
 				local SegmentCorner = Instance.new("UICorner")
-				SegmentCorner.CornerRadius = UDim.new(0, 4)
+				SegmentCorner.CornerRadius = UDim.new(0, 8)
 				SegmentCorner.Parent = SegmentButton
-	
+
 				local SegmentStroke = Instance.new("UIStroke")
 				SegmentStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
-				SegmentStroke.Color = Theme.GetPalette().SectionStroke
+				SegmentStroke.Color = Color3.new(1, 1, 1)
 				SegmentStroke.Thickness = 1
-				SegmentStroke.Transparency = 0.65
+				SegmentStroke.Transparency = 1
 				SegmentStroke.Parent = SegmentButton
-	
+
 				local SegmentLabel = Instance.new("TextLabel")
-				SegmentLabel.FontFace = Font.new("rbxasset://fonts/families/SourceSansPro.json", Enum.FontWeight.SemiBold, Enum.FontStyle.Normal)
-				SegmentLabel.FontSize = Enum.FontSize.Size14
+				SegmentLabel.FontFace = SegmentFontIdle
 				SegmentLabel.Text = ModeName
 				SegmentLabel.RichText = true
-				SegmentLabel.TextColor3 = Theme.GetPalette().Muted
-				SegmentLabel.TextScaled = true
-				SegmentLabel.TextSize = 14
-				SegmentLabel.TextWrap = true
-				SegmentLabel.TextWrapped = true
+				SegmentLabel.TextColor3 = Color3.fromRGB(255, 240, 240)
+				SegmentLabel.TextTransparency = 0.38
+				SegmentLabel.TextScaled = false
+				SegmentLabel.TextSize = 17
+				SegmentLabel.TextWrapped = false
+				SegmentLabel.TextXAlignment = Enum.TextXAlignment.Center
 				SegmentLabel.AnchorPoint = Vector2.new(0.5, 0.5)
-				SegmentLabel.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
 				SegmentLabel.BackgroundTransparency = 1
-				SegmentLabel.BorderColor3 = Color3.fromRGB(0, 0, 0)
 				SegmentLabel.BorderSizePixel = 0
-				SegmentLabel.Position = UDim2.new(0.5, 0, 0.5, 0)
-				SegmentLabel.Size = UDim2.new(1, -8, 0, 14)
+				SegmentLabel.Position = UDim2.fromScale(0.5, 0.5)
+				SegmentLabel.Size = UDim2.fromScale(1, 1)
+				SegmentLabel.ZIndex = 3
 				SegmentLabel.Parent = SegmentButton
-	
-				local TweenObject = CreateTween(SegmentButton)
-				Theme.Note(SegmentButton, TweenObject)
-				TweenObject.UpdateProperty({
-					BackgroundColor3 = true,
-					BackgroundTransparency = true,
-				})
-	
+
 				Object.ModeSegments[#Object.ModeSegments + 1] = {
 					Name = ModeName,
 					Button = SegmentButton,
 					Label = SegmentLabel,
 					Stroke = SegmentStroke,
-					TweenObject = TweenObject,
+					X = CursorX,
+					Width = Width,
 				}
-	
+
+				CursorX += Width + SegmentGap
+
+				Object.Signals[#Object.Signals + 1] = SegmentButton.MouseEnter:Connect(function()
+					if config.Locked or config.Options[ModeName] == true then
+						return
+					end
+
+					SmoothTween(SegmentButton, EaseFast, { BackgroundTransparency = 0.95 })
+					SmoothTween(SegmentLabel, EaseFast, { TextColor3 = Theme.GetPalette().Text, TextTransparency = 0 })
+				end)
+
+				Object.Signals[#Object.Signals + 1] = SegmentButton.MouseLeave:Connect(function()
+					SmoothTween(SegmentButton, EaseFast, { BackgroundTransparency = 1 })
+
+					if config.Options[ModeName] == true then
+						return
+					end
+
+					SmoothTween(SegmentLabel, EaseFast, { TextColor3 = Color3.fromRGB(255, 240, 240), TextTransparency = 0.38 })
+				end)
+
 				for _, signal in {
 					ClickEvent(SegmentButton, function()
 						if config.Locked then
 							return
 						end
-	
+
 						Object:SelectMode(ModeName)
 					end),
 				} do
@@ -13705,9 +19660,11 @@ return LPH_JIT_MAX(function()
 				end
 			end
 
+			ModeStrip.Size = UDim2.fromOffset(CursorX - SegmentGap + StripPad, Rows.ActionRowModeSegmentHeight + StripPad * 2)
+
 			task.defer(SyncModeTitleLayout)
 	
-			AttachActionLock(Object, config, TitleLabel, function()
+			Rows.AttachActionLock(Object, config, TitleLabel, function()
 				local instances = {}
 	
 				for index = 1, #Object.ModeSegments do
@@ -13729,13 +19686,22 @@ return LPH_JIT_MAX(function()
 			TitleLabel.Text = text
 		end
 	
-		BindOwnHoverDescription(self, References[1], config)
+		Rows.AttachActionRowDescription(Object, References[1], TitleLabel, config)
+		Helpers.BindOwnHoverDescription(self, References[1], config)
 		self:AddAction(References[1])
 	
 		return Object
 	end
 
-	local OpenMiniDropdown = nil
+	Helpers.OpenMiniDropdown = nil
+
+	-- The open mini dropdown's list lives on the overlay gui, outside the window, so hiding the
+	-- window alone leaves it floating over the game. Window.Minimize closes it through this.
+	Library.CloseOpenMiniDropdown = function()
+		if Helpers.OpenMiniDropdown and Helpers.OpenMiniDropdown.CloseMenu then
+			Helpers.OpenMiniDropdown:CloseMenu()
+		end
+	end
 
 	Library.CreateMiniDropdown = function(self, config)
 		config = config or {}
@@ -13744,7 +19710,7 @@ return LPH_JIT_MAX(function()
 			config.Options = config.Default or {}
 		end
 
-		ApplySavedChoice(config)
+		Persist.ApplySavedChoice(config)
 
 		local Object = setmetatable({ config = config }, self)
 		Object.__index = Object
@@ -13753,9 +19719,10 @@ return LPH_JIT_MAX(function()
 
 		local Parent = self.References["Actions"]
 		local LabelObject = self
-		local OptionHeight = 26
+		local OptionHeight = 34
 		local OptionGap = 2
-		local MenuPad = 8
+		local MenuPad = 12
+		local MenuTargetHeight = OptionHeight + MenuPad
 		local MaxHeight = config.MaxDropdownHeight or (OptionHeight * 7 + OptionGap * 6 + MenuPad)
 
 		Object.ParentObject = self
@@ -13763,7 +19730,7 @@ return LPH_JIT_MAX(function()
 		Object.Threads = {}
 		Object.Rows = {}
 		Object.OptionSuffixes = {}
-		Object.Offset = 40
+		Object.Offset = Rows.ActionRowHeight
 
 		if type(config.Suffixes) == "table" then
 			for option, suffix in next, config.Suffixes do
@@ -13775,7 +19742,7 @@ return LPH_JIT_MAX(function()
 
 		if type(config.StateKey) == "string" then
 			if config.MultiSelect then
-				local Saved = StateGet(config.StateKey, "SelectedOptions")
+				local Saved = Persist.StateGet(config.StateKey, "SelectedOptions")
 
 				if type(Saved) == "table" then
 					local Count = #Saved
@@ -13797,7 +19764,7 @@ return LPH_JIT_MAX(function()
 					end
 				end
 			else
-				local Saved = StateGet(config.StateKey, "SelectedOption")
+				local Saved = Persist.StateGet(config.StateKey, "SelectedOption")
 
 				if type(Saved) == "string" and config.Options[Saved] ~= nil then
 					for option in next, config.Options do
@@ -13812,8 +19779,8 @@ return LPH_JIT_MAX(function()
 		Row.BackgroundTransparency = 1
 		Row.BorderSizePixel = 0
 		Row.ClipsDescendants = false
-		Row.LayoutOrder = ResolveActionsLayoutOrder(Object, config, Parent)
-		Row.Size = UDim2.new(1, 0, 0, 40)
+		Row.LayoutOrder = Rows.ResolveActionsLayoutOrder(Object, config, Parent)
+		Row.Size = UDim2.new(1, 0, 0, Rows.ActionRowHeight)
 		Row.Visible = self.ParentObject.config.IsSelected
 		Row.ZIndex = 2
 		Row.Parent = Parent
@@ -13832,39 +19799,37 @@ return LPH_JIT_MAX(function()
 		Chip.AutoButtonColor = false
 		Chip.Text = ""
 		Chip.AnchorPoint = Vector2.new(1, 0.5)
-		Chip.BackgroundColor3 = ControlColor()
-		Chip.BackgroundTransparency = 0.6
+		Chip.BackgroundColor3 = Color3.new(1, 1, 1)
+		Chip.BackgroundTransparency = 0.93
 		Chip.BorderSizePixel = 0
-		Chip.Position = UDim2.new(1, -ActionRowTitleRightInset, 0.5, 0)
-		Chip.Size = UDim2.fromOffset(96, 28)
+		Chip.Position = UDim2.new(1, -Rows.ActionRowTitleRightInset, 0.5, 0)
+		Chip.Size = UDim2.fromOffset(Rows.ActionRowFieldControlWidth, 34)
 		Chip.ZIndex = 3
 		Chip.Parent = Row
 
-		Theme.Bind(Chip, "Control")
-
 		local ChipCorner = Instance.new("UICorner")
-		ChipCorner.CornerRadius = UDim.new(0, 6)
+		ChipCorner.CornerRadius = UDim.new(0, 10)
 		ChipCorner.Parent = Chip
 
 		local ChipStroke = Instance.new("UIStroke")
 		ChipStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
-		ChipStroke.Color = AccentColor()
-		ChipStroke.Thickness = 1.5
-		ChipStroke.Transparency = 1
+		ChipStroke.Color = Color3.new(1, 1, 1)
+		ChipStroke.Thickness = 1
+		ChipStroke.Transparency = 0.93
 		ChipStroke.Parent = Chip
 
 		local ChipLabel = Instance.new("TextLabel")
 		ChipLabel.Name = "Caption"
 		ChipLabel.BackgroundTransparency = 1
-		ChipLabel.FontFace = Font.new("rbxasset://fonts/families/SourceSansPro.json", Enum.FontWeight.SemiBold, Enum.FontStyle.Normal)
-		ChipLabel.TextSize = 14
+		ChipLabel.FontFace = Font.new("rbxasset://fonts/families/Nunito.json", Enum.FontWeight.SemiBold, Enum.FontStyle.Normal)
+		ChipLabel.TextSize = 18
 		ChipLabel.RichText = true
 		ChipLabel.TextColor3 = Theme.GetPalette().Text
 		ChipLabel.TextXAlignment = Enum.TextXAlignment.Left
 		ChipLabel.TextTruncate = Enum.TextTruncate.AtEnd
 		ChipLabel.AnchorPoint = Vector2.new(0, 0.5)
-		ChipLabel.Position = UDim2.new(0, 10, 0.5, 0)
-		ChipLabel.Size = UDim2.new(1, -30, 0, 16)
+		ChipLabel.Position = UDim2.new(0, 13, 0.5, 0)
+		ChipLabel.Size = UDim2.new(1, -38, 0, 20)
 		ChipLabel.ZIndex = 4
 		ChipLabel.Parent = Chip
 
@@ -13873,19 +19838,22 @@ return LPH_JIT_MAX(function()
 		Glyph.BackgroundTransparency = 1
 		Glyph.BorderSizePixel = 0
 		Glyph.AnchorPoint = Vector2.new(1, 0.5)
-		Glyph.Position = UDim2.new(1, -8, 0.5, 0)
-		Glyph.Size = UDim2.fromOffset(12, 10)
+		Glyph.Position = UDim2.new(1, -10, 0.5, 0)
+		Glyph.Size = UDim2.fromOffset(16, 16)
 		Glyph.ZIndex = 4
 		Glyph.Parent = Chip
 
 		local Bars = {}
 
-		for index = 1, 3 do
+		for index = 1, 2 do
 			local Bar = Instance.new("Frame")
-			Bar.BackgroundColor3 = Theme.GetPalette().Text
+			Bar.BackgroundColor3 = Color3.fromRGB(255, 240, 240)
+			Bar.BackgroundTransparency = 0.38
 			Bar.BorderSizePixel = 0
-			Bar.Size = UDim2.new(1, 0, 0, 1)
-			Bar.Position = UDim2.new(0, 0, 0, (index - 1) * 4)
+			Bar.AnchorPoint = Vector2.new(0.5, 0.5)
+			Bar.Size = UDim2.fromOffset(6.5, 2)
+			Bar.Position = UDim2.new(0, index == 1 and 5.8 or 10.2, 0.5, 0)
+			Bar.Rotation = index == 1 and 45 or -45
 			Bar.ZIndex = 4
 			Bar.Parent = Glyph
 
@@ -13900,12 +19868,12 @@ return LPH_JIT_MAX(function()
 		Menu.Name = "Menu"
 		Menu.Visible = false
 		Menu.AnchorPoint = Vector2.new(1, 0)
-		Menu.BackgroundColor3 = Theme.GetPalette().Navigation
-		Menu.BackgroundTransparency = 0
+		Menu.BackgroundColor3 = Theme.GetPalette().Popover or Theme.GetPalette().Navigation
+		Menu.BackgroundTransparency = 0.05
 		Menu.BorderSizePixel = 0
 		Menu.ClipsDescendants = true
 		Menu.Position = UDim2.fromOffset(0, 0)
-		Menu.Size = UDim2.fromOffset(160, OptionHeight + MenuPad)
+		Menu.Size = UDim2.fromOffset(Rows.ActionRowFieldControlWidth, OptionHeight + MenuPad)
 		Menu.ZIndex = 50
 		Menu.Active = true
 
@@ -13923,16 +19891,47 @@ return LPH_JIT_MAX(function()
 
 		Menu.Parent = MenuOverlay or Row
 
+		-- Glass: the world behind the sheet is blurred with the same Acrylic plates as the window,
+		-- with a soft accent wash in the top-left corner. Roblox cannot blur GUI under the sheet,
+		-- so the fill stays near-solid (0.06 with blur, 0.03 without) and the window never shows through.
+		local MenuBlur = Helpers.Acrylic.Attach(Menu, function()
+			return 14
+		end)
+
+		local MenuTint = Instance.new("Frame")
+		MenuTint.Name = "Tint"
+		MenuTint.Active = false
+		MenuTint.BackgroundColor3 = AccentColor()
+		MenuTint.BorderSizePixel = 0
+		MenuTint.Size = UDim2.fromScale(1, 1)
+		MenuTint.ZIndex = 5
+		MenuTint.Parent = Menu
+
+		local MenuTintCorner = Instance.new("UICorner")
+		MenuTintCorner.CornerRadius = UDim.new(0, 14)
+		MenuTintCorner.Parent = MenuTint
+
+		local MenuTintGradient = Instance.new("UIGradient")
+		MenuTintGradient.Rotation = 35
+		MenuTintGradient.Transparency = NumberSequence.new({
+			NumberSequenceKeypoint.new(0, 0.84),
+			NumberSequenceKeypoint.new(0.55, 1),
+			NumberSequenceKeypoint.new(1, 1),
+		})
+		MenuTintGradient.Parent = MenuTint
+
 		local MenuCorner = Instance.new("UICorner")
-		MenuCorner.CornerRadius = UDim.new(0, 6)
+		MenuCorner.CornerRadius = UDim.new(0, 14)
 		MenuCorner.Parent = Menu
 
 		local MenuStroke = Instance.new("UIStroke")
-		MenuStroke.Color = Theme.GetPalette().SectionStroke
+		MenuStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+		MenuStroke.Color = Color3.new(1, 1, 1)
+		MenuStroke.Transparency = 0.90
 		MenuStroke.Thickness = 1
 		MenuStroke.Parent = Menu
 
-		local HeaderHeight = 24
+		local HeaderHeight = 32
 
 		local MenuHeader = Instance.new("TextLabel")
 		MenuHeader.Name = "Header"
@@ -13940,14 +19939,74 @@ return LPH_JIT_MAX(function()
 		MenuHeader.FontFace = ChipLabel.FontFace
 		MenuHeader.Text = config.Text or "Dropdown"
 		MenuHeader.RichText = true
-		MenuHeader.TextSize = 13
+		MenuHeader.TextSize = 15
 		MenuHeader.TextColor3 = Theme.GetPalette().Muted
 		MenuHeader.TextXAlignment = Enum.TextXAlignment.Left
 		MenuHeader.TextTruncate = Enum.TextTruncate.AtEnd
-		MenuHeader.Position = UDim2.new(0, 10, 0, 6)
-		MenuHeader.Size = UDim2.new(1, -20, 0, 16)
+		MenuHeader.Position = UDim2.new(0, 12, 0, 6)
+		MenuHeader.Size = UDim2.new(1, -24, 0, 18)
 		MenuHeader.ZIndex = 7
 		MenuHeader.Parent = Menu
+
+		local MenuSearch = Instance.new("TextBox")
+		MenuSearch.Name = "Search"
+		MenuSearch.BackgroundTransparency = 1
+		MenuSearch.BorderSizePixel = 0
+		MenuSearch.ClearTextOnFocus = false
+		MenuSearch.FontFace = Font.new("rbxasset://fonts/families/Nunito.json", Enum.FontWeight.SemiBold, Enum.FontStyle.Normal)
+		MenuSearch.PlaceholderText = "Search..."
+		MenuSearch.Text = ""
+		MenuSearch.TextSize = 15
+		MenuSearch.TextXAlignment = Enum.TextXAlignment.Left
+		MenuSearch.TextTruncate = Enum.TextTruncate.AtEnd
+		MenuSearch.Position = UDim2.new(0, 36, 0, 5)
+		MenuSearch.Size = UDim2.new(1, -50, 0, 28)
+		MenuSearch.Visible = false
+		MenuSearch.ZIndex = 7
+		MenuSearch.Parent = Menu
+
+		local MenuSearchIcon = Instance.new("ImageLabel")
+		MenuSearchIcon.Name = "SearchIcon"
+		MenuSearchIcon.BackgroundTransparency = 1
+		MenuSearchIcon.Image = MenuIcons.Search
+		MenuSearchIcon.AnchorPoint = Vector2.new(0, 0.5)
+		MenuSearchIcon.Position = UDim2.new(0, 15, 0, 19)
+		MenuSearchIcon.Size = UDim2.fromOffset(14, 14)
+		MenuSearchIcon.Visible = false
+		MenuSearchIcon.ZIndex = 7
+		MenuSearchIcon.Parent = Menu
+
+		-- Kept for scripts that look it up; the soft list uses a flat search bar, so it stays hidden.
+		local MenuSearchPill = Instance.new("Frame")
+		MenuSearchPill.Name = "SearchPill"
+		MenuSearchPill.BackgroundColor3 = Color3.new(1, 1, 1)
+		MenuSearchPill.BackgroundTransparency = 0.95
+		MenuSearchPill.BorderSizePixel = 0
+		MenuSearchPill.Position = UDim2.new(0, 8, 0, 8)
+		MenuSearchPill.Size = UDim2.new(1, -16, 0, 30)
+		MenuSearchPill.Visible = false
+		MenuSearchPill.ZIndex = 6
+		MenuSearchPill.Parent = Menu
+
+		local MenuSearchPillCorner = Instance.new("UICorner")
+		MenuSearchPillCorner.CornerRadius = UDim.new(1, 0)
+		MenuSearchPillCorner.Parent = MenuSearchPill
+
+		local MenuSearchPillStroke = Instance.new("UIStroke")
+		MenuSearchPillStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+		MenuSearchPillStroke.Color = Color3.new(1, 1, 1)
+		MenuSearchPillStroke.Transparency = 0.93
+		MenuSearchPillStroke.Parent = MenuSearchPill
+
+		local MenuDivider = Instance.new("Frame")
+		MenuDivider.Name = "Divider"
+		MenuDivider.BackgroundColor3 = Color3.new(1, 1, 1)
+		MenuDivider.BackgroundTransparency = 0.93
+		MenuDivider.BorderSizePixel = 0
+		MenuDivider.Size = UDim2.new(1, 0, 0, 1)
+		MenuDivider.ZIndex = 7
+		MenuDivider.Parent = Menu
+
 
 		local Scroll = Instance.new("ScrollingFrame")
 		Scroll.Name = "Options"
@@ -13958,18 +20017,19 @@ return LPH_JIT_MAX(function()
 		Scroll.CanvasSize = UDim2.new()
 		Scroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
 		Scroll.ScrollBarThickness = 3
+		Scroll.ScrollBarImageTransparency = 0.72
 		Scroll.VerticalScrollBarInset = Enum.ScrollBarInset.None
-		Scroll.ScrollBarImageColor3 = Theme.GetPalette().Muted
+		Scroll.ScrollBarImageColor3 = Color3.new(1, 1, 1)
 		Scroll.ScrollingDirection = Enum.ScrollingDirection.Y
 		Scroll.Active = true
 		Scroll.ZIndex = 6
 		Scroll.Parent = Menu
 
 		local ScrollPad = Instance.new("UIPadding")
-		ScrollPad.PaddingTop = UDim.new(0, 4)
-		ScrollPad.PaddingBottom = UDim.new(0, 4)
-		ScrollPad.PaddingLeft = UDim.new(0, 4)
-		ScrollPad.PaddingRight = UDim.new(0, 4)
+		ScrollPad.PaddingTop = UDim.new(0, 6)
+		ScrollPad.PaddingBottom = UDim.new(0, 6)
+		ScrollPad.PaddingLeft = UDim.new(0, 6)
+		ScrollPad.PaddingRight = UDim.new(0, 6)
 		ScrollPad.Parent = Scroll
 
 		local List = Instance.new("UIListLayout")
@@ -14033,14 +20093,14 @@ return LPH_JIT_MAX(function()
 		local Measure = function(text)
 			local Plain = string.gsub(text, "<.->", "")
 			local Ok, Width = pcall(function()
-				return TextService:GetTextSize(Plain, 14, Enum.Font.SourceSansSemibold, Vector2.new(2000, 20)).X
+				return TextService:GetTextSize(Plain, 17, Enum.Font.Nunito, Vector2.new(2000, 24)).X
 			end)
 
 			if Ok and type(Width) == "number" then
-				return Width
+				return math.ceil(Width * 1.1) + 2
 			end
 
-			return #text * 7
+			return #text * 9
 		end
 
 		local ChipCaption = function()
@@ -14075,7 +20135,7 @@ return LPH_JIT_MAX(function()
 		end
 
 		local SyncTitle = function()
-			ApplyActionRowTitleLabel(TitleLabel, config.Text or "Dropdown", ActionRowTitleRightInset + Chip.Size.X.Offset + 8)
+			Rows.ApplyActionRowTitleLabel(TitleLabel, config.Text or "Dropdown", Rows.ActionRowTitleRightInset + Chip.Size.X.Offset + 8)
 			TitleLabel.TextColor3 = Theme.GetPalette().Text
 		end
 
@@ -14083,38 +20143,88 @@ return LPH_JIT_MAX(function()
 			local Caption = ChipCaption()
 
 			ChipLabel.Text = Caption
-			Chip.Size = UDim2.fromOffset(math.clamp(Measure(Caption) + 40, 96, 200), 28)
+			if Caption == "None" then
+				ChipLabel.TextColor3 = Color3.fromRGB(255, 235, 235)
+				ChipLabel.TextTransparency = 0.62
+			else
+				ChipLabel.TextColor3 = Theme.GetPalette().Text
+				ChipLabel.TextTransparency = 0
+			end
+			Chip.Size = UDim2.fromOffset(Rows.ActionRowFieldControlWidth, 34)
 			SyncTitle()
 		end
+
+		local OptFontIdle = Font.new("rbxasset://fonts/families/Nunito.json", Enum.FontWeight.SemiBold, Enum.FontStyle.Normal)
+		local OptFontSel = Font.new("rbxasset://fonts/families/Nunito.json", Enum.FontWeight.Bold, Enum.FontStyle.Normal)
 
 		local ApplyTheme = function()
 			local Palette = Theme.GetPalette()
 
 			local Accent = AccentColor()
 
-			Chip.BackgroundColor3 = Palette.Control
-			Chip.BackgroundTransparency = 0.6
-			ChipStroke.Color = Accent
-			ChipStroke.Transparency = Menu.Visible and 0 or 1
-			Menu.BackgroundColor3 = Palette.Navigation
-			Menu.BackgroundTransparency = 0
-			MenuStroke.Color = Palette.SectionStroke
-			MenuHeader.TextColor3 = Palette.Muted
+			Chip.BackgroundColor3 = Color3.new(1, 1, 1)
+			Chip.BackgroundTransparency = Menu.Visible and 0.90 or 0.93
+			ChipStroke.Color = Color3.new(1, 1, 1)
+			ChipStroke.Transparency = Menu.Visible and 0.86 or 0.93
+			Menu.BackgroundColor3 = Palette.Popover or Palette.Navigation
+			Menu.BackgroundTransparency = Theme.GetBlur() and 0.06 or 0.03
+			MenuBlur.SetEnabled(Menu.Visible and Theme.GetBlur())
+			MenuTint.BackgroundColor3 = Accent
+			MenuStroke.Color = Color3.new(1, 1, 1)
+			MenuStroke.Transparency = 0.90
+			MenuHeader.TextColor3 = Color3.fromRGB(255, 235, 235)
+			MenuHeader.TextTransparency = 0.60
+			MenuSearch.TextColor3 = Palette.Text
+			MenuSearch.PlaceholderColor3 = Color3.fromRGB(165, 148, 152)
+			MenuSearchIcon.ImageColor3 = Color3.fromRGB(255, 235, 235)
+			MenuSearchIcon.ImageTransparency = 0.60
 			TitleLabel.TextColor3 = Palette.Text
-			ChipLabel.TextColor3 = Palette.Text
-			Scroll.ScrollBarImageColor3 = Palette.Muted
+			if ChipLabel.Text == "None" then
+				ChipLabel.TextColor3 = Color3.fromRGB(255, 235, 235)
+				ChipLabel.TextTransparency = 0.62
+			else
+				ChipLabel.TextColor3 = Palette.Text
+				ChipLabel.TextTransparency = 0
+			end
+			Scroll.ScrollBarImageColor3 = Color3.new(1, 1, 1)
+			SmoothTween(Glyph, EaseSmooth, { Rotation = Menu.Visible and 180 or 0 })
 
 			for index = 1, #Bars do
-				Bars[index].BackgroundColor3 = Menu.Visible and Accent or Palette.Text
+				Bars[index].BackgroundColor3 = Color3.fromRGB(255, 240, 240)
+				Bars[index].BackgroundTransparency = Menu.Visible and 0.15 or 0.38
 			end
 
 			for index = 1, #Object.Rows do
 				local Entry = Object.Rows[index]
 				local Selected = config.Options[Entry.Name] == true
 
-				Entry.Button.BackgroundColor3 = Accent
-				Entry.Button.BackgroundTransparency = Selected and 0 or 1
-				Entry.NameLabel.TextColor3 = Selected and Color3.fromRGB(255, 255, 255) or Palette.Text
+				-- Soft list: idle rows have no fill or outline; the chosen row is a red glass wash.
+				Entry.Button.BackgroundColor3 = Selected and Accent or Color3.new(1, 1, 1)
+				Entry.Button.BackgroundTransparency = Selected and 0.83 or 1
+
+				if Entry.Stroke then
+					Entry.Stroke.Color = Accent
+					Entry.Stroke.Transparency = Selected and 0.72 or 1
+				end
+
+				Entry.NameLabel.Position = UDim2.new(0, 11, 0.5, 0)
+
+				if Entry.SuffixLabel and Entry.NameWidth then
+					Entry.SuffixLabel.Position = UDim2.new(0, 11 + Entry.NameWidth + 8, 0.5, 0)
+				end
+				Entry.NameLabel.FontFace = Selected and OptFontSel or OptFontIdle
+				Entry.NameLabel.TextColor3 = Selected and Color3.fromRGB(255, 255, 255) or Color3.fromRGB(255, 240, 240)
+				Entry.NameLabel.TextTransparency = Selected and 0 or 0.32
+
+				if Entry.Check then
+					Entry.Check.Visible = Selected
+
+					for _, Stroke in Entry.Check:GetChildren() do
+						if Stroke:IsA("Frame") then
+							Stroke.BackgroundColor3 = Accent:Lerp(Color3.new(1, 1, 1), 0.35)
+						end
+					end
+				end
 
 				if Entry.SuffixLabel then
 					Entry.SuffixLabel.TextColor3 = Selected and Color3.fromRGB(255, 255, 255) or Palette.Muted
@@ -14128,7 +20238,7 @@ return LPH_JIT_MAX(function()
 			for index = 1, #names do
 				local Name = names[index]
 				local Suffix = SuffixFor(Name)
-				local TextWidth = Measure(Name) + 36
+				local TextWidth = Measure(Name) + 52
 
 				if Suffix then
 					TextWidth += Measure(Suffix) + 12
@@ -14139,13 +20249,25 @@ return LPH_JIT_MAX(function()
 				end
 			end
 
-			Width = math.clamp(Width + 16, 148, 320)
+			Width = math.clamp(Width + 14, Rows.ActionRowFieldControlWidth, 290)
 
 			local Count = #names
+			local Searchable = Count >= 5
+			HeaderHeight = Searchable and 38 or 30
+			MenuHeader.Visible = not Searchable
+			MenuSearch.Visible = Searchable
+			MenuSearchIcon.Visible = Searchable
+			MenuSearchPill.Visible = false
+			MenuDivider.Visible = true
+			MenuDivider.Position = UDim2.new(0, 0, 0, HeaderHeight - 1)
+			Scroll.Position = UDim2.new(0, 0, 0, HeaderHeight)
+			Scroll.Size = UDim2.new(1, 0, 1, -HeaderHeight)
+
 			local Content = MenuPad + Count * OptionHeight + math.max(Count - 1, 0) * OptionGap
 			local ListHeight = math.min(math.max(Content, OptionHeight + MenuPad), MaxHeight)
 			local Height = HeaderHeight + ListHeight
 
+			MenuTargetHeight = Height
 			Menu.Size = UDim2.fromOffset(Width, Height)
 			Scroll.ScrollingEnabled = Content > ListHeight + 1
 		end
@@ -14171,7 +20293,7 @@ return LPH_JIT_MAX(function()
 
 			if not config.MultiSelect then
 				if enabled then
-					StateSet(config.StateKey, "SelectedOption", name)
+					Persist.StateSet(config.StateKey, "SelectedOption", name)
 				end
 
 				return
@@ -14188,14 +20310,14 @@ return LPH_JIT_MAX(function()
 				end
 			end
 
-			StateSet(config.StateKey, "SelectedOptions", Selected)
+			Persist.StateSet(config.StateKey, "SelectedOptions", Selected)
 		end
 
 		local Fire = function(name, enabled)
 			WriteSelection(name, enabled)
 
 			if config.Callback then
-				task.spawn(config.Callback, name, enabled, config.Options)
+				task.spawn(config.Callback or NoCallback, name, enabled, config.Options)
 			end
 		end
 
@@ -14212,7 +20334,7 @@ return LPH_JIT_MAX(function()
 			local Camera = workspace.CurrentCamera
 			local Viewport = Camera and Camera.ViewportSize or Vector2.new(1280, 720)
 			local Pad = 8
-			local Gap = 12
+			local Gap = 6
 			local MaxWidth = math.max(120, Viewport.X - Pad * 2)
 			local Width = math.min(Menu.Size.X.Offset, MaxWidth)
 			local Height = Menu.Size.Y.Offset
@@ -14246,11 +20368,13 @@ return LPH_JIT_MAX(function()
 
 		Object.CloseMenu = function(self)
 			Menu.Visible = false
+			MenuBlur.SetEnabled(false)
+			MenuSearch.Text = ""
 			StopFollow()
 			ApplyTheme()
 
-			if OpenMiniDropdown == self then
-				OpenMiniDropdown = nil
+			if Helpers.OpenMiniDropdown == self then
+				Helpers.OpenMiniDropdown = nil
 			end
 		end
 
@@ -14259,14 +20383,31 @@ return LPH_JIT_MAX(function()
 				return
 			end
 
-			if OpenMiniDropdown and OpenMiniDropdown ~= self and OpenMiniDropdown.CloseMenu then
-				OpenMiniDropdown:CloseMenu()
+			if Helpers.OpenMiniDropdown and Helpers.OpenMiniDropdown ~= self and Helpers.OpenMiniDropdown.CloseMenu then
+				Helpers.OpenMiniDropdown:CloseMenu()
 			end
 
+			local TargetW = Menu.Size.X.Offset
+			local TargetH = MenuTargetHeight
+			if TargetH < 24 then
+				TargetH = Menu.Size.Y.Offset
+			end
+
+			Menu.Size = UDim2.fromOffset(TargetW, TargetH)
 			Menu.Visible = true
 			ApplyTheme()
 			PlaceMenu()
-			OpenMiniDropdown = self
+
+			local StartH = math.max(24, math.floor(TargetH * 0.84))
+			Menu.Size = UDim2.fromOffset(TargetW, StartH)
+			Menu.BackgroundTransparency = 0.25
+			MenuBlur.SetEnabled(Theme.GetBlur())
+			SmoothTween(Menu, EaseSmooth, {
+				Size = UDim2.fromOffset(TargetW, TargetH),
+				BackgroundTransparency = Theme.GetBlur() and 0.06 or 0.03,
+			})
+
+			Helpers.OpenMiniDropdown = self
 			StopFollow()
 			FollowMenu = RunService.PreRender:Connect(function()
 				if not Menu.Visible or not Chip.Parent then
@@ -14277,6 +20418,19 @@ return LPH_JIT_MAX(function()
 				PlaceMenu()
 			end)
 		end
+
+		Object.Signals[#Object.Signals + 1] = Chip.MouseEnter:Connect(function()
+			if config.Locked then
+				return
+			end
+			SmoothTween(Chip, EaseFast, { BackgroundTransparency = 0.89 })
+			SmoothTween(ChipStroke, EaseFast, { Transparency = 0.84 })
+		end)
+
+		Object.Signals[#Object.Signals + 1] = Chip.MouseLeave:Connect(function()
+			SmoothTween(Chip, EaseFast, { BackgroundTransparency = Menu.Visible and 0.90 or 0.93 })
+			SmoothTween(ChipStroke, EaseFast, { Transparency = Menu.Visible and 0.86 or 0.93 })
+		end)
 
 		Object.Rebuild = function(_)
 			local Names = BuildOrder()
@@ -14294,7 +20448,7 @@ return LPH_JIT_MAX(function()
 				Button.AutoButtonColor = false
 				Button.Active = true
 				Button.Text = ""
-				Button.BackgroundColor3 = ControlColor()
+				Button.BackgroundColor3 = Color3.new(1, 1, 1)
 				Button.BackgroundTransparency = 1
 				Button.BorderSizePixel = 0
 				Button.LayoutOrder = index
@@ -14303,21 +20457,50 @@ return LPH_JIT_MAX(function()
 				Button.Parent = Scroll
 
 				local Corner = Instance.new("UICorner")
-				Corner.CornerRadius = UDim.new(0, 4)
+				Corner.CornerRadius = UDim.new(0, 9)
 				Corner.Parent = Button
+
+				local RowStroke = Instance.new("UIStroke")
+				RowStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+				RowStroke.Color = Color3.new(1, 1, 1)
+				RowStroke.Transparency = 1
+				RowStroke.Parent = Button
+
+				local Check = Instance.new("Frame")
+				Check.Name = "Check"
+				Check.BackgroundTransparency = 1
+				Check.AnchorPoint = Vector2.new(1, 0.5)
+				Check.Position = UDim2.new(1, -10, 0.5, 0)
+				Check.Size = UDim2.fromOffset(14, 14)
+				Check.Visible = false
+				Check.ZIndex = 8
+				Check.Parent = Button
+
+				for StrokeIndex = 1, 2 do
+					local Stroke = Instance.new("Frame")
+					Stroke.BorderSizePixel = 0
+					Stroke.AnchorPoint = Vector2.new(0, 0)
+					Stroke.BackgroundColor3 = AccentSecond()
+					Stroke.Size = StrokeIndex == 1 and UDim2.fromOffset(6, 2) or UDim2.fromOffset(11, 2)
+					Stroke.Position = StrokeIndex == 1 and UDim2.fromOffset(1, 8) or UDim2.fromOffset(3, 6)
+					Stroke.Rotation = StrokeIndex == 1 and 45 or -50
+					Stroke.ZIndex = 8
+					Stroke.Parent = Check
+				end
+
 
 				local NameLabel = Instance.new("TextLabel")
 				NameLabel.BackgroundTransparency = 1
-				NameLabel.FontFace = ChipLabel.FontFace
+				NameLabel.FontFace = OptFontIdle
 				NameLabel.Text = Name
 				NameLabel.RichText = true
-				NameLabel.TextSize = 14
+				NameLabel.TextSize = 16
 				NameLabel.TextXAlignment = Enum.TextXAlignment.Left
 				NameLabel.TextTruncate = Enum.TextTruncate.AtEnd
 				NameLabel.AnchorPoint = Vector2.new(0, 0.5)
 				local NameWidth = Measure(Name)
 				local SuffixWidth = Suffix and Measure(Suffix) or 0
-				local Inner = math.max(Menu.Size.X.Offset - 28, 48)
+				local Inner = math.max(Menu.Size.X.Offset - 58, 48)
 				local NameBudget = Inner
 
 				if Suffix then
@@ -14326,8 +20509,8 @@ return LPH_JIT_MAX(function()
 
 				NameWidth = math.min(NameWidth, NameBudget)
 
-				NameLabel.Position = UDim2.new(0, 8, 0.5, 0)
-				NameLabel.Size = UDim2.fromOffset(NameWidth, 16)
+				NameLabel.Position = UDim2.new(0, 11, 0.5, 0)
+				NameLabel.Size = UDim2.fromOffset(NameWidth, 20)
 				NameLabel.ZIndex = 8
 				NameLabel.Parent = Button
 
@@ -14344,7 +20527,7 @@ return LPH_JIT_MAX(function()
 					SuffixLabel.TextXAlignment = Enum.TextXAlignment.Left
 					SuffixLabel.TextTruncate = Enum.TextTruncate.AtEnd
 					SuffixLabel.AnchorPoint = Vector2.new(0, 0.5)
-					SuffixLabel.Position = UDim2.new(0, 8 + NameWidth + 8, 0.5, 0)
+					SuffixLabel.Position = UDim2.new(0, 11 + NameWidth + 8, 0.5, 0)
 					SuffixLabel.Size = UDim2.fromOffset(math.min(SuffixWidth, math.max(Inner - NameWidth - 8, 24)), 16)
 					SuffixLabel.ZIndex = 8
 					SuffixLabel.Parent = Button
@@ -14355,7 +20538,27 @@ return LPH_JIT_MAX(function()
 					Button = Button,
 					NameLabel = NameLabel,
 					SuffixLabel = SuffixLabel,
+					Check = Check,
+					Stroke = RowStroke,
+					NameWidth = NameWidth,
 				}
+
+				Object.Signals[#Object.Signals + 1] = Button.MouseEnter:Connect(function()
+					if config.Locked or config.Options[Name] == true then
+						return
+					end
+					Button.BackgroundColor3 = Color3.new(1, 1, 1)
+					SmoothTween(Button, EaseFast, { BackgroundTransparency = 0.945 })
+					SmoothTween(NameLabel, EaseFast, { TextColor3 = Theme.GetPalette().Text, TextTransparency = 0 })
+				end)
+
+				Object.Signals[#Object.Signals + 1] = Button.MouseLeave:Connect(function()
+					if config.Options[Name] == true then
+						return
+					end
+					SmoothTween(Button, EaseFast, { BackgroundTransparency = 1 })
+					SmoothTween(NameLabel, EaseFast, { TextColor3 = Color3.fromRGB(255, 240, 240), TextTransparency = 0.32 })
+				end)
 
 				for _, signal in { ClickEvent(Button, function()
 					if config.Locked then
@@ -14369,7 +20572,7 @@ return LPH_JIT_MAX(function()
 						config.Options[Name] = Enabled
 						ApplyTheme()
 						PaintChip()
-						Remember(ControlId(config), ChoiceValue(config, config.Options))
+						Persist.Remember(Persist.ControlId(config), Persist.ChoiceValue(config, config.Options))
 						Fire(Name, Enabled)
 						return
 					end
@@ -14381,7 +20584,7 @@ return LPH_JIT_MAX(function()
 					ApplyTheme()
 					PaintChip()
 					Object:CloseMenu()
-					Remember(ControlId(config), ChoiceValue(config, config.Options))
+					Persist.Remember(Persist.ControlId(config), Persist.ChoiceValue(config, config.Options))
 					Fire(Name, true)
 				end) } do
 					Object.Signals[#Object.Signals + 1] = signal
@@ -14391,6 +20594,26 @@ return LPH_JIT_MAX(function()
 			PaintChip()
 			ApplyTheme()
 		end
+
+		for _, signal in { MenuSearch:GetPropertyChangedSignal("Text"):Connect(function()
+			local Query = string.lower(MenuSearch.Text)
+
+			for index = 1, #Object.Rows do
+				local Entry = Object.Rows[index]
+				local Plain = string.lower((string.gsub(Entry.Name, "<.->", "")))
+				local Suffix = SuffixFor(Entry.Name)
+				local Match = Query == "" or string.find(Plain, Query, 1, true) ~= nil
+
+				if not Match and Suffix then
+					Match = string.find(string.lower((string.gsub(Suffix, "<.->", ""))), Query, 1, true) ~= nil
+				end
+
+				Entry.Button.Visible = Match
+			end
+		end) } do
+			Object.Signals[#Object.Signals + 1] = signal
+		end
+
 
 		Object.SetSelected = function(_, optionName, fireCallback)
 			if config.Options[optionName] == nil then
@@ -14407,7 +20630,7 @@ return LPH_JIT_MAX(function()
 
 			ApplyTheme()
 			PaintChip()
-			Remember(ControlId(config), ChoiceValue(config, config.Options))
+			Persist.Remember(Persist.ControlId(config), Persist.ChoiceValue(config, config.Options))
 
 			if fireCallback == false then
 				WriteSelection(optionName, true)
@@ -14418,7 +20641,7 @@ return LPH_JIT_MAX(function()
 		end
 
 		Object.Get = function()
-			return ChoiceValue(config, config.Options)
+			return Persist.ChoiceValue(config, config.Options)
 		end
 
 		Object.UpdateOptions = function(_, newOptions, replace, suffixes)
@@ -14460,7 +20683,7 @@ return LPH_JIT_MAX(function()
 
 			if type(config.StateKey) == "string" then
 				if config.MultiSelect then
-					local Saved = StateGet(config.StateKey, "SelectedOptions")
+					local Saved = Persist.StateGet(config.StateKey, "SelectedOptions")
 
 					if type(Saved) == "table" then
 						local Count = #Saved
@@ -14482,7 +20705,7 @@ return LPH_JIT_MAX(function()
 						end
 					end
 				else
-					local Saved = StateGet(config.StateKey, "SelectedOption")
+					local Saved = Persist.StateGet(config.StateKey, "SelectedOption")
 
 					if type(Saved) == "string" and config.Options[Saved] ~= nil then
 						for option in next, config.Options do
@@ -14550,18 +20773,19 @@ return LPH_JIT_MAX(function()
 		Object.Signals[#Object.Signals + 1] = Row.Destroying:Connect(function()
 			DisconnectTheme()
 
-			if OpenMiniDropdown == Object then
-				OpenMiniDropdown = nil
+			if Helpers.OpenMiniDropdown == Object then
+				Helpers.OpenMiniDropdown = nil
 			end
 
 			StopFollow()
+			MenuBlur.Destroy()
 
 			if Menu.Parent then
 				Menu:Destroy()
 			end
 		end)
 
-		AttachActionLock(Object, config, nil, function()
+		Rows.AttachActionLock(Object, config, nil, function()
 			return { Chip }
 		end, Row)
 
@@ -14578,7 +20802,8 @@ return LPH_JIT_MAX(function()
 		end
 
 		Object:Rebuild()
-		BindOwnHoverDescription(LabelObject, Row, config)
+		Rows.AttachActionRowDescription(Object, Row, TitleLabel, config)
+		Helpers.BindOwnHoverDescription(LabelObject, Row, config)
 		LabelObject:AddAction(Row)
 
 		return Object
@@ -14593,15 +20818,15 @@ return LPH_JIT_MAX(function()
 		table.insert(self.Actions, Object)
 
 		local Parent = self.References["Actions"]
-		local ParagraphInsetX = 12
-		local HorizontalMargin = 12
+		local ParagraphInsetX = 16
+		local HorizontalMargin = 16
 
 		local Row = Instance.new("Frame")
 		Row.Name = "ActionSeparator"
 		Row.Visible = self.ParentObject.config.IsSelected
 		Row.BackgroundTransparency = 1
 		Row.BorderSizePixel = 0
-		Row.LayoutOrder = ResolveActionsLayoutOrder(Object, config, Parent)
+		Row.LayoutOrder = Rows.ResolveActionsLayoutOrder(Object, config, Parent)
 		Row.Size = UDim2.new(1, 0, 0, 17)
 		Row.Parent = Parent
 
@@ -14609,7 +20834,7 @@ return LPH_JIT_MAX(function()
 		Line.Name = "Line"
 		Line.AnchorPoint = Vector2.new(0, 0.5)
 		Line.BackgroundColor3 = Theme.GetPalette().SectionStroke
-		Theme.Listen(function()
+		ThemeListenFor(Object, function()
 			Line.BackgroundColor3 = Theme.GetPalette().SectionStroke
 		end)
 		Line.BackgroundTransparency = 0.1
@@ -14620,7 +20845,7 @@ return LPH_JIT_MAX(function()
 
 		Object.ParentObject = self
 		Object.References = { Row, Line }
-		Object.Signals = {}
+		Object.Signals = rawget(Object, "Signals") or {} -- keeps the theme listener added above
 		Object.Threads = {}
 		Object.Offset = 17
 
@@ -14628,7 +20853,7 @@ return LPH_JIT_MAX(function()
 			Object:RemoveAction(Row)
 		end
 
-		BindOwnHoverDescription(self, Row, config)
+		Helpers.BindOwnHoverDescription(self, Row, config)
 		self:AddAction(Row)
 
 		if self.UpdateState then
@@ -14647,8 +20872,8 @@ return LPH_JIT_MAX(function()
 		table.insert(self.Actions, Object)
 
 		local Parent = self.References["Actions"]
-		local ParagraphInsetX = 12
-		local HorizontalMargin = 12
+		local ParagraphInsetX = 16
+		local HorizontalMargin = 16
 		local ParagraphPaddingTop = 2
 		local ParagraphPaddingBottom = 8
 
@@ -14657,17 +20882,17 @@ return LPH_JIT_MAX(function()
 		Row.Visible = self.ParentObject.config.IsSelected
 		Row.BackgroundTransparency = 1
 		Row.BorderSizePixel = 0
-		Row.LayoutOrder = ResolveActionsLayoutOrder(Object, config, Parent)
+		Row.LayoutOrder = Rows.ResolveActionsLayoutOrder(Object, config, Parent)
 		Row.Size = UDim2.new(1, 0, 0, 20)
 		Row.Parent = Parent
 
 		local Body = Instance.new("TextLabel")
 		Body.Name = "Body"
-		Body.FontFace = Font.new("rbxasset://fonts/families/SourceSansPro.json", Enum.FontWeight.Regular, Enum.FontStyle.Normal)
+		Body.FontFace = Font.new("rbxasset://fonts/families/Nunito.json", Enum.FontWeight.SemiBold, Enum.FontStyle.Normal)
 		Body.Text = config.Text or config.Description or ""
 		Body.RichText = true
 		Body.TextColor3 = Theme.GetPalette().Muted
-		Theme.Listen(function()
+		ThemeListenFor(Object, function()
 			Body.TextColor3 = Theme.GetPalette().Muted
 		end)
 		Body.TextSize = 14
@@ -14682,7 +20907,7 @@ return LPH_JIT_MAX(function()
 
 		Object.ParentObject = self
 		Object.References = { Row, Body }
-		Object.Signals = {}
+		Object.Signals = rawget(Object, "Signals") or {} -- keeps the theme listener added above
 		Object.Threads = {}
 		Object.Offset = 20
 
@@ -14718,50 +20943,62 @@ return LPH_JIT_MAX(function()
 
 		Object.Signals[#Object.Signals + 1] = Body:GetPropertyChangedSignal("TextBounds"):Connect(SyncParagraphLayout)
 
-		BindOwnHoverDescription(self, Row, config)
+		Helpers.BindOwnHoverDescription(self, Row, config)
 		self:AddAction(Row)
 		task.defer(SyncParagraphLayout)
 
 		return Object
 	end
 	
+	-- Every list a node can hold children in. A sub-tab has both Actions (always empty) and Labels,
+	-- so all of them are walked, not just the first one found.
+	Helpers.ChildListKeys = { "Actions", "Labels", "SectionOptions", "Sections", "Tabs", "Windows" }
+
 	Library.Destroy = function(self)
+		-- a second Destroy (or a parent's, after this node was destroyed on its own) is a no-op, so
+		-- CleanUp can't run twice and unregister a newer control's keybind with the same id
+		if rawget(self, "__Destroyed") then
+			return
+		end
+
+		rawset(self, "__Destroyed", true)
+
 		local CleanUp = rawget(self, "CleanUp")
-	
+
 		if CleanUp then
 			self:CleanUp()
 		end
-	
-		local ObjectTable = rawget(self, "Actions") or rawget(self, "Labels") or rawget(self, "SectionOptions") or rawget(self, "Sections") or rawget(self, "Tabs") or rawget(self, "Windows")
-	
-		if ObjectTable then
-			for _, object in ObjectTable do
-				CleanUp = rawget(object, "CleanUp")
-	
-				if CleanUp then
-					object:CleanUp()
+
+		for _, Key in Helpers.ChildListKeys do
+			local ObjectTable = rawget(self, Key)
+
+			if type(ObjectTable) == "table" then
+				-- each child's Destroy runs its own CleanUp
+				for _, object in table.clone(ObjectTable) do
+					object:Destroy()
 				end
-	
-				object:Destroy()
+
+				table.clear(ObjectTable)
 			end
-	
-			table.clear(ObjectTable)
 		end
-	
-		for _, signal in self.Signals do
+
+		for _, signal in self.Signals or {} do
 			signal:Disconnect()
 		end
 
-		for _, reference in self.References do
-			reference:Destroy()
+		-- References also holds plain tables (a dropdown row's CheckBars); their instances go with the row
+		for _, reference in self.References or {} do
+			if typeof(reference) == "Instance" then
+				reference:Destroy()
+			end
 		end
-	
-		for _, thread in self.Threads do
+
+		for _, thread in self.Threads or {} do
 			pcall(task.cancel, thread)
 		end
 
 		if rawget(self, "Windows") then
-			DisconnectInterfaceConnections()
+			Runtime.DisconnectOwnInterfaceConnections()
 
 			if Library.KeybindForceShutdown then
 				Library.KeybindForceShutdown()
@@ -14771,12 +21008,20 @@ return LPH_JIT_MAX(function()
 		end
 
 		if rawget(self, "Windows") then
-			table.clear(GlobalInstances)
+			table.clear(Runtime.GlobalInstances)
 		end
 	
-		table.clear(self.References)
-		table.clear(self.Signals)
-		table.clear(self.Threads)
+		if self.References then
+			table.clear(self.References)
+		end
+
+		if self.Signals then
+			table.clear(self.Signals)
+		end
+
+		if self.Threads then
+			table.clear(self.Threads)
+		end
 	end
 
 	do
@@ -14875,9 +21120,12 @@ return LPH_JIT_MAX(function()
 				return nil
 			end
 
-			local KeyCode = Enum.KeyCode[name]
+			-- Enum indexing throws for names that aren't key codes (MouseButton1, a typo in a save)
+			local Ok, KeyCode = pcall(function()
+				return Enum.KeyCode[name]
+			end)
 
-			if KeyCode then
+			if Ok and KeyCode then
 				return KeyCode
 			end
 
@@ -14924,7 +21172,7 @@ return LPH_JIT_MAX(function()
 				Strip.AutomaticSize = Enum.AutomaticSize.X
 				Strip.BackgroundTransparency = 1
 				Strip.BorderSizePixel = 0
-				Strip.Position = UDim2.new(1, -12, 0.5, 0)
+				Strip.Position = UDim2.new(1, -Rows.ActionRowTitleRightInset, 0.5, 0)
 				Strip.Size = UDim2.new(0, 0, 1, 0)
 
 				local Layout = Instance.new("UIListLayout")
@@ -14996,10 +21244,10 @@ return LPH_JIT_MAX(function()
 		end
 
 		local KeybindResolveEffectiveKeyName = function(id, keybindOption)
-			local Raw = StateGet(KeybindStorageState, id)
+			local Raw = Persist.StateGet(KeybindStorageState, id)
 
 			if Raw == nil then
-				Raw = Recall("Keybind:" .. id)
+				Raw = Persist.Recall("Keybind:" .. id)
 			end
 
 			if KeybindIsCleared(Raw) then
@@ -15062,15 +21310,15 @@ return LPH_JIT_MAX(function()
 					end
 
 					Binding.KeyName = nil
-					StateSet(KeybindStorageState, bindId, false)
-					Remember("Keybind:" .. bindId, false)
+					Persist.StateSet(KeybindStorageState, bindId, false)
+					Persist.Remember("Keybind:" .. bindId, false)
 				end
 
-				StateSet(KeybindStorageState, id, keyName)
-				Remember("Keybind:" .. id, keyName)
+				Persist.StateSet(KeybindStorageState, id, keyName)
+				Persist.Remember("Keybind:" .. id, keyName)
 			else
-				StateSet(KeybindStorageState, id, false)
-				Remember("Keybind:" .. id, false)
+				Persist.StateSet(KeybindStorageState, id, false)
+				Persist.Remember("Keybind:" .. id, false)
 			end
 
 			local Binding = KeybindBindingsById[id]
@@ -15097,8 +21345,8 @@ return LPH_JIT_MAX(function()
 				return
 			end
 
-			KeybindInputConnection = TrackInterfaceConnection(UserInputService.InputBegan:Connect(function(input)
-				if KeybindInputGuard.IsChatInputFocused() then
+			KeybindInputConnection = Runtime.TrackInterfaceConnection(UserInputService.InputBegan:Connect(function(input)
+				if Runtime.KeybindInputGuard.IsChatInputFocused() then
 					return
 				end
 
@@ -15131,7 +21379,7 @@ return LPH_JIT_MAX(function()
 					return
 				end
 
-				if KeybindInputGuard.IsSuppressed() and (Token == "ButtonR2" or Token == "ButtonL2") then
+				if Runtime.KeybindInputGuard.IsSuppressed() and (Token == "ButtonR2" or Token == "ButtonL2") then
 					return
 				end
 
@@ -15149,72 +21397,91 @@ return LPH_JIT_MAX(function()
 
 		local KeybindApplyChipStyle = function(chip, label, stroke, keyName, listening)
 			local Palette = Theme.GetPalette()
+			local IsNativeTheme = Theme.IsGlass()
 
-			stroke.Color = Palette.SectionStroke
+			stroke.Color = IsNativeTheme and Color3.new(1, 1, 1) or Palette.SectionStroke
 
 			if listening then
 				chip.BackgroundColor3 = KeybindActiveColor()
 				chip.BackgroundTransparency = 0.35
-				stroke.Transparency = 0.4
+				stroke.Color = KeybindActiveColor()
+				stroke.Transparency = 0.35
 				label.Text = "..."
 				label.TextColor3 = Color3.fromRGB(255, 255, 255)
+				label.TextTransparency = 0
 				return
 			end
 
 			if keyName then
-				chip.BackgroundColor3 = KeybindIdleColor()
-				chip.BackgroundTransparency = 0.78
-				stroke.Transparency = 0.55
+				chip.BackgroundColor3 = IsNativeTheme and Color3.new(1, 1, 1) or KeybindIdleColor()
+				chip.BackgroundTransparency = IsNativeTheme and 0.93 or 0.78
+				stroke.Transparency = IsNativeTheme and 0.93 or 0.55
 				label.Text = KeybindFormatDisplayName(keyName)
-				label.TextColor3 = Color3.fromRGB(255, 255, 255)
+				label.TextColor3 = Color3.fromRGB(255, 240, 240)
+				label.TextTransparency = 0.36
 				return
 			end
 
-			chip.BackgroundColor3 = KeybindIdleColor()
-			chip.BackgroundTransparency = 0.88
-			stroke.Transparency = 0.72
+			chip.BackgroundColor3 = IsNativeTheme and Color3.new(1, 1, 1) or KeybindIdleColor()
+			chip.BackgroundTransparency = IsNativeTheme and 0.95 or 0.88
+			stroke.Transparency = IsNativeTheme and 0.94 or 0.72
 			label.Text = "-"
-			label.TextColor3 = Palette.Muted
+			label.TextColor3 = Color3.fromRGB(255, 240, 240)
+			label.TextTransparency = 0.55
 		end
 
 		local KeybindCreateChip = function(parent, layoutOrder, displayText)
-			local TextWidth = math.clamp(#displayText * 7 + 16, 30, 44)
+			local TextWidth = math.clamp(#displayText * 8 + 16, 26, 52)
 
 			local Chip = Instance.new("ImageButton")
 			Chip.AutoButtonColor = false
 			Chip.ImageTransparency = 1
-			Chip.BackgroundColor3 = KeybindIdleColor()
-			Chip.BackgroundTransparency = 0.88
+			Chip.BackgroundColor3 = Color3.new(1, 1, 1)
+			Chip.BackgroundTransparency = 0.93
 			Chip.BorderSizePixel = 0
 			Chip.LayoutOrder = layoutOrder
-			Chip.Size = UDim2.new(0, TextWidth, 0.800000011920929, 0)
+			Chip.Size = UDim2.new(0, TextWidth, 0, 24)
 			Chip.Parent = parent
 
 			local Corner = Instance.new("UICorner")
-			Corner.CornerRadius = UDim.new(0, 4)
+			Corner.CornerRadius = UDim.new(0, 7)
 			Corner.Parent = Chip
 
 			local Stroke = Instance.new("UIStroke")
 			Stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
-			Stroke.Color = Theme.GetPalette().SectionStroke
+			Stroke.Color = Color3.new(1, 1, 1)
 			Stroke.Thickness = 1
-			Stroke.Transparency = 0.72
+			Stroke.Transparency = 0.93
 			Stroke.Parent = Chip
 
 			local Label = Instance.new("TextLabel")
-			Label.FontFace = Font.new("rbxasset://fonts/families/SourceSansPro.json", Enum.FontWeight.SemiBold, Enum.FontStyle.Normal)
+			Label.FontFace = Font.new("rbxasset://fonts/families/Nunito.json", Enum.FontWeight.ExtraBold, Enum.FontStyle.Normal)
 			Label.FontSize = Enum.FontSize.Size14
 			Label.Text = displayText
-			Label.TextColor3 = Theme.GetPalette().Muted
-			Label.TextScaled = true
+			Label.TextColor3 = Color3.fromRGB(255, 240, 240)
+			Label.TextTransparency = 0.36
+			Label.TextScaled = false
 			Label.TextSize = 14
 			Label.BackgroundTransparency = 1
 			Label.BorderSizePixel = 0
 			Label.AnchorPoint = Vector2.new(0.5, 0.5)
 			Label.Position = UDim2.new(0.5, 0, 0.5, 0)
-			Label.Size = UDim2.new(1, -8, 0, 14)
+			Label.Size = UDim2.new(1, -6, 0, 16)
 			Label.ZIndex = 2
 			Label.Parent = Chip
+
+			Chip.MouseEnter:Connect(function()
+				if Theme.IsGlass() and Chip.Interactable ~= false then
+					SmoothTween(Chip, EaseFast, { BackgroundTransparency = 0.87 })
+					SmoothTween(Stroke, EaseFast, { Transparency = 0.85 })
+				end
+			end)
+			Chip.MouseLeave:Connect(function()
+				if Theme.IsGlass() then
+					SmoothTween(Chip, EaseFast, { BackgroundTransparency = 0.93 })
+					SmoothTween(Stroke, EaseFast, { Transparency = 0.93 })
+				end
+			end)
 
 			return Chip, Label, Stroke
 		end
@@ -15239,10 +21506,10 @@ return LPH_JIT_MAX(function()
 					end
 
 					Binding.KeyName = nil
-					StateSet(KeybindStorageState, bindId, false)
+					Persist.StateSet(KeybindStorageState, bindId, false)
 				end
 
-				StateSet(KeybindStorageState, id, keyName)
+				Persist.StateSet(KeybindStorageState, id, keyName)
 			end
 
 			KeybindRebuildKeyMap()
@@ -15350,21 +21617,24 @@ return LPH_JIT_MAX(function()
 
 		local NotifyApplyStyle = function(button, icon, stroke, enabled)
 			local Palette = Theme.GetPalette()
-
-			button.BackgroundColor3 = KeybindIdleColor()
+			local IsNativeTheme = Theme.IsGlass()
 
 			if enabled then
-				button.BackgroundTransparency = 0.55
+				button.BackgroundColor3 = KeybindActiveColor()
+				button.BackgroundTransparency = 0.76
 				stroke.Color = KeybindActiveColor()
-				stroke.Transparency = 0.05
+				stroke.Transparency = 0.45
 				icon.ImageColor3 = Color3.fromRGB(255, 255, 255)
+				icon.ImageTransparency = 0
 				return
 			end
 
-			button.BackgroundTransparency = 0.88
-			stroke.Color = Palette.SectionStroke
-			stroke.Transparency = 0.45
-			icon.ImageColor3 = Palette.Muted
+			button.BackgroundColor3 = IsNativeTheme and Color3.new(1, 1, 1) or KeybindIdleColor()
+			button.BackgroundTransparency = IsNativeTheme and 0.93 or 0.88
+			stroke.Color = IsNativeTheme and Color3.new(1, 1, 1) or Palette.SectionStroke
+			stroke.Transparency = IsNativeTheme and 0.93 or 0.45
+			icon.ImageColor3 = Color3.fromRGB(255, 240, 240)
+			icon.ImageTransparency = 0.42
 		end
 
 		local NotifyCreateButton = function(parent)
@@ -15372,15 +21642,15 @@ return LPH_JIT_MAX(function()
 			Button.Name = "NotifyToggle"
 			Button.AutoButtonColor = false
 			Button.ImageTransparency = 1
-			Button.BackgroundColor3 = KeybindIdleColor()
-			Button.BackgroundTransparency = 0.88
+			Button.BackgroundColor3 = Color3.new(1, 1, 1)
+			Button.BackgroundTransparency = 0.93
 			Button.BorderSizePixel = 0
 			Button.LayoutOrder = 0
-			Button.Size = UDim2.new(0, 32, 0.8, 0)
+			Button.Size = UDim2.new(0, 24, 0, 24)
 			Button.Parent = parent
 
 			local Corner = Instance.new("UICorner")
-			Corner.CornerRadius = UDim.new(0, 6)
+			Corner.CornerRadius = UDim.new(0, 7)
 			Corner.Parent = Button
 
 			local Stroke = Instance.new("UIStroke")
@@ -15395,10 +21665,23 @@ return LPH_JIT_MAX(function()
 			Icon.BorderSizePixel = 0
 			Icon.AnchorPoint = Vector2.new(0.5, 0.5)
 			Icon.Position = UDim2.fromScale(0.5, 0.5)
-			Icon.Size = UDim2.fromOffset(16, 16)
+			Icon.Size = UDim2.fromOffset(13, 13)
 			Icon.ImageContent = Content.fromUri(MenuIcons.Notification)
 			Icon.ZIndex = 2
 			Icon.Parent = Button
+
+			Button.MouseEnter:Connect(function()
+				if Theme.IsGlass() and Button.Interactable ~= false then
+					SmoothTween(Button, EaseFast, { BackgroundTransparency = 0.87 })
+					SmoothTween(Stroke, EaseFast, { Transparency = 0.85 })
+				end
+			end)
+			Button.MouseLeave:Connect(function()
+				if Theme.IsGlass() then
+					SmoothTween(Button, EaseFast, { BackgroundTransparency = 0.93 })
+					SmoothTween(Stroke, EaseFast, { Transparency = 0.93 })
+				end
+			end)
 
 			return Button, Icon, Stroke
 		end
@@ -15419,7 +21702,7 @@ return LPH_JIT_MAX(function()
 
 			if withNotify then
 				if NotifyFlags[id] == nil then
-					NotifyFlags[id] = StateGet(NotifyStorageState, id) == true
+					NotifyFlags[id] = Persist.StateGet(NotifyStorageState, id) == true
 				end
 
 				NotifyButton, NotifyIcon, NotifyStroke = NotifyCreateButton(Strip)
@@ -15445,7 +21728,7 @@ return LPH_JIT_MAX(function()
 					StripWidth = controlWidth + (withNotify and 82 or 44)
 				end
 
-				titleLabel.Size = ActionRowTitleSize(ActionRowTitleRightInset + StripWidth)
+				titleLabel.Size = Rows.ActionRowTitleSize(Rows.ActionRowTitleRightInset + StripWidth)
 			end
 
 			local UpdateDisplay = function()
@@ -15459,9 +21742,9 @@ return LPH_JIT_MAX(function()
 				end
 
 				local DisplayName = Listening and "..." or KeybindFormatDisplayName(BoundName)
-				local TextWidth = math.clamp(#DisplayName * 7 + 16, 30, 44)
+				local TextWidth = math.clamp(#DisplayName * 8 + 16, 26, 52)
 
-				ChipButton.Size = UDim2.new(0, TextWidth, 0.800000011920929, 0)
+				ChipButton.Size = UDim2.new(0, TextWidth, 0, 24)
 				task.defer(SyncKeybindTitleLayout)
 			end
 
@@ -15497,7 +21780,7 @@ return LPH_JIT_MAX(function()
 					local Enabled = NotifyFlags[id] ~= true
 
 					NotifyFlags[id] = Enabled
-					StateSet(NotifyStorageState, id, Enabled)
+					Persist.StateSet(NotifyStorageState, id, Enabled)
 					UpdateDisplay()
 
 					if Enabled and Config.State == true and object.ReportEnabled then
@@ -15528,6 +21811,13 @@ return LPH_JIT_MAX(function()
 				KeybindRemoveDisplayUpdater(UpdateDisplay)
 				KeybindUnregisterBinding(id)
 
+				-- only this control's entry: a newer control may have registered the same id since
+				local Pending = KeybindPendingRegistry[id]
+
+				if Pending and Pending.Object == object then
+					KeybindPendingRegistry[id] = nil
+				end
+
 				if OriginalCleanUp then
 					OriginalCleanUp(self)
 				end
@@ -15545,7 +21835,14 @@ return LPH_JIT_MAX(function()
 				end
 
 				local Object = Entry.Object
-				local References = Object and Object.References
+
+				-- a destroyed control's References table rebuilds parts on access, so check the flag
+				if not Object or rawget(Object, "__Destroyed") then
+					KeybindPendingRegistry[id] = nil
+					continue
+				end
+
+				local References = Object.References
 
 				if not References then
 					continue
@@ -15554,26 +21851,28 @@ return LPH_JIT_MAX(function()
 				if Entry.Index == "CreateToggle" then
 					local Config = Object.config
 
-					KeybindAttachAction(id, Object, Entry.KeybindOption, References["ActionToggle"], References["InputBox_3"], 30, References["TextLabel_5"], function()
+					KeybindAttachAction(id, Object, Entry.KeybindOption, References["ActionToggle"], References["InputBox_3"], Rows.ActionRowToggleControlWidth, References["TextLabel_5"], function()
 						if Config.Locked then
 							return
 						end
 
 						Config.State = not Config.State
 						Object:UpdateState()
+						-- saved like a click on the toggle, so the next load keeps it
+						Persist.Remember(Persist.ControlId(Config), Config.State == true)
 
 						if Object.ReportEnabled then
 							Object.ReportEnabled()
 						end
 
 						if Config.Callback then
-							task.spawn(Config.Callback, Config.State)
+							task.spawn(Config.Callback or NoCallback, Config.State)
 						end
 					end, true)
 				elseif Entry.Index == "CreateButton" then
 					local Config = Object.config
 
-					KeybindAttachAction(id, Object, Entry.KeybindOption, References["ActionButton"], References["InputBox_2"], 97, References["TextLabel_3"], function()
+					KeybindAttachAction(id, Object, Entry.KeybindOption, References["ActionButton"], References["InputBox_2"], Rows.ActionRowButtonControlWidth, References["TextLabel_3"], function()
 						if Config.Locked then
 							return
 						end
@@ -15583,7 +21882,7 @@ return LPH_JIT_MAX(function()
 						end
 
 						if Config.Callback then
-							task.spawn(Config.Callback)
+							task.spawn(Config.Callback or NoCallback)
 						end
 					end)
 				end
@@ -15596,8 +21895,8 @@ return LPH_JIT_MAX(function()
 			end
 
 			KeybindHotplugConnection = {
-				TrackInterfaceConnection(UserInputService:GetPropertyChangedSignal("KeyboardEnabled"):Connect(KeybindTryAttachPending)),
-				TrackInterfaceConnection(UserInputService:GetPropertyChangedSignal("GamepadEnabled"):Connect(KeybindTryAttachPending)),
+				Runtime.TrackInterfaceConnection(UserInputService:GetPropertyChangedSignal("KeyboardEnabled"):Connect(KeybindTryAttachPending)),
+				Runtime.TrackInterfaceConnection(UserInputService:GetPropertyChangedSignal("GamepadEnabled"):Connect(KeybindTryAttachPending)),
 			}
 		end
 
@@ -15619,7 +21918,7 @@ return LPH_JIT_MAX(function()
 			end
 
 			NotifyFlags[id] = enabled == true
-			StateSet(NotifyStorageState, id, NotifyFlags[id])
+			Persist.StateSet(NotifyStorageState, id, NotifyFlags[id])
 			KeybindRefreshDisplays()
 		end
 
@@ -15693,9 +21992,9 @@ return LPH_JIT_MAX(function()
 				KeybindApplyChipStyle(ChipButton, ChipLabel, ChipStroke, BoundName, Listening)
 
 				local DisplayName = Listening and "..." or KeybindFormatDisplayName(BoundName)
-				local TextWidth = math.clamp(#DisplayName * 7 + 16, 30, 44)
+				local TextWidth = math.clamp(#DisplayName * 8 + 16, 26, 52)
 
-				ChipButton.Size = UDim2.new(0, TextWidth, 0.800000011920929, 0)
+				ChipButton.Size = UDim2.new(0, TextWidth, 0, 24)
 			end
 
 			KeybindDisplayUpdaters[#KeybindDisplayUpdaters + 1] = UpdateDisplay
@@ -15777,10 +22076,10 @@ return LPH_JIT_MAX(function()
 					action:UpdateAllSegments()
 				end
 
-				Remember(ControlId(Config), ChoiceValue(Config, Config.Options))
+				Persist.Remember(Persist.ControlId(Config), Persist.ChoiceValue(Config, Config.Options))
 
 				if Config.Callback then
-					task.spawn(Config.Callback, Selected, true, Config.Options)
+					task.spawn(Config.Callback or NoCallback, Selected, true, Config.Options)
 				end
 			end
 
@@ -15829,11 +22128,11 @@ return LPH_JIT_MAX(function()
 					end
 
 					if Config.Callback then
-						task.spawn(Config.Callback, "__toggle", Config.State, action.ConfigOptions)
+						task.spawn(Config.Callback or NoCallback, "__toggle", Config.State, action.ConfigOptions)
 					end
 				end
 
-				Remember(ControlId(Config), ChoiceValue(Config, action.ConfigOptions))
+				Persist.Remember(Persist.ControlId(Config), Persist.ChoiceValue(Config, action.ConfigOptions))
 			end
 
 			local ResetMini = function(action)
@@ -15865,9 +22164,9 @@ return LPH_JIT_MAX(function()
 
 				if type(Config.StateKey) == "string" then
 					if Config.MultiSelect == true then
-						StateSet(Config.StateKey, "SelectedOptions", SelectedNames)
+						Persist.StateSet(Config.StateKey, "SelectedOptions", SelectedNames)
 					else
-						StateSet(Config.StateKey, "SelectedOption", Selected)
+						Persist.StateSet(Config.StateKey, "SelectedOption", Selected)
 					end
 				end
 
@@ -15879,10 +22178,10 @@ return LPH_JIT_MAX(function()
 					action:Rebuild()
 				end
 
-				Remember(ControlId(Config), ChoiceValue(Config, Config.Options))
+				Persist.Remember(Persist.ControlId(Config), Persist.ChoiceValue(Config, Config.Options))
 
 				if Config.Callback then
-					task.spawn(Config.Callback, Selected, Selected ~= nil)
+					task.spawn(Config.Callback or NoCallback, Selected, Selected ~= nil)
 				end
 			end
 
@@ -15914,7 +22213,7 @@ return LPH_JIT_MAX(function()
 				local Value = FactoryValue(action.config)
 
 				if typeof(Value) ~= "Color3" then
-					Value = ColorRgb.UnpackRgb(Value, Color3.fromRGB(255, 255, 255))
+					Value = Persist.ColorRgb.UnpackRgb(Value, Color3.fromRGB(255, 255, 255))
 				end
 
 				action:SetValue(Value, true)
@@ -16022,21 +22321,35 @@ return LPH_JIT_MAX(function()
 				end
 
 				NotifyFlags[id] = false
-				StateSet(NotifyStorageState, id, false)
+				Persist.StateSet(NotifyStorageState, id, false)
 			end
 
 			KeybindRefreshDisplays()
-			RecordsDirty = true
-			WriteRecords(true, true)
-			Notice("Reset", "Features are back to default")
+			Persist.RecordsDirty = true
+			Persist.WriteRecords(true, true)
+			Persist.Notice("Reset", "Features are back to default")
 		end
 	end
 	
 	Library.Theme = Theme
 	Library.Save = Save
-	Library.SetAutoSave = SetAutoSave
-	Library.IsAutoSaveEnabled = IsAutoSaveEnabled
-	Library.SaveConfig = SaveFeatureConfig
+	Library.SetAutoSave = Persist.SetAutoSave
+	-- Acrylic switch, the same one as Settings > Acrylic (saved). Library.SetAcrylic(false) and
+	-- Library:SetAcrylic(false) both work.
+	Library.SetAcrylic = function(first, second)
+		local Enabled = first
+
+		if type(first) == "table" then
+			Enabled = second
+		end
+
+		Theme.SetBlur(Enabled ~= false)
+	end
+	Library.GetAcrylic = function()
+		return Theme.GetBlur()
+	end
+	Library.IsAutoSaveEnabled = Persist.IsAutoSaveEnabled
+	Library.SaveConfig = Persist.SaveFeatureConfig
 	Library.OnSettingsReset = function(callback)
 		if type(callback) ~= "function" then
 			return function() end
@@ -16056,12 +22369,12 @@ return LPH_JIT_MAX(function()
 		end
 	end
 	Library.GetState = function(id)
-		return Recall(id)
+		return Persist.Recall(id)
 	end
 	Library.BindState = function(store)
-		StateStore = store
-		LoadAutoSave()
-		ApplyAutoSave(AutoSaveOn)
+		Persist.StateStore = store
+		Persist.LoadAutoSave()
+		Persist.ApplyAutoSave(Persist.AutoSaveOn)
 	end
 
 	return Library
