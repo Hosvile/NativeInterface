@@ -117,7 +117,8 @@ return LPH_JIT_MAX(function()
 
 		  Switch        Settings > Acrylic (On / Off). On by default. Saved as "Acrylic"
 		                in Native/Interface/settings.json. Off turns every blur off
-		                right away and gives the game its own depth of field back.
+		                right away, removes the blur plates and render step, and gives
+		                the game its own depth of field back. The glass window look stays.
 		  Library.SetAcrylic(enabled)   Same switch from a script, and it saves.
 		                                Library:SetAcrylic(false) works too.
 		  Library.GetAcrylic() → boolean
@@ -528,10 +529,11 @@ return LPH_JIT_MAX(function()
 		METHOD dropdown:UpdateToggleState() - header + open state
 		METHOD dropdown:UpdateDropdownPanelHeight()
 		METHOD dropdown:UpdateOptions(newOptions, replace?, suffixes?) - add/remove rows.
-		  Row instances are built after the dropdown is made: up to 5 a frame while its
-		  list is on screen, and in a 0.25 ms slice of each frame (about one row) shared by
-		  every dropdown while it is not (another tab or sub-tab, a folded list). Every row
-		  is built; a list that comes on screen switches to the fast rate.
+		  Rows in a collapsed list are not built until it is opened. Other rows share a
+		  budget: up to 5 a frame while the list is on screen, or a 0.25 ms slice of each
+		  frame while it is not (another tab or sub-tab). A hidden list switches to the
+		  faster rate when it comes on screen. The builder tracks its next unbuilt row.
+		  Only rows near the viewport are parented; the canvas keeps the full list height.
 		METHOD dropdown:UpdateAllState(state) - bulk option State
 		METHOD dropdown:CleanUp()
 		METHOD dropdown:CreateDropdownOption(config) - alias Library.CreateDropdownOption
@@ -555,6 +557,7 @@ return LPH_JIT_MAX(function()
 		the option list (the section shrinks to the header row). Collapsed = true
 		starts it hidden. Clicking into the search field opens it again. The
 		collapsed state is not saved; options, State and the callback are unchanged.
+		Option rows are created when the list is first opened.
 
 		Rows use the Soft list look (same as CreateMiniDropdown): the whole row
 		clicks, the chosen row gets an accent wash, outline and a check on the
@@ -1131,6 +1134,10 @@ return LPH_JIT_MAX(function()
 		2026-12-16 - Dropdown rows build in a time slice of each frame shared by every dropdown, lists on screen first, and a new row no longer re-applies the lock state to every row before it. A big script's load dip is shallow and spread over a few seconds instead of deep (690-row test menu, uncapped: 45-52 fps for a second before, 126-176 fps for about three seconds now).
 		2026-12-16 - Settings > Transparency: a 0-100% slider for how see-through the menu is (50% is the old look, 0% solid), saved as "Transparency". Library.SetTransparency / GetTransparency, Theme.SetTransparency / GetTransparency / ListenTransparency. Theme.SetOpacity names map onto it (see TRANSPARENCY).
 		2026-12-16 - Settings > Acrylic Off now saves. "Acrylic" was not in the saved keys, so the switch went back to On after a rejoin.
+		2026-12-17 - Turning Acrylic off immediately unbinds its render steps, removes its plates and effect, and restores game depth of field without waiting for the normal fade.
+		2026-12-17 - Collapsed dropdowns wait to build their option rows until opened. The row builder resumes from its last unbuilt option instead of rescanning every built row each frame.
+		2026-12-17 - Window dragging applies only the latest pointer position once per rendered frame, avoiding redundant layout work from multiple input events.
+		2026-12-17 - Dropdown rows outside the viewport detach from the scrolling frame; the canvas preserves full list height.
 		2026-12-16 - Tab and sub-tab switches fade the page in without sliding the whole page list, which hitched on big scripts (worst frame 12.5 ms, 7 ms without). CreateWindow PageSlide = true keeps the slide.
 		2026-12-16 - Rows added to a card queue one re-layout of their sub-tab per frame instead of one each. A big script no longer has a 70-130 ms frame right after it loads.
 		2026-12-16 - The cursor guard listens to each object once. Dropdown rows that scroll out of view and back used to add a listener every time.
@@ -6611,6 +6618,53 @@ return LPH_JIT_MAX(function()
 	Rows.StartDragEvent = function(gui, inputBox, callback, hooks)
 		local Start
 		local ObjectPosition
+		local PendingPosition
+		local DragRenderConnection
+
+		local StopDragRender = function()
+			if not DragRenderConnection then
+				PendingPosition = nil
+				return
+			end
+
+			DragRenderConnection:Disconnect()
+			DragRenderConnection = nil
+			PendingPosition = nil
+		end
+
+		-- Multiple pointer samples in one frame only need one window position update.
+		local ApplyDragPosition = function()
+			if not PendingPosition then
+				return
+			end
+
+			if not Start or not ObjectPosition then
+				PendingPosition = nil
+				return
+			end
+
+			if not gui.Parent then
+				StopDragRender()
+				return
+			end
+
+			local Pointer = PendingPosition
+			PendingPosition = nil
+			local Delta = Pointer - Start
+
+			if Delta.X == 0 and Delta.Y == 0 then
+				return
+			end
+
+			gui.Position = UDim2.new(
+				ObjectPosition.X.Scale,
+				ObjectPosition.X.Offset + Delta.X,
+				ObjectPosition.Y.Scale,
+				ObjectPosition.Y.Offset + Delta.Y
+			)
+		end
+
+		gui.Destroying:Connect(StopDragRender)
 	
 		return DragEvent(inputBox, function(isDragging, x, y)
 			if callback then
@@ -6618,6 +6672,7 @@ return LPH_JIT_MAX(function()
 			end
 
 			if not callback and Theme.IsFullMax() then
+				StopDragRender()
 				Start = nil
 				ObjectPosition = nil
 
@@ -6633,24 +6688,26 @@ return LPH_JIT_MAX(function()
 					Start = Vector2.new(x, y)
 					ObjectPosition = gui.Position
 				end
-	
-				local Delta = Vector2.new(x, y) - Start
 
-				gui.Position = UDim2.new(
-					ObjectPosition.X.Scale,
-					ObjectPosition.X.Offset + Delta.X,
-					ObjectPosition.Y.Scale,
-					ObjectPosition.Y.Offset + Delta.Y
-				)
-			else
-				local WasDragging = Start ~= nil
+				PendingPosition = Vector2.new(x, y)
 
-				Start = nil
-				ObjectPosition = nil
-
-				if WasDragging and hooks and hooks.End then
-					hooks.End()
+				if not DragRenderConnection then
+					DragRenderConnection = RunService.RenderStepped:Connect(ApplyDragPosition)
 				end
+
+				return
+			end
+
+			local WasDragging = Start ~= nil
+
+			PendingPosition = Vector2.new(x, y)
+			ApplyDragPosition()
+			StopDragRender()
+			Start = nil
+			ObjectPosition = nil
+
+			if WasDragging and hooks and hooks.End then
+				hooks.End()
 			end
 		end)
 	end
@@ -7275,12 +7332,35 @@ return LPH_JIT_MAX(function()
 				Release()
 			end
 
+			local ClearPlates = function()
+				for index = 1, #Plates do
+					if not Plates[index].Dead then
+						Plates[index].Part:Destroy()
+					end
+				end
+
+				table.clear(Plates)
+			end
+
+			local StopImmediately = function()
+				FadeToken += 1
+				Unbind()
+				ClearPlates()
+			end
+
 			-- On: the plates follow the surface and the blur comes up with it. Off: the blur goes
-			-- down first, then the plates go, so it never pops in or out.
-			local SetActive = function(on)
+			-- down first, then the plates go, so it never pops in or out. An explicit disable does
+			-- not fade: nothing acrylic stays bound or parented after the setting is off.
+			local SetActive = function(on, immediate)
 				on = on == true and not Dead
 
 				if on == Wanted then
+					if not on and (immediate or Bound or #Plates > 0) then
+						if immediate or not Theme.GetBlur() then
+							StopImmediately()
+						end
+					end
+
 					return
 				end
 
@@ -7294,6 +7374,12 @@ return LPH_JIT_MAX(function()
 					SetLevel(1, Follow and 0 or 0.3)
 					Bind()
 				else
+					if immediate or not Theme.GetBlur() then
+						SetLevel(0, 0)
+						StopImmediately()
+						return
+					end
+
 					-- A closing window is see-through in 0.16s and the blur goes with it. The level
 					-- only matters when the blur is switched off on a window that stays open.
 					if Follow then
@@ -7325,12 +7411,7 @@ return LPH_JIT_MAX(function()
 				Wanted = false
 				FadeToken += 1
 				Unbind()
-
-				for index = 1, #Plates do
-					Plates[index].Part:Destroy()
-				end
-
-				table.clear(Plates)
+				ClearPlates()
 			end
 
 			return Handle
@@ -9601,13 +9682,14 @@ return LPH_JIT_MAX(function()
 
 		Look.SyncBlur = function()
 			local Gui = References["ScreenGui"]
-			local Show = Look.BlurWanted()
+			local Allowed = Look.BlurWanted()
+			local Show = Allowed
 				and Canvas.Visible
 				and not Object.WindowClosing
 				and Gui ~= nil
 				and Gui.Enabled
 
-			Look.WindowBlur.SetEnabled(Show)
+			Look.WindowBlur.SetEnabled(Show, not Allowed)
 		end
 
 		Object.Signals[#Object.Signals + 1] = Canvas:GetPropertyChangedSignal("Visible"):Connect(Look.SyncBlur)
@@ -17548,57 +17630,18 @@ return LPH_JIT_MAX(function()
 		return Object
 	end
 
-	-- Option culling (2026-12-15). Moving a window (drag, the open/close slide) makes Roblox lay out
-	-- every object inside it again on each frame, hidden ones too, and a dropdown builds a row for
-	-- every option up front. Fisch had 2,772 rows, 33k of its window's 38k objects, so dragging spent
-	-- about 5ms of each frame on layout. A row that is scrolled out of its list, scrolled off the
-	-- page, or on a hidden tab keeps only its 30px shell, so the list height and scrolling stay the
-	-- same. Its name, hit box and check wait in a hidden holder in the same ScreenGui, outside the
-	-- window, so moving the window skips them. They come back before the frame draws as soon as the
-	-- row can be seen. The holder sits in the same ScreenGui on purpose: a move inside one ScreenGui
-	-- fires no DescendantAdded on it, so the cursor guard does not hook the row's parts again.
+	-- Dropdown virtualization keeps only viewport rows plus a small buffer parented to the scrolling
+	-- frame. The canvas retains the full logical height, so filtering, sorting and scrolling stay intact.
 	Helpers.OptionCull = {}
 
 	do
 		local Lists = {}
-		-- Rows this many pixels past the visible part of a list stay built, so slow scrolling does
-		-- not move rows in and out on every frame.
 		local Margin = 64
-		-- Hiding can wait, showing cannot. At most this many objects are parked per frame, so
-		-- leaving a tab full of long lists does not hitch. Rows that come into view always return
-		-- in the same frame.
-		local ParkBudget = 240
-		local Budget = ParkBudget
+		local RowHeight = 30
 		local Stepper = nil
-		local SweepAt = 0
-		local ParkHooks = setmetatable({}, { __mode = "k" })
+		local UnmountHooks = setmetatable({}, { __mode = "k" })
 
-		local ParkingLot = function(node)
-			local Gui = node:FindFirstAncestorWhichIsA("LayerCollector")
-
-			if not Gui then
-				return nil
-			end
-
-			local Lot = Gui:FindFirstChild("NativeParking")
-
-			if not Lot then
-				Lot = Instance.new("Frame")
-				Lot.Name = "NativeParking"
-				Lot.Active = false
-				Lot.BackgroundTransparency = 1
-				Lot.BorderSizePixel = 0
-				Lot.Size = UDim2.fromOffset(0, 0)
-				Lot.Visible = false
-				Lot.Parent = Gui
-			end
-
-			return Lot
-		end
-
-		-- Every GuiObject between the list's panel and the window's root frame. If one is hidden
-		-- (another tab or sub-tab, a folded card) the list cannot be seen.
-		local Rebuild = function(list)
+		local RebuildChain = function(list)
 			local Chain = {}
 			local Node = list.Panel
 
@@ -17613,102 +17656,202 @@ return LPH_JIT_MAX(function()
 			list.Chain = Chain
 			list.Rooted = Node ~= nil and Node.Parent ~= nil
 			list.PageScroll = list.Panel:FindFirstAncestorWhichIsA("ScrollingFrame")
-			list.Lot = list.Rooted and ParkingLot(list.Panel) or nil
+			if not list.ScrollDetached then
+				list.ScrollParent = list.Scroll.Parent
+			end
 			list.AllParked = false
 			list.Dirty = true
 		end
 
-		local Park = function(list, row)
-			if list.Parked[row] or not list.Lot then
-				return true
+		local SyncCanvas = function(list)
+			local Count = list.VisibleCount
+			local Height = Count * RowHeight + math.max(0, Count - 1) * list.RowGap
+			local PreviousHeight = list.ContentHeight
+
+			list.ContentHeight = Height
+			list.Scroll.CanvasSize = UDim2.fromOffset(0, Height)
+
+			local Scale = LayoutScale(list.ScrollParent or list.Scroll)
+			local MaxCanvasY = math.max(0, Height * Scale - list.Scroll.AbsoluteWindowSize.Y)
+			local CanvasPosition = list.Scroll.CanvasPosition
+
+			if CanvasPosition.Y > MaxCanvasY then
+				list.Scroll.CanvasPosition = Vector2.new(CanvasPosition.X, MaxCanvasY)
 			end
 
-			local Kids = row:GetChildren()
-
-			if #Kids == 0 then
-				return true
-			end
-
-			if Budget <= 0 then
-				return false
-			end
-
-			Budget -= #Kids
-
-			-- MouseLeave never comes for a row that leaves while hovered; drop the hover look first.
-			local Hook = ParkHooks[row]
-
-			if Hook then
-				Hook()
-			end
-
-			list.Parked[row] = Kids
-
-			if not list.Hooked[row] then
-				list.Hooked[row] = true
-
-				-- Parked parts are no longer under the row, so a destroyed row takes them along here.
-				row.Destroying:Connect(function()
-					local Left = list.Parked[row]
-
-					list.Parked[row] = nil
-					list.Hooked[row] = nil
-
-					if not Left then
-						return
-					end
-
-					for index = 1, #Left do
-						if Left[index].Parent == list.Lot then
-							Left[index]:Destroy()
-						end
-					end
-				end)
-			end
-
-			for index = 1, #Kids do
-				Kids[index].Parent = list.Lot
-			end
-
-			return true
-		end
-
-		local Unpark = function(list, row)
-			local Kids = list.Parked[row]
-
-			if not Kids then
+			if PreviousHeight == Height or not list.OnContentChanged or list.HeightUpdatePending then
 				return
 			end
 
-			list.Parked[row] = nil
+			list.HeightUpdatePending = true
+			task.defer(function()
+				list.HeightUpdatePending = false
 
-			for index = 1, #Kids do
-				local Kid = Kids[index]
-
-				if Kid.Parent == list.Lot then
-					Kid.Parent = row
+				if list.Dead or not list.OnContentChanged then
+					return
 				end
-			end
+
+				list.OnContentChanged()
+			end)
 		end
 
-		local ParkAll = function(list)
+		local GetRowOrder = function(row)
+			return row.config.LayoutOrder or row.References[1].LayoutOrder or 0
+		end
+
+		local InsertOrderedRow = function(list, row)
+			local Rows = list.OrderedRows
+			local Order = GetRowOrder(row)
+			local Last = Rows[#Rows]
+
+			if not Last or GetRowOrder(Last) <= Order then
+				Rows[#Rows + 1] = row
+				return
+			end
+
+			local Low = 1
+			local High = #Rows
+
+			while Low <= High do
+				local Middle = math.floor((Low + High) / 2)
+
+				if GetRowOrder(Rows[Middle]) <= Order then
+					Low = Middle + 1
+				else
+					High = Middle - 1
+				end
+			end
+
+			table.insert(Rows, Low, row)
+		end
+
+		local RebuildRows = function(list)
+			if list.OrderDirty then
+				table.clear(list.OrderedRows)
+
+				for _, Row in list.Rows do
+					if not Row.References or not Row.References[1] then
+						continue
+					end
+
+					list.OrderedRows[#list.OrderedRows + 1] = Row
+				end
+
+				table.sort(list.OrderedRows, function(a, b)
+					return GetRowOrder(a) < GetRowOrder(b)
+				end)
+
+				list.OrderDirty = false
+				list.VisibilityDirty = true
+			end
+
+			if not list.VisibilityDirty then
+				return
+			end
+
+			table.clear(list.VisibleRows)
+			table.clear(list.VisibleIndex)
+
+			for _, Row in list.OrderedRows do
+				local Root = Row.References[1]
+
+				if not Root.Visible then
+					continue
+				end
+
+				local Index = #list.VisibleRows + 1
+				list.VisibleRows[Index] = Row
+				list.VisibleIndex[Row] = Index
+			end
+
+			list.VisibleCount = #list.VisibleRows
+			list.VisibilityDirty = false
+			SyncCanvas(list)
+		end
+
+		local DetachScroll = function(list)
+			if list.ScrollDetached or not list.Scroll.Parent then
+				return
+			end
+
+			local Scroll = list.Scroll
+			local Parent = Scroll.Parent
+			local OriginalSize = Scroll.Size
+			local AbsoluteSize = Scroll.AbsoluteSize
+
+			if AbsoluteSize.X <= 0 or AbsoluteSize.Y <= 0 then
+				local ParentSize = Parent.AbsoluteSize
+				AbsoluteSize = Vector2.new(
+					ParentSize.X * OriginalSize.X.Scale + OriginalSize.X.Offset,
+					ParentSize.Y * OriginalSize.Y.Scale + OriginalSize.Y.Offset
+				)
+			end
+
+			if AbsoluteSize.X <= 0 or AbsoluteSize.Y <= 0 then
+				return
+			end
+
+			for _, Row in Scroll:GetChildren() do
+				local Hook = UnmountHooks[Row]
+
+				if Hook then
+					Hook()
+				end
+			end
+
+			list.ScrollParent = Parent
+			list.ScrollSize = OriginalSize
+			Scroll.Size = UDim2.fromOffset(AbsoluteSize.X, AbsoluteSize.Y)
+			Scroll.Parent = nil
+			list.ScrollDetached = true
+		end
+
+		local RestoreScroll = function(list)
+			if not list.ScrollDetached or not list.ScrollParent then
+				return
+			end
+
+			list.Scroll.Parent = list.ScrollParent
+			list.Scroll.Size = list.ScrollSize
+			list.ScrollDetached = false
+			list.Dirty = true
+		end
+
+		local DetachMounted = function(list)
 			if list.AllParked then
 				return
 			end
 
-			local Done = true
+			local Scroll = list.Scroll
 
-			for _, Row in list.Scroll:GetChildren() do
-				if Row:IsA("GuiObject") and not Park(list, Row) then
-					Done = false
-					break
+			for Root in list.Mounted do
+				local Hook = UnmountHooks[Root]
+
+				if Hook then
+					Hook()
 				end
+
+				if Root.Parent == Scroll then
+					Root.Parent = nil
+				end
+
+				list.Mounted[Root] = nil
 			end
 
-			list.AllParked = Done
+			list.AllParked = true
+		end
+
+		local DetachAll = function(list)
+			if list.AllParked then
+				return
+			end
+
+			DetachMounted(list)
 		end
 
 		local Cull = function(list)
+			RebuildRows(list)
+
 			local Scroll = list.Scroll
 			local Top = Scroll.AbsolutePosition.Y
 			local Bottom = Top + Scroll.AbsoluteWindowSize.Y
@@ -17727,47 +17870,59 @@ return LPH_JIT_MAX(function()
 				end
 			end
 
-			Top -= Margin
-			Bottom += Margin
+			local First = 1
+			local Last = 0
+			local Count = list.VisibleCount
 
-			if Bottom <= Top then
-				ParkAll(list)
-				list.Dirty = not list.AllParked
-				return
+			if Bottom > Top and Count > 0 then
+				local Scale = LayoutScale(Scroll)
+				local LocalTop = (Top - Scroll.AbsolutePosition.Y + Scroll.CanvasPosition.Y - Margin) / Scale
+				local LocalBottom = (Bottom - Scroll.AbsolutePosition.Y + Scroll.CanvasPosition.Y + Margin) / Scale
+
+				if LocalBottom >= 0 and LocalTop <= list.ContentHeight then
+					First = math.clamp(math.floor(LocalTop / list.RowStride) + 1, 1, Count)
+					Last = math.clamp(math.floor(LocalBottom / list.RowStride) + 1, 1, Count)
+				end
 			end
 
-			local Done = true
-			local AnyShown = false
+			for Root, Row in list.Mounted do
+				local Index = list.VisibleIndex[Row]
 
-			for _, Row in Scroll:GetChildren() do
-				if not Row:IsA("GuiObject") then
+				if Index and Index >= First and Index <= Last then
 					continue
 				end
 
-				local Y = Row.AbsolutePosition.Y
+				local Hook = UnmountHooks[Root]
 
-				if Row.Visible and Y + Row.AbsoluteSize.Y >= Top and Y <= Bottom then
-					Unpark(list, Row)
-					AnyShown = true
-				elseif not Park(list, Row) then
-					Done = false
+				if Hook then
+					Hook()
 				end
+
+				if Root.Parent == Scroll then
+					Root.Parent = nil
+				end
+
+				list.Mounted[Root] = nil
 			end
 
-			list.AllParked = Done and not AnyShown
-			list.Dirty = not Done
+			for Index = First, Last do
+				local Row = list.VisibleRows[Index]
+				local Root = Row.References[1]
+
+				Root.Position = UDim2.new(0, 0, 0, (Index - 1) * list.RowStride)
+
+				if Root.Parent ~= Scroll then
+					Root.Parent = Scroll
+				end
+
+				list.Mounted[Root] = Row
+			end
+
+			list.AllParked = next(list.Mounted) == nil
+			list.Dirty = false
 		end
 
 		local Step = function()
-			Budget = ParkBudget
-
-			local Now = os.clock()
-			local Sweep = Now >= SweepAt
-
-			if Sweep then
-				SweepAt = Now + 1
-			end
-
 			for index = #Lists, 1, -1 do
 				local list = Lists[index]
 
@@ -17778,7 +17933,7 @@ return LPH_JIT_MAX(function()
 
 				if list.Stale then
 					list.Stale = false
-					Rebuild(list)
+					RebuildChain(list)
 				end
 
 				if not list.Rooted then
@@ -17797,9 +17952,12 @@ return LPH_JIT_MAX(function()
 
 				if not Shown then
 					list.Shown = false
-					ParkAll(list)
+					DetachAll(list)
+					DetachScroll(list)
 					continue
 				end
+
+				RestoreScroll(list)
 
 				local Scroll = list.Scroll
 				local Page = list.PageScroll
@@ -17808,7 +17966,7 @@ return LPH_JIT_MAX(function()
 				local Offset = Page and math.floor(Scroll.AbsolutePosition.Y - Page.AbsolutePosition.Y + 0.5) or 0
 				local PageH = Page and Page.AbsoluteWindowSize.Y or 0
 
-				if Sweep or list.Dirty or not list.Shown or CanvasY ~= list.CanvasY or ViewH ~= list.ViewH or Offset ~= list.Offset or PageH ~= list.PageH then
+				if list.Dirty or not list.Shown or CanvasY ~= list.CanvasY or ViewH ~= list.ViewH or Offset ~= list.Offset or PageH ~= list.PageH then
 					list.Shown = true
 					list.CanvasY, list.ViewH, list.Offset, list.PageH = CanvasY, ViewH, Offset, PageH
 					Cull(list)
@@ -17821,42 +17979,134 @@ return LPH_JIT_MAX(function()
 			end
 		end
 
-		-- Runs when a row is parked (it is out of view by then).
-		Helpers.OptionCull.OnPark = function(row, callback)
-			ParkHooks[row] = callback
+		-- Drop hover state when a row leaves the mounted range.
+		Helpers.OptionCull.OnUnmount = function(row, callback)
+			UnmountHooks[row] = callback
 
-			-- the hook holds the row's object, which holds the row, so weak keys never let it go
 			row.Destroying:Connect(function()
-				ParkHooks[row] = nil
+				UnmountHooks[row] = nil
 			end)
 		end
 
-		-- Starts culling a list's rows. Returns a function that asks for a re-check, for changes
-		-- the list cannot see itself, like options sorted into a new order.
-		Helpers.OptionCull.Track = function(panel, scroll, layout, search)
+		-- Returns a marker for row additions, removals, filtering and order changes.
+		Helpers.OptionCull.Track = function(panel, scroll, layout, search, rows)
+			local RowGap = layout.Padding.Offset
+
+			layout.Parent = nil
+			scroll.AutomaticCanvasSize = Enum.AutomaticSize.None
+
 			local List = {
 				Panel = panel,
 				Scroll = scroll,
-				Parked = {},
-				Hooked = {},
+				ScrollParent = scroll.Parent,
+				ScrollSize = scroll.Size,
+				ScrollDetached = false,
+				Rows = rows,
+				OrderedRows = {},
+				VisibleRows = {},
+				VisibleIndex = {},
+				Mounted = {},
+				RowGap = RowGap,
+				RowStride = RowHeight + RowGap,
+				ContentHeight = 0,
+				VisibleCount = 0,
 				Dirty = true,
 				Stale = true,
 				AllParked = false,
+				OrderDirty = false,
+				VisibilityDirty = false,
 			}
 
-			local Mark = function()
+			local Mark = function(row, action, previousVisible)
+				if List.Dead then
+					return
+				end
+
+				local Root = row and row.References and row.References[1]
+				local HeightChanged = false
+
+				if action == "add" then
+					if not List.OrderDirty then
+						InsertOrderedRow(List, row)
+					end
+
+					List.VisibilityDirty = true
+
+					if Root.Visible then
+						List.VisibleCount += 1
+						HeightChanged = true
+					end
+				elseif action == "remove" then
+					List.OrderDirty = true
+					List.VisibilityDirty = true
+
+					if Root then
+						List.Mounted[Root] = nil
+
+						if Root.Parent == scroll then
+							local Hook = UnmountHooks[Root]
+
+							if Hook then
+								Hook()
+							end
+
+							Root.Parent = nil
+						end
+
+						if Root.Visible then
+							List.VisibleCount = math.max(0, List.VisibleCount - 1)
+							HeightChanged = true
+						end
+					end
+				elseif action == "visibility" then
+					List.VisibilityDirty = true
+
+					if previousVisible ~= Root.Visible then
+						List.VisibleCount = math.max(0, List.VisibleCount + (Root.Visible and 1 or -1))
+						HeightChanged = true
+					end
+				elseif action == "recount" then
+					local Count = 0
+
+					for _, Option in List.Rows do
+						if Option.References and Option.References[1] and Option.References[1].Visible then
+							Count += 1
+						end
+					end
+
+					HeightChanged = Count ~= List.VisibleCount
+					List.VisibleCount = Count
+					List.VisibilityDirty = true
+				else
+					List.OrderDirty = true
+					List.VisibilityDirty = true
+				end
+
 				List.Dirty = true
-				-- rows added or changed while the list is hidden or scrolled off the page must be
-				-- parked too; ParkAll skips lists still flagged as fully parked
 				List.AllParked = false
+
+				if HeightChanged then
+					SyncCanvas(List)
+				end
 			end
 
-			scroll.ChildAdded:Connect(Mark)
-			scroll.ChildRemoved:Connect(Mark)
-			layout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(Mark)
-
 			if search then
-				search:GetPropertyChangedSignal("ContentText"):Connect(Mark)
+				search:GetPropertyChangedSignal("ContentText"):Connect(function()
+					if List.RecountPending then
+						return
+					end
+
+					List.RecountPending = true
+					task.defer(function()
+						List.RecountPending = false
+
+						if List.Dead then
+							return
+						end
+
+						Mark(nil, "recount")
+					end)
+				end)
 			end
 
 			panel.AncestryChanged:Connect(function()
@@ -17865,6 +18115,11 @@ return LPH_JIT_MAX(function()
 
 			panel.Destroying:Connect(function()
 				List.Dead = true
+
+				if List.ScrollDetached then
+					List.Scroll:Destroy()
+					List.ScrollDetached = false
+				end
 			end)
 
 			Lists[#Lists + 1] = List
@@ -17873,7 +18128,7 @@ return LPH_JIT_MAX(function()
 				Stepper = Runtime.TrackInterfaceConnection(RunService.RenderStepped:Connect(Step))
 			end
 
-			return Mark
+			return Mark, List
 		end
 	end
 
@@ -17987,6 +18242,7 @@ return LPH_JIT_MAX(function()
 		Object.SearchFilteredInstances = {}
 		Object.SearchVisibleInstances = {}
 		Object.OptionBuildToken = 0
+		Object.OptionBuildCursor = 1
 		Object.OptionBuildRunning = false
 		Object.SaveReady = false
 
@@ -18298,19 +18554,20 @@ return LPH_JIT_MAX(function()
 			end
 		end
 	
-		Object.MarkOptionsDirty = Helpers.OptionCull.Track(References["ActionDropdown2"], References["ScrollingFrame_3"], References["UIListLayout_5"], References["TextBox_2"])
+		Object.MarkOptionsDirty, Object.OptionCullList = Helpers.OptionCull.Track(
+			References["ActionDropdown2"],
+			References["ScrollingFrame_3"],
+			References["UIListLayout_5"],
+			References["TextBox_2"],
+			Object.DropdownOptions
+		)
 
 		Object.UpdateDropdownPanelHeight = function(self)
 			if not config.FitDropdownHeight then
 				return
 			end
 
-			local ContentY = LayoutOffset(References["ActionDropdown2"], References["UIListLayout_5"].AbsoluteContentSize.Y)
-			local CanvasY = LayoutOffset(References["ScrollingFrame_3"], References["ScrollingFrame_3"].AbsoluteCanvasSize.Y)
-
-			if CanvasY > ContentY then
-				ContentY = CanvasY
-			end
+			local ContentY = Object.OptionCullList.ContentHeight
 
 			local FooterHeight = 0
 
@@ -18332,10 +18589,8 @@ return LPH_JIT_MAX(function()
 			end
 		end
 	
-		if config.FitDropdownHeight then
-			Object.Signals[#Object.Signals + 1] = References["UIListLayout_5"]:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
-				Object:UpdateDropdownPanelHeight()
-			end)
+		Object.OptionCullList.OnContentChanged = function()
+			Object:UpdateDropdownPanelHeight()
 		end
 	
 		do
@@ -18578,7 +18833,12 @@ return LPH_JIT_MAX(function()
 				Matched = string.find(string.lower(Suffix), Query, 1, true)
 			end
 
+			local WasVisible = Root.Visible
 			Root.Visible = Matched and true or false
+
+			if WasVisible ~= Root.Visible then
+				Object.MarkOptionsDirty(optionObject, "visibility", WasVisible)
+			end
 
 			if Matched then
 				Object.SearchVisibleInstances[Root] = true
@@ -18586,7 +18846,9 @@ return LPH_JIT_MAX(function()
 		end
 
 		Object.PumpOptionInstances = function(self)
-			if self.OptionBuildRunning or not References["ActionDropdown"].Visible then
+			if self.OptionBuildRunning
+				or not References["ActionDropdown2"].Visible
+				or self.OptionBuildCursor > #self.SortedOptions then
 				return
 			end
 
@@ -18599,7 +18861,7 @@ return LPH_JIT_MAX(function()
 				Helpers.RowBudget.Acquire()
 
 				while self.OptionBuildToken == Token do
-					if not References["ActionDropdown"].Visible then
+					if not References["ActionDropdown2"].Visible then
 						break
 					end
 
@@ -18608,10 +18870,12 @@ return LPH_JIT_MAX(function()
 					local Created = 0
 					local Waiting = false
 
-					for Order = 1, #self.SortedOptions do
+					while self.OptionBuildCursor <= #self.SortedOptions do
+						local Order = self.OptionBuildCursor
 						local StateData = self.SortedOptions[Order]
 
 						if self.OptionsLookUp[StateData.option] ~= nil then
+							self.OptionBuildCursor += 1
 							continue
 						end
 
@@ -18638,15 +18902,12 @@ return LPH_JIT_MAX(function()
 						self.OptionsLookUp[StateData.option] = OptionObject
 						ApplyOptionSearch(OptionObject)
 						Created += 1
+						self.OptionBuildCursor += 1
 						Helpers.RowBudget.Spent += os.clock() - Started
 					end
 
 					if Created == 0 and not Waiting then
 						break
-					end
-
-					if Created > 0 and config.FitDropdownHeight then
-						self:UpdateDropdownPanelHeight()
 					end
 
 					task.wait()
@@ -18745,6 +19006,7 @@ return LPH_JIT_MAX(function()
 			table.sort(Object.SortedOptions, function(a, b)
 				return a.option:lower() < b.option:lower()
 			end)
+			Object.OptionBuildCursor = 1
 
 			for order, stateData in Object.SortedOptions do
 				local Existing = Object.OptionsLookUp[stateData.option]
@@ -18826,6 +19088,13 @@ return LPH_JIT_MAX(function()
 		Object.CleanUp = function(self)
 			self.OptionBuildToken += 1
 			self.OptionBuildRunning = false
+			self.OptionCullList.Dead = true
+
+			for _, Option in table.clone(self.DropdownOptions) do
+				Option.ParentDestroying = true
+				Option:Destroy()
+			end
+
 			self:RemoveAction(References[1])
 		end
 	
@@ -18855,12 +19124,6 @@ return LPH_JIT_MAX(function()
 	
 				for i, v in Object.SearchVisibleInstances do
 					Object.SearchVisibleInstances[i] = nil
-				end
-	
-				if config.FitDropdownHeight then
-					task.defer(function()
-						Object:UpdateDropdownPanelHeight()
-					end)
 				end
 	
 				return
@@ -18921,24 +19184,21 @@ return LPH_JIT_MAX(function()
 				ProcessObject(objectTab)
 			end
 	
-			if config.FitDropdownHeight then
-				task.defer(function()
-					Object:UpdateDropdownPanelHeight()
-				end)
-			end
 		end)
 	
 		Object.Signals[#Object.Signals + 1] = References["ActionDropdown"]:GetPropertyChangedSignal("Visible"):Connect(function()
 			References["ActionDropdown2"].Visible = References["ActionDropdown"].Visible and not Object.Collapsed
 
-			if References["ActionDropdown"].Visible then
-				Object:PumpOptionInstances()
-			end
-
 			if References["ActionDropdown2"].Visible then
 				self:AddAction(References[2])
 			else
 				self:RemoveAction(References[2])
+			end
+		end)
+
+		Object.Signals[#Object.Signals + 1] = References["ActionDropdown2"]:GetPropertyChangedSignal("Visible"):Connect(function()
+			if References["ActionDropdown2"].Visible then
+				Object:PumpOptionInstances()
 			end
 		end)
 	
@@ -19202,7 +19462,6 @@ return LPH_JIT_MAX(function()
 	
 		table.insert(self.DropdownOptions, Object)
 	
-		local Parent = self.References["ScrollingFrame_3"]
 		local References = GetReferenceFactory(self.References)
 	
 		Object.ParentObject = self
@@ -19217,10 +19476,10 @@ return LPH_JIT_MAX(function()
 			References["ActionToggle_2"].BackgroundTransparency = 1
 			References["ActionToggle_2"].BorderColor3 = Color3.fromRGB(0, 0, 0)
 			References["ActionToggle_2"].BorderSizePixel = 0
-			References["ActionToggle_2"].LayoutOrder = config.LayoutOrder or #Parent:GetChildren()
+			References["ActionToggle_2"].LayoutOrder = config.LayoutOrder or (#self.DropdownOptions + 1)
 			References["ActionToggle_2"].Size = UDim2.new(1, 0, 0, 30)
 			References["ActionToggle_2"].Name = "ActionToggle" -- Frame
-			References["ActionToggle_2"].Parent = Parent -- StarterGui.ScreenGui.CanvasGroup.Page.ScrollingFrame.SectionFrame.Actions.ActionDropdown2.ScrollingFrame.ActionToggle
+			References["ActionToggle_2"].Parent = nil
 			do
 				References["TextLabel_11"].FontFace = Helpers.OptionFonts.Idle
 				References["TextLabel_11"].FontSize = Enum.FontSize.Size14
@@ -19546,7 +19805,7 @@ return LPH_JIT_MAX(function()
 			PaintOption()
 		end)
 
-		Helpers.OptionCull.OnPark(References["ActionToggle_2"], function()
+		Helpers.OptionCull.OnUnmount(References["ActionToggle_2"], function()
 			if Hovered then
 				Hovered = false
 				PaintOption()
@@ -19628,9 +19887,11 @@ return LPH_JIT_MAX(function()
 		end)
 	
 		Object.CleanUp = function(self)
-			config.State = false
-	
-			Object:UpdateState()
+			if not Object.ParentDestroying then
+				config.State = false
+
+				Object:UpdateState()
+			end
 	
 			for index, object in Object.ParentObject.DropdownOptions do
 				if object ~= Object then
@@ -19654,8 +19915,11 @@ return LPH_JIT_MAX(function()
 	
 			Object.ParentObject.ConfigOptions[config.Text] = nil
 			Object.ParentObject.OptionsLookUp[config.Text] = nil
-	
-			task.spawn(config.Callback or NoCallback, config.Text, nil, Object.ParentObject.ConfigOptions)
+
+			if not Object.ParentDestroying then
+				Object.ParentObject.MarkOptionsDirty(Object, "remove")
+				task.spawn(config.Callback or NoCallback, config.Text, nil, Object.ParentObject.ConfigOptions)
+			end
 		end
 		
 		if not Object.ParentObject.config.MultiSelect and config.State then
@@ -19708,6 +19972,7 @@ return LPH_JIT_MAX(function()
 		end
 
 		Building = false
+		Object.ParentObject.MarkOptionsDirty(Object, "add")
 
 		return Object
 	end
