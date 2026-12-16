@@ -103,9 +103,10 @@ return LPH_JIT_MAX(function()
 		           the value and a chevron. Colour is the hex text plus a swatch.
 		  Toasts   Glass card, gradient icon tile, gradient time bar.
 
-		Fonts are Nunito. Palette keys added: Popover (menus and popovers that must be
-		solid) and Faint (third level text). Other themes fall back to Section and
-		Muted when they do not define them.
+		Fonts are Nunito. Palette keys added: Popover (menus, popovers, and other
+		solid cards) and Faint (third level text). Section is a near-clear white wash
+		for menu glass, so a solid card must not use it. Other themes fall back to
+		Section and Muted when they do not define Popover or Faint.
 
 		ACRYLIC (2026-12-16)
 		--------------------
