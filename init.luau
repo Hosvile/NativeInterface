@@ -375,11 +375,11 @@ return LPH_JIT_MAX(function()
 		  HoverCursor           Default false: the mouse keeps the arrow cursor over the
 		                        menu (text boxes keep the text cursor). true lets Roblox
 		                        show its hand cursor over buttons.
-  ForceCursor           Default true: while the window is open the mouse icon shows
-                        and the mouse is free (MouseIconEnabled on, MouseBehavior
-                        Default), for games that hide the cursor even when unlocked.
-                        Closing the window gives back the game's own values. Several
-                        windows share one lease. false leaves the game's cursor alone.
+  ForceCursor           Default true: while the window is open and the mouse is unlocked
+                        (MouseBehavior Default), the mouse icon is shown, for games that
+                        hide the cursor even when unlocked. The lock itself is never
+                        changed. Closing the window gives back the game's icon setting.
+                        Several windows share one lease. false leaves the cursor alone.
 		  Acrylic / Blur        Default true. false: this window never blurs the world
 		                        behind it. Window:SetAcrylic(bool) changes it later.
 		                        The player's Settings > Acrylic switch (Library.SetAcrylic)
@@ -1112,7 +1112,7 @@ return LPH_JIT_MAX(function()
 		2026-12-10 - Settings cards sit in two columns and use the same section color and outline as the menu.
 		2026-12-11 - The menu stays at its design size and scales down when the screen is too small, including landscape phones.
 		2026-12-12 - The window's real size is the scaled size, and it stays inside the safe area so a landscape phone does not clip it.
-		2026-12-19 - An open window turns the mouse icon on and frees the mouse (MouseBehavior Default), so games that hide the cursor while unlocked still show one. Closing the window restores the game's values. CreateWindow ForceCursor = false opts out.
+		2026-12-19 - An open window shows the mouse icon while the mouse is unlocked (MouseBehavior Default), so games that hide the cursor while unlocked still show one. It never changes the lock; closing the window restores the game's icon setting. CreateWindow ForceCursor = false opts out.
 		2026-12-13 - Full max fills the safe area. Tabs sit on top at 160 by 42, search stays on that row, and sections use up to three columns. Window puts the sidebar back, including tab width. Saved as FullMax.
 		2026-12-13 - Settings > Reset script puts every feature back to its default, writes state.json, and runs OnSettingsReset so the host can flush its own config. Menu colors stay.
 		2026-12-14 - CreateInput value stays 14px. TextScaled is off, and a long value truncates at the end instead of shrinking.
@@ -3959,10 +3959,11 @@ return LPH_JIT_MAX(function()
 			screenGui.DescendantAdded:Connect(Watch)
 		end
 
-		-- Cursor lease: while a window is open the mouse icon shows and the mouse is free, because some
-		-- games hide the cursor even when it is unlocked. Each open window holds a lease. When the last
-		-- lease ends, the game's own MouseIconEnabled and MouseBehavior come back. Touch-only devices take no lease.
-		Theme.CursorLease = { Owners = {}, Count = 0, Saved = nil }
+		-- Cursor lease: while a window is open and the mouse is unlocked (MouseBehavior Default), the mouse
+		-- icon is shown, because some games hide the cursor even when it is unlocked. The lease never
+		-- changes MouseBehavior: a locked mouse stays locked. Minimizing the window ends its lease.
+		-- Each open window holds a lease; the game's icon setting comes back when the last lease ends.
+		Theme.CursorLease = { Owners = {}, Count = 0, Saved = nil, Conn = nil }
 
 		Theme.TakeCursorLease = function(owner)
 			local Lease = Theme.CursorLease
@@ -3975,14 +3976,20 @@ return LPH_JIT_MAX(function()
 			Lease.Count += 1
 
 			if Lease.Count == 1 then
-				Lease.Saved = {
-					Icon = UserInputService.MouseIconEnabled,
-					Behavior = UserInputService.MouseBehavior,
-				}
+				Lease.Saved = UserInputService.MouseIconEnabled
+				-- follows the lock while open: unlocking shows the icon, locking leaves it alone
+				Lease.Conn = UserInputService:GetPropertyChangedSignal("MouseBehavior"):Connect(Theme.ApplyCursorLease)
 			end
 
-			UserInputService.MouseIconEnabled = true
-			UserInputService.MouseBehavior = Enum.MouseBehavior.Default
+			Theme.ApplyCursorLease()
+		end
+
+		Theme.ApplyCursorLease = function()
+			local Lease = Theme.CursorLease
+
+			if Lease.Count > 0 and UserInputService.MouseBehavior == Enum.MouseBehavior.Default then
+				UserInputService.MouseIconEnabled = true
+			end
 		end
 
 		Theme.ReturnCursorLease = function(owner)
@@ -3995,9 +4002,13 @@ return LPH_JIT_MAX(function()
 			Lease.Owners[owner] = nil
 			Lease.Count -= 1
 
-			if Lease.Count == 0 and Lease.Saved then
-				UserInputService.MouseIconEnabled = Lease.Saved.Icon
-				UserInputService.MouseBehavior = Lease.Saved.Behavior
+			if Lease.Count == 0 and Lease.Saved ~= nil then
+				if Lease.Conn then
+					Lease.Conn:Disconnect()
+					Lease.Conn = nil
+				end
+
+				UserInputService.MouseIconEnabled = Lease.Saved
 				Lease.Saved = nil
 			end
 		end
