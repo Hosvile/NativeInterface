@@ -354,7 +354,7 @@ return LPH_JIT_MAX(function()
 
 		CONFIG CreateWindow: Parent?, BrandText?, VersionText?, OnSettingsClick? / SettingsCallback?,
 		                     OnCloseClick?, InlineDescriptions?, WindowScaleAnimation?,
-		                     HoverCursor?, Acrylic? / Blur?, PageSlide?
+		                     HoverCursor?, ForceCursor?, Acrylic? / Blur?, PageSlide?
 		  OnCloseClick(window)  The X in the top bar calls this when it is a function.
 		                        Without it, X minimizes like the minimize button (the
 		                        restore chip brings the window back). Nothing is destroyed.
@@ -375,6 +375,11 @@ return LPH_JIT_MAX(function()
 		  HoverCursor           Default false: the mouse keeps the arrow cursor over the
 		                        menu (text boxes keep the text cursor). true lets Roblox
 		                        show its hand cursor over buttons.
+  ForceCursor           Default true: while the window is open the mouse icon shows
+                        and the mouse is free (MouseIconEnabled on, MouseBehavior
+                        Default), for games that hide the cursor even when unlocked.
+                        Closing the window gives back the game's own values. Several
+                        windows share one lease. false leaves the game's cursor alone.
 		  Acrylic / Blur        Default true. false: this window never blurs the world
 		                        behind it. Window:SetAcrylic(bool) changes it later.
 		                        The player's Settings > Acrylic switch (Library.SetAcrylic)
@@ -1107,6 +1112,7 @@ return LPH_JIT_MAX(function()
 		2026-12-10 - Settings cards sit in two columns and use the same section color and outline as the menu.
 		2026-12-11 - The menu stays at its design size and scales down when the screen is too small, including landscape phones.
 		2026-12-12 - The window's real size is the scaled size, and it stays inside the safe area so a landscape phone does not clip it.
+		2026-12-19 - An open window turns the mouse icon on and frees the mouse (MouseBehavior Default), so games that hide the cursor while unlocked still show one. Closing the window restores the game's values. CreateWindow ForceCursor = false opts out.
 		2026-12-13 - Full max fills the safe area. Tabs sit on top at 160 by 42, search stays on that row, and sections use up to three columns. Window puts the sidebar back, including tab width. Saved as FullMax.
 		2026-12-13 - Settings > Reset script puts every feature back to its default, writes state.json, and runs OnSettingsReset so the host can flush its own config. Menu colors stay.
 		2026-12-14 - CreateInput value stays 14px. TextScaled is off, and a long value truncates at the end instead of shrinking.
@@ -3951,6 +3957,49 @@ return LPH_JIT_MAX(function()
 			end
 
 			screenGui.DescendantAdded:Connect(Watch)
+		end
+
+		-- Cursor lease: while a window is open the mouse icon shows and the mouse is free, because some
+		-- games hide the cursor even when it is unlocked. Each open window holds a lease. When the last
+		-- lease ends, the game's own MouseIconEnabled and MouseBehavior come back. Touch-only devices take no lease.
+		Theme.CursorLease = { Owners = {}, Count = 0, Saved = nil }
+
+		Theme.TakeCursorLease = function(owner)
+			local Lease = Theme.CursorLease
+
+			if Lease.Owners[owner] or not UserInputService.MouseEnabled then
+				return
+			end
+
+			Lease.Owners[owner] = true
+			Lease.Count += 1
+
+			if Lease.Count == 1 then
+				Lease.Saved = {
+					Icon = UserInputService.MouseIconEnabled,
+					Behavior = UserInputService.MouseBehavior,
+				}
+			end
+
+			UserInputService.MouseIconEnabled = true
+			UserInputService.MouseBehavior = Enum.MouseBehavior.Default
+		end
+
+		Theme.ReturnCursorLease = function(owner)
+			local Lease = Theme.CursorLease
+
+			if not Lease.Owners[owner] then
+				return
+			end
+
+			Lease.Owners[owner] = nil
+			Lease.Count -= 1
+
+			if Lease.Count == 0 and Lease.Saved then
+				UserInputService.MouseIconEnabled = Lease.Saved.Icon
+				UserInputService.MouseBehavior = Lease.Saved.Behavior
+				Lease.Saved = nil
+			end
 		end
 
 		Theme.UseFitRoot = function(screenGui)
@@ -11920,14 +11969,28 @@ return LPH_JIT_MAX(function()
 			Object:SearchHideSuggestions()
 		end)
 
+		-- ForceCursor (default on): the mouse icon shows and the mouse is free while this window is open.
+		-- No local here: CreateWindow is at the 200-local limit, so read config directly.
 		Object.Signals[#Object.Signals + 1] = References["CanvasGroup"]:GetPropertyChangedSignal("Visible"):Connect(function()
 			Chrome.MouseModal.Visible = References["CanvasGroup"].Visible
+
+			if config.ForceCursor ~= false then
+				if References["CanvasGroup"].Visible then
+					Theme.TakeCursorLease(Object)
+				else
+					Theme.ReturnCursorLease(Object)
+				end
+			end
 
 			if not References["CanvasGroup"].Visible then
 				Status.DescriptionOverlay.Visible = false
 				Object:SearchHideSuggestions()
 			end
 		end)
+
+		if config.ForceCursor ~= false and References["CanvasGroup"].Visible then
+			Theme.TakeCursorLease(Object)
+		end
 
 		Search.WindowMinimize = Object.Minimize
 
@@ -11943,6 +12006,7 @@ return LPH_JIT_MAX(function()
 		end
 
 		Object.CleanUp = function(self)
+			Theme.ReturnCursorLease(Object)
 			Search.Teardown = true
 			self:SearchHideSuggestions()
 			self:HideColorPickerPopover()
