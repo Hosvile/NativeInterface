@@ -18996,6 +18996,43 @@ return LPH_JIT_MAX(function()
 			end)
 		end
 
+		-- chosen options first, then the rest; each group sorted by name
+		Object.SortOptionList = function(self)
+			local Chosen = self.ConfigOptions
+
+			table.sort(self.SortedOptions, function(a, b)
+				local AChosen = Chosen[a.option] == true
+				local BChosen = Chosen[b.option] == true
+
+				if AChosen ~= BChosen then
+					return AChosen
+				end
+
+				return a.option:lower() < b.option:lower()
+			end)
+		end
+
+		-- re-sorts after a choice changes and moves the built rows to match
+		Object.ResortOptions = function(self)
+			self:SortOptionList()
+			self.OptionBuildCursor = 1
+
+			for order, stateData in self.SortedOptions do
+				local Existing = self.OptionsLookUp[stateData.option]
+
+				if Existing == nil then
+					continue
+				end
+
+				if Existing.config.LayoutOrder ~= order then
+					Existing.config.LayoutOrder = order
+					Existing:UpdateLayoutOrder()
+				end
+			end
+
+			self.MarkOptionsDirty()
+		end
+
 		Object.UpdateOptions = function(self, newOptions, replace, suffixes)
 			for option, state in newOptions do
 				if type(state) == "boolean" then
@@ -19078,9 +19115,7 @@ return LPH_JIT_MAX(function()
 				Object.ConfigOptions[option] = state
 			end
 
-			table.sort(Object.SortedOptions, function(a, b)
-				return a.option:lower() < b.option:lower()
-			end)
+			Object:SortOptionList()
 			Object.OptionBuildCursor = 1
 
 			for order, stateData in Object.SortedOptions do
@@ -19153,6 +19188,8 @@ return LPH_JIT_MAX(function()
 				end
 			end
 
+			self:ResortOptions()
+
 			if silent then
 				return
 			end
@@ -19183,9 +19220,7 @@ return LPH_JIT_MAX(function()
 			Object.SortedOptions[#Object.SortedOptions + 1] = {option = option, state = state}
 		end
 	
-		table.sort(Object.SortedOptions, function(a, b)
-			return a.option:lower() < b.option:lower()
-		end)
+		Object:SortOptionList()
 
 		Object.Signals[#Object.Signals + 1] = References["TextBox_2"]:GetPropertyChangedSignal("ContentText"):Connect(function()
 			local String = References["TextBox_2"].ContentText
@@ -19496,6 +19531,8 @@ return LPH_JIT_MAX(function()
 					break
 				end
 			end
+
+			Object:ResortOptions()
 
 			local Option = Object.OptionsLookUp[optionName]
 
@@ -20035,6 +20072,8 @@ return LPH_JIT_MAX(function()
 			
 			Object:UpdateState()
 	
+			Object.ParentObject:ResortOptions()
+
 			task.spawn(config.Callback or NoCallback, config.Text, config.State, Object.ParentObject.ConfigOptions)
 		end)} do
 			Object.Signals[#Object.Signals + 1] = signal
