@@ -4,6 +4,7 @@
 -- Controls  one of each row, then Set* without rebuilding
 -- Lists     State, suffixes, saved SelectedOption, UpdateOptions, multi-select, capped panel
 -- Mini      CreateMiniDropdown. Name on the left, choice on the chip. Order, Suffixes, StateKey.
+-- Picker    CreatePicker. A row that opens a card sheet: search, group tabs, Hide completed, option chips.
 -- Gates     lock on every row, keybind chips
 -- Layout    two sections, header and description, paragraph
 -- Readout   CreateReadout is a status line. UpdateInput replaces it. It is not a text box.
@@ -664,6 +665,185 @@ Mini:CreateButton({
 	Text = "Mini select Keypress",
 	Callback = function()
 		CastMini:SetSelected("Keypress", false)
+	end,
+})
+
+local PickerPage = ListsSection:CreateSectionOption({
+	Text = "Picker",
+	IsSelected = false,
+})
+
+local PickerLabel = PickerPage:CreateLabel({
+	Header = "Card picker",
+	Description = "CreatePicker. Click the field to open the sheet: search, group tabs with counts, Hide completed, and option chips. OnOpen runs each time the sheet opens. Items here are demo data.",
+})
+
+local PickerGroups = {
+	{ Id = "Rods", Name = "Rods" },
+	{ Id = "Story", Name = "Story" },
+	{ Id = "Side", Name = "Side" },
+}
+
+local PickerItems = {
+	{
+		Id = "rod:Alpha",
+		Name = "Alpha Rod",
+		Group = "Rods",
+		Sub = "Lv 10 · 2 quests",
+		Search = "first rod",
+		Options = {
+			{ Id = "Quest", Name = "Unlock" },
+			{ Id = "Mastery", Name = "Mastery", Star = true, Note = "0/3" },
+		},
+		Done = { Quest = false, Mastery = false },
+	},
+	{
+		Id = "rod:Beta",
+		Name = "Beta Rod",
+		Group = "Rods",
+		Sub = "Lv 20",
+		Options = {
+			{ Id = "Quest", Name = "Craft" },
+		},
+		Done = { Quest = true },
+	},
+	{
+		Id = "story:Gamma",
+		Name = "Gamma Trail",
+		Group = "Story",
+		Sub = "3 steps",
+		Done = false,
+	},
+	{
+		Id = "side:Delta",
+		Name = "Delta Errand",
+		Group = "Side",
+		Sub = "Repeats",
+		Done = true,
+	},
+}
+
+local Picker
+Picker = PickerLabel:CreatePicker({
+	Text = "Quests",
+	Title = "Choose quests",
+	Subtitle = "Pick as many as you like.",
+	Noun = "quests",
+	Groups = PickerGroups,
+	Items = PickerItems,
+	Default = { "rod:Alpha|Quest" },
+	StateKey = "InterfaceTestPicker",
+	HideDone = "Hide completed",
+	HideDoneDefault = false,
+	Loading = "Reading the quest list...",
+	OnOpen = function()
+		Log("picker opened")
+
+		-- progress is read fresh each time the sheet opens
+		Picker:UpdateItem("rod:Alpha", {
+			Sub = "Lv 10 · 3 quests",
+			Options = {
+				{ Id = "Quest", Name = "Unlock" },
+				{ Id = "Mastery", Name = "Mastery", Star = true, Note = "1/3" },
+			},
+			Done = { Quest = true, Mastery = false },
+		})
+	end,
+	Callback = function(keys)
+		Log("picker", table.concat(keys, ", "))
+	end,
+})
+
+local SinglePicker = PickerLabel:CreatePicker({
+	Text = "One story step",
+	Title = "Choose one",
+	Subtitle = "Picking a card replaces the pick and closes the sheet.",
+	Noun = "steps",
+	Groups = PickerGroups,
+	Items = PickerItems,
+	Single = true,
+	Default = {},
+	HideDone = false,
+	Callback = function(keys)
+		Log("single", table.concat(keys, ", "))
+	end,
+})
+
+PickerLabel:CreateButton({
+	Text = "Pick Gamma, skip callback",
+	Callback = function()
+		Picker:SetValue({ "story:Gamma" }, false)
+	end,
+})
+
+PickerLabel:CreateButton({
+	Text = "Pick Gamma, fire callback",
+	Callback = function()
+		Picker:SetValue({ "story:Gamma" }, true)
+	end,
+})
+
+PickerLabel:CreateButton({
+	Text = "Clear picks",
+	Callback = function()
+		Picker:SetValue({}, true)
+	end,
+})
+
+PickerLabel:CreateButton({
+	Text = "Read picks",
+	Callback = function()
+		Log("picks", table.concat(Picker:Get(), ", "), "Alpha quest chosen:", Picker:IsChosen("rod:Alpha|Quest"))
+	end,
+})
+
+PickerLabel:CreateButton({
+	Text = "Mark Beta done",
+	Callback = function()
+		Picker:UpdateItem("rod:Beta", { Done = true, Sub = "Lv 20 · done" })
+	end,
+})
+
+PickerLabel:CreateButton({
+	Text = "Short list (Rods only)",
+	Callback = function()
+		local Rods = {}
+
+		for _, item in PickerItems do
+			if item.Group == "Rods" then
+				table.insert(Rods, item)
+			end
+		end
+
+		Picker:SetItems(Rods)
+	end,
+})
+
+PickerLabel:CreateButton({
+	Text = "Full list",
+	Callback = function()
+		Picker:SetItems(PickerItems)
+	end,
+})
+
+PickerLabel:CreateButton({
+	Text = "Open sheet",
+	Callback = function()
+		Picker:Open()
+	end,
+})
+
+PickerLabel:CreateButton({
+	Text = "Close sheet",
+	Callback = function()
+		Picker:Close(false)
+	end,
+})
+
+PickerLabel:CreateButton({
+	Text = "Retitle sheet",
+	Callback = function()
+		Picker:SetTitle("Choose quests (renamed)", "Subtitle changed by SetTitle.")
 	end,
 })
 
