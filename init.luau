@@ -1280,13 +1280,95 @@ return LPH_JIT_MAX(function()
 	local TextService = game:GetService("TextService")
 	local Players = game:GetService("Players")
 
+	-- Library images. When the executor has getcustomasset, each known image is downloaded once from the
+	-- NativeInterface repo's Assets folder, saved under Native/Interface/Assets, and loaded with getcustomasset.
+	-- Without getcustomasset (or the file functions it needs) the rbxassetid:// link is used, as before.
+	local AssetIds = {
+		["105446948869784"] = true,
+		["72296609649861"] = true,
+		["106205298246017"] = true,
+		["114499998778667"] = true,
+		["84691420588185"] = true,
+		["8992230677"] = true,
+		["102270248923721"] = true,
+		["133540704903699"] = true,
+		["87591153553197"] = true,
+		["116133320586695"] = true,
+		["102586401053545"] = true,
+		["75115213722716"] = true,
+		["90114693712989"] = true,
+		["78369572108119"] = true,
+	}
+	local AssetCache = {}
+	local AssetRepo = "https://raw.githubusercontent.com/Hosvile/NativeInterface/main/Assets/"
+	local AssetDir = "Native/Interface/Assets"
+
+	local ResolveAsset = function(url)
+		if type(url) ~= "string" then
+			return url
+		end
+
+		local id = string.match(url, "^rbxassetid://(%d+)$")
+
+		if not id or not AssetIds[id] then
+			return url
+		end
+
+		if AssetCache[id] ~= nil then
+			return AssetCache[id] or url
+		end
+
+		-- Tried once per session. A failure falls back to the rbxassetid:// link.
+		AssetCache[id] = false
+
+		if type(getcustomasset) ~= "function" or type(writefile) ~= "function" or type(isfile) ~= "function" or type(isfolder) ~= "function" or type(makefolder) ~= "function" then
+			return url
+		end
+
+		local okDirs = pcall(function()
+			for _, folder in ipairs({ "Native", "Native/Interface", AssetDir }) do
+				if not isfolder(folder) then
+					makefolder(folder)
+				end
+			end
+		end)
+
+		if not okDirs then
+			return url
+		end
+
+		local path = AssetDir .. "/" .. id .. ".png"
+
+		if not isfile(path) then
+			local okGet, body = pcall(function()
+				return game:HttpGet(AssetRepo .. id .. ".png")
+			end)
+
+			if not (okGet and type(body) == "string" and string.sub(body, 1, 4) == "\137PNG") then
+				return url
+			end
+
+			pcall(writefile, path, body)
+		end
+
+		local okAsset, asset = pcall(getcustomasset, path)
+
+		if okAsset and type(asset) == "string" and asset ~= "" then
+			AssetCache[id] = asset
+
+			return asset
+		end
+
+		return url
+	end
+
 	local MenuIcons = {
-		Brand = "rbxassetid://105446948869784",
-		Search = "rbxassetid://72296609649861",
-		Settings = "rbxassetid://106205298246017",
-		Section = "rbxassetid://114499998778667",
-		Notification = "rbxassetid://84691420588185",
-		Restore = "rbxassetid://105446948869784",
+		Brand = ResolveAsset("rbxassetid://105446948869784"),
+		Search = ResolveAsset("rbxassetid://72296609649861"),
+		Settings = ResolveAsset("rbxassetid://106205298246017"),
+		Section = ResolveAsset("rbxassetid://114499998778667"),
+		Notification = ResolveAsset("rbxassetid://84691420588185"),
+		Restore = ResolveAsset("rbxassetid://105446948869784"),
 	}
 
 	-- Saved state: state.json records, Auto Save, settings.json writes.
@@ -2031,8 +2113,11 @@ return LPH_JIT_MAX(function()
 	local Runtime = {}
 	Runtime.KeybindInputGuard = {}
 
+		-- getgenv is not on every executor. Fall back to _G so the library still loads.
+		Runtime.SharedEnv = (type(getgenv) == "function" and getgenv()) or _G
+
 	Runtime.KeybindInputGuard.IsSuppressed = function()
-		local UntilClock = getgenv().__NativeKeybindSuppressUntil
+		local UntilClock = Runtime.SharedEnv.__NativeKeybindSuppressUntil
 
 		return type(UntilClock) == "number" and os.clock() < UntilClock
 	end
@@ -2047,11 +2132,11 @@ return LPH_JIT_MAX(function()
 		return Ok and ChatFocused == true
 	end
 
-	Runtime.InterfaceConnections = getgenv().__NativeInterfaceConnections
+	Runtime.InterfaceConnections = Runtime.SharedEnv.__NativeInterfaceConnections
 
 	if type(Runtime.InterfaceConnections) ~= "table" then
 		Runtime.InterfaceConnections = {}
-		getgenv().__NativeInterfaceConnections = Runtime.InterfaceConnections
+		Runtime.SharedEnv.__NativeInterfaceConnections = Runtime.InterfaceConnections
 	end
 
 	Runtime.DisconnectInterfaceConnections = function()
@@ -7590,7 +7675,7 @@ return LPH_JIT_MAX(function()
 
 	-- Soft radial glow from one image (a smooth radial falloff), tinted and stretched to an ellipse.
 	-- Same call shape as before; returns update(color, visible, alpha) and the image.
-	Helpers.GlowImage = "rbxassetid://8992230677"
+	Helpers.GlowImage = ResolveAsset("rbxassetid://8992230677")
 
 	Helpers.CreateRadialGlow = function(parent, posUDim, diameterX, diameterY, color, maxAlpha, steps, zIndex)
 		local Glow = Instance.new("ImageLabel")
@@ -10789,7 +10874,7 @@ return LPH_JIT_MAX(function()
 			PillGlow.Name = "Glow"
 			PillGlow.Active = false
 			PillGlow.BackgroundTransparency = 1
-			PillGlow.Image = "rbxassetid://8992230677"
+			PillGlow.Image = ResolveAsset("rbxassetid://8992230677")
 			PillGlow.ImageTransparency = 0.84
 			PillGlow.ZIndex = 0
 			PillGlow.Parent = WatermarkGui
@@ -13357,7 +13442,7 @@ return LPH_JIT_MAX(function()
 				Glow.Name = "GlassGlow"
 				Glow.Active = false
 				Glow.BackgroundTransparency = 1
-				Glow.Image = "rbxassetid://8992230677"
+				Glow.Image = ResolveAsset("rbxassetid://8992230677")
 				Glow.ImageTransparency = 1
 				Glow.AnchorPoint = Vector2.new(0.5, 0.5)
 				Glow.Position = UDim2.fromScale(0.5, 0.5)
@@ -14271,7 +14356,7 @@ return LPH_JIT_MAX(function()
 				References["TextLabel"].Parent = References["Tab"] -- StarterGui.ScreenGui.CanvasGroup.Navigation.Tabs.ScrollingFrame.Tab.TextLabel
 			end
 			do
-				References["ImageLabel_2"].ImageContent = Content.fromUri(config.Asset or "rbxassetid://102270248923721")
+				References["ImageLabel_2"].ImageContent = Content.fromUri(config.Asset or ResolveAsset("rbxassetid://102270248923721"))
 				References["ImageLabel_2"].ImageColor3 = AccentColor()
 				References["ImageLabel_2"].AnchorPoint = Vector2.new(0, 0.5)
 				References["ImageLabel_2"].BackgroundColor3 = Color3.fromRGB(255, 255, 255)
@@ -14343,7 +14428,7 @@ return LPH_JIT_MAX(function()
 		TabGlow.Name = "GlassGlow"
 		TabGlow.Active = false
 		TabGlow.BackgroundTransparency = 1
-		TabGlow.Image = "rbxassetid://8992230677"
+		TabGlow.Image = ResolveAsset("rbxassetid://8992230677")
 		TabGlow.ImageTransparency = 1
 		TabGlow.AnchorPoint = Vector2.new(0.5, 0.5)
 		TabGlow.Position = UDim2.fromScale(0.5, 0.5)
@@ -15341,7 +15426,7 @@ return LPH_JIT_MAX(function()
 				end
 			end
 			do
-				References["ImageLabel_9"].ImageContent = Content.fromUri("rbxassetid://133540704903699")
+				References["ImageLabel_9"].ImageContent = Content.fromUri(ResolveAsset("rbxassetid://133540704903699"))
 				References["ImageLabel_9"].ImageTransparency = 1
 				References["ImageLabel_9"].ImageColor3 = AccentColor()
 				References["ImageLabel_9"].AnchorPoint = Vector2.new(0, 0.5)
@@ -16033,7 +16118,7 @@ return LPH_JIT_MAX(function()
 							do
 								References["ImageButton_3"].Interactable = false
 								References["ImageButton_3"].Active = false
-								References["ImageButton_3"].ImageContent = Content.fromUri("rbxassetid://87591153553197")
+								References["ImageButton_3"].ImageContent = Content.fromUri(ResolveAsset("rbxassetid://87591153553197"))
 								References["ImageButton_3"].AnchorPoint = Vector2.new(0.5, 0.5)
 								References["ImageButton_3"].BackgroundColor3 = Color3.fromRGB(255, 255, 255)
 								References["ImageButton_3"].BackgroundTransparency = 1
@@ -16241,7 +16326,7 @@ return LPH_JIT_MAX(function()
 							local ToggleKnobIcon = Instance.new("ImageLabel")
 							ToggleKnobIcon.Name = "KnobIcon"
 							ToggleKnobIcon.Active = false
-							ToggleKnobIcon.ImageContent = Content.fromUri("rbxassetid://116133320586695")
+							ToggleKnobIcon.ImageContent = Content.fromUri(ResolveAsset("rbxassetid://116133320586695"))
 							ToggleKnobIcon.ImageColor3 = Color3.fromRGB(0, 0, 0)
 							ToggleKnobIcon.AnchorPoint = Vector2.new(0.5, 0.5)
 							ToggleKnobIcon.BackgroundTransparency = 1
@@ -16333,7 +16418,7 @@ return LPH_JIT_MAX(function()
 			CheckGlow.Name = "Glow"
 			CheckGlow.Active = false
 			CheckGlow.BackgroundTransparency = 1
-			CheckGlow.Image = "rbxassetid://8992230677"
+			CheckGlow.Image = ResolveAsset("rbxassetid://8992230677")
 			CheckGlow.ImageTransparency = 1
 			CheckGlow.AnchorPoint = Vector2.new(0.5, 0.5)
 			CheckGlow.Position = UDim2.new(1, -11, 0.5, 0)
@@ -16420,7 +16505,7 @@ return LPH_JIT_MAX(function()
 			end
 
 			if config.State then
-				KnobIcon.ImageContent = Content.fromUri("rbxassetid://102586401053545")
+				KnobIcon.ImageContent = Content.fromUri(ResolveAsset("rbxassetid://102586401053545"))
 				ToggleGradient.Color = AccentGradient()
 				SmoothTween(ToggleFill, EaseSmooth, { BackgroundTransparency = Locked and 0.55 or 0 })
 
@@ -16441,7 +16526,7 @@ return LPH_JIT_MAX(function()
 					BackgroundTransparency = Locked and 0.55 or 0,
 				})
 			else
-				KnobIcon.ImageContent = Content.fromUri("rbxassetid://116133320586695")
+				KnobIcon.ImageContent = Content.fromUri(ResolveAsset("rbxassetid://116133320586695"))
 				SmoothTween(ToggleFill, EaseSmooth, { BackgroundTransparency = 1 })
 
 				local TargetTrans = Locked and 0.93 or (ToggleHover and 0.82 or 0.88)
@@ -17185,7 +17270,7 @@ return LPH_JIT_MAX(function()
 						InputStroke.Parent = References["TextBoxFrame_3"]
 					end
 					do
-						References["ImageLabel_5"].ImageContent = Content.fromUri("rbxassetid://75115213722716")
+						References["ImageLabel_5"].ImageContent = Content.fromUri(ResolveAsset("rbxassetid://75115213722716"))
 						References["ImageLabel_5"].AnchorPoint = Vector2.new(1, 0.5)
 						References["ImageLabel_5"].BackgroundColor3 = Color3.fromRGB(255, 255, 255)
 						References["ImageLabel_5"].BackgroundTransparency = 1
@@ -18553,7 +18638,7 @@ return LPH_JIT_MAX(function()
 								local ToggleKnobIcon = Instance.new("ImageLabel")
 								ToggleKnobIcon.Name = "KnobIcon"
 								ToggleKnobIcon.Active = false
-								ToggleKnobIcon.ImageContent = Content.fromUri("rbxassetid://116133320586695")
+								ToggleKnobIcon.ImageContent = Content.fromUri(ResolveAsset("rbxassetid://116133320586695"))
 								ToggleKnobIcon.ImageColor3 = Color3.fromRGB(0, 0, 0)
 								ToggleKnobIcon.AnchorPoint = Vector2.new(0.5, 0.5)
 								ToggleKnobIcon.BackgroundTransparency = 1
@@ -18586,7 +18671,7 @@ return LPH_JIT_MAX(function()
 						References["UICorner_12"].Parent = References["TextBoxFrame_2"] -- StarterGui.ScreenGui.CanvasGroup.Page.ScrollingFrame.SectionFrame.Actions.ActionDropdown.InputBox.TextBoxFrame.UICorner
 					end
 					do
-						References["ImageLabel_4"].ImageContent = Content.fromUri("rbxassetid://133540704903699")
+						References["ImageLabel_4"].ImageContent = Content.fromUri(ResolveAsset("rbxassetid://133540704903699"))
 						References["ImageLabel_4"].AnchorPoint = Vector2.new(1, 0.5)
 						References["ImageLabel_4"].BackgroundColor3 = Color3.fromRGB(255, 255, 255)
 						References["ImageLabel_4"].BackgroundTransparency = 1
@@ -18714,7 +18799,7 @@ return LPH_JIT_MAX(function()
 						References["UIStroke_13"].Parent = References["Frame_10"] -- StarterGui.ScreenGui.CanvasGroup.Page.ScrollingFrame.SectionFrame.Actions.ActionDropdown2.InputBox.Frame.UIStroke
 					end
 					do
-						References["ImageLabel_8"].ImageContent = Content.fromUri("rbxassetid://90114693712989")
+						References["ImageLabel_8"].ImageContent = Content.fromUri(ResolveAsset("rbxassetid://90114693712989"))
 						References["ImageLabel_8"].AnchorPoint = Vector2.new(0, 0.5)
 						References["ImageLabel_8"].BackgroundColor3 = Color3.fromRGB(255, 255, 255)
 						References["ImageLabel_8"].BackgroundTransparency = 1
@@ -18838,7 +18923,7 @@ return LPH_JIT_MAX(function()
 				Glow.Name = "Glow"
 				Glow.Active = false
 				Glow.BackgroundTransparency = 1
-				Glow.Image = "rbxassetid://8992230677"
+				Glow.Image = ResolveAsset("rbxassetid://8992230677")
 				Glow.ImageTransparency = 1
 				Glow.AnchorPoint = Vector2.new(0.5, 0.5)
 				Glow.Position = UDim2.fromScale(0.5, 0.5)
@@ -18944,7 +19029,7 @@ return LPH_JIT_MAX(function()
 				if config.State then
 					References["ActionDropdown2"].GroupTransparency = 0
 	
-					KnobIcon.ImageContent = Content.fromUri("rbxassetid://102586401053545")
+					KnobIcon.ImageContent = Content.fromUri(ResolveAsset("rbxassetid://102586401053545"))
 	
 					FrameTweenObject.SetProperty({
 						BackgroundColor3 = AccentColor();
@@ -18960,7 +19045,7 @@ return LPH_JIT_MAX(function()
 				else
 					References["ActionDropdown2"].GroupTransparency = 0.5
 	
-					KnobIcon.ImageContent = Content.fromUri("rbxassetid://116133320586695")
+					KnobIcon.ImageContent = Content.fromUri(ResolveAsset("rbxassetid://116133320586695"))
 	
 					FrameTweenObject.SetProperty({
 						BackgroundColor3 = ControlColor();
@@ -19759,7 +19844,7 @@ return LPH_JIT_MAX(function()
 					do
 						References["ImageButton_6"].Interactable = false
 						References["ImageButton_6"].Active = false
-						References["ImageButton_6"].ImageContent = Content.fromUri("rbxassetid://78369572108119")
+						References["ImageButton_6"].ImageContent = Content.fromUri(ResolveAsset("rbxassetid://78369572108119"))
 						References["ImageButton_6"].ImageColor3 = Color3.fromRGB(255, 255, 255)
 						References["ImageButton_6"].ImageTransparency = 1
 						References["ImageButton_6"].AnchorPoint = Vector2.new(0.5, 0.5)
