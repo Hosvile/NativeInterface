@@ -1,0 +1,125 @@
+[
+  {
+    "id": "105446948869784",
+    "file": "105446948869784.png",
+    "usedFor": "Brand, Restore",
+    "usedAtLines": [
+      1284,
+      1289
+    ]
+  },
+  {
+    "id": "72296609649861",
+    "file": "72296609649861.png",
+    "usedFor": "Search",
+    "usedAtLines": [
+      1285
+    ]
+  },
+  {
+    "id": "106205298246017",
+    "file": "106205298246017.png",
+    "usedFor": "Settings",
+    "usedAtLines": [
+      1286
+    ]
+  },
+  {
+    "id": "114499998778667",
+    "file": "114499998778667.png",
+    "usedFor": "Section",
+    "usedAtLines": [
+      1287
+    ]
+  },
+  {
+    "id": "84691420588185",
+    "file": "84691420588185.png",
+    "usedFor": "Notification",
+    "usedAtLines": [
+      1288
+    ]
+  },
+  {
+    "id": "8992230677",
+    "file": "8992230677.png",
+    "usedFor": "Glow (Helpers.GlowImage)",
+    "usedAtLines": [
+      7596,
+      10795,
+      13363,
+      14349,
+      16339,
+      18844
+    ]
+  },
+  {
+    "id": "102270248923721",
+    "file": "102270248923721.png",
+    "usedFor": "Default CreateTab icon",
+    "usedAtLines": [
+      14277
+    ]
+  },
+  {
+    "id": "133540704903699",
+    "file": "133540704903699.png",
+    "usedFor": "Image label",
+    "usedAtLines": [
+      15347,
+      18592
+    ]
+  },
+  {
+    "id": "87591153553197",
+    "file": "87591153553197.png",
+    "usedFor": "Image button",
+    "usedAtLines": [
+      16039
+    ]
+  },
+  {
+    "id": "116133320586695",
+    "file": "116133320586695.png",
+    "usedFor": "Toggle knob icon",
+    "usedAtLines": [
+      16247,
+      16447,
+      18559,
+      18966
+    ]
+  },
+  {
+    "id": "102586401053545",
+    "file": "102586401053545.png",
+    "usedFor": "Knob icon",
+    "usedAtLines": [
+      16426,
+      18950
+    ]
+  },
+  {
+    "id": "75115213722716",
+    "file": "75115213722716.png",
+    "usedFor": "Image label",
+    "usedAtLines": [
+      17191
+    ]
+  },
+  {
+    "id": "90114693712989",
+    "file": "90114693712989.png",
+    "usedFor": "Image label",
+    "usedAtLines": [
+      18720
+    ]
+  },
+  {
+    "id": "78369572108119",
+    "file": "78369572108119.png",
+    "usedFor": "Image button",
+    "usedAtLines": [
+      19765
+    ]
+  }
+]
