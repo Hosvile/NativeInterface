@@ -63,10 +63,11 @@ return LPH_JIT_MAX(function()
 		AttachKeybind KeybindInputAvailable
 		add button toggle slider input colorpicker dropdown minidropdown mode tab section label keybind lock
 		picker cards SetItems UpdateItem Open Close IsChosen DesignHost
+		grid cards pictures skins thumbnails search count Active
 		SAMPLE CreateButton CreateToggle Lock Keybind expected result
 		CreateWindow CreateTab CreateSection CreateSectionOption CreateLabel
 		CreateButton CreateToggle CreateSlider CreateInput CreateReadout CreateColorPicker CreateDropdown
-		CreateDropdownOption CreateMiniDropdown CreatePicker CreateMode CreateNotification CreateSeparator CreateParagraph
+		CreateDropdownOption CreateMiniDropdown CreatePicker CreateGrid CreateMode CreateNotification CreateSeparator CreateParagraph
 		SetText SetState SetValue SetSelected SetVisible SetHeader SetDescription
 		SetAcrylic GetAcrylic SetBlur Acrylic Blur ACRYLIC
 		OnWindowVisibilityChanged OnSettingsClick
@@ -194,6 +195,7 @@ return LPH_JIT_MAX(function()
 		              Option = Dropdown:CreateDropdownOption(...)
 		            MiniDropdown = Label:CreateMiniDropdown(...)
 		            Picker  = Label:CreatePicker(...)   card picker sheet (see PICKER)
+		            Grid    = Label:CreateGrid(...)     picture cards on the page (see GRID)
 		            Mode    = Label:CreateMode(...)
 
 		    Notification = Window:CreateNotification(...)  → Window.Notifications[] (toast)
@@ -329,7 +331,7 @@ return LPH_JIT_MAX(function()
 		CREATE (return object; see CONFIG for tables):
 		  CreateWindow, CreateTab, CreateSection, CreateSectionOption, CreateLabel,
 		  CreateButton, CreateToggle, CreateSlider, CreateInput, CreateReadout, CreateColorPicker, CreateDropdown,
-		  CreateDropdownOption, CreateMiniDropdown, CreateMode, CreateNotification
+		  CreateDropdownOption, CreateMiniDropdown, CreatePicker, CreateGrid, CreateMode, CreateNotification
 
 		================================================================
 		WINDOW (CreateWindow return)
@@ -418,6 +420,7 @@ return LPH_JIT_MAX(function()
 		SECTION (CreateSection return)
 		================================================================
 		No methods. Children: SectionOptions[]
+		Shows once it has a sub-tab. An empty section takes no room.
 
 		CONFIG: WrapOptions? - default true. Pills that do not fit on one line wrap onto
 		  more lines and the section grows to hold them. false keeps the old single
@@ -751,6 +754,40 @@ return LPH_JIT_MAX(function()
 		  Callback   gets a copy of the keys after every change.
 		Saved in state.json as the key list. Settings > Reset puts Default back.
 
+		================================================================
+		GRID (CreateGrid return)
+		================================================================
+
+		Picture cards on the page itself: a gun list, skins, pets. "13 guns" on the
+		left, a search box on the right, the cards below. As many cards per line as
+		fit at 150 px or wider (3 in the default window, 2 when narrow, more in Full
+		mode). The row grows with the list. Use CreatePicker instead when the player
+		chooses many things: the grid keeps no value and saves nothing.
+
+		Item  { Id, Name?, Sub?, Icon?, Active? }
+		  Id      required, unique, a string. Passed to Callback and UpdateItem.
+		  Name    plain text, default Id. Its first letter stands in for Icon.
+		  Sub     quiet plain text under the name ("Dark Ice Glacier").
+		  Icon    "rbxassetid://..." or any image id, or a GuiObject such as a
+		          ViewportFrame with the model in it. The grid sizes it to the tile.
+		  Active  true draws the accent dot and paints Sub in the accent: this one
+		          has something set.
+
+		The search matches Name and Sub. The count is the number of cards shown.
+
+		METHOD grid:SetItems(items) - swap the whole list and clear the search. Use
+		  it to open a card into its own list and to go back. A GuiObject Icon is
+		  taken off its card, not destroyed, so the same item can be shown again.
+		  Cards build 30 a frame.
+		METHOD grid:UpdateItem(id, changes) - merge changes (Sub, Active, Icon) into
+		  one item and repaint its card. A new Icon destroys the old picture.
+		METHOD grid:CleanUp()
+
+		CONFIG: Items?, Noun?, Callback(id, item)?, Text?, LayoutOrder?
+		  Noun      "guns" → "13 guns", "Search guns", "No guns found". Default "items".
+		  Callback  runs on each card click.
+		  Text      the name menu search lists the grid under. Default Noun.
+
 
 		================================================================
 		MODE (CreateMode return)
@@ -881,6 +918,17 @@ return LPH_JIT_MAX(function()
 		    { Id = "story:Ancient", Name = "Ancient Isle", Group = "Story", Sub = "3 quests" },
 		})
 		Through the registry: Interfaces[key] = { Self = label, Index = "CreatePicker", ... }.
+
+		================================================================
+		RECIPE: Grid that opens a card into its own list
+		================================================================
+		local grid
+		grid = l:CreateGrid({
+		    Noun = "guns",
+		    Items = { { Id = "MP7", Icon = "rbxassetid://...", Sub = "Dark Ice Glacier", Active = true } },
+		    Callback = function(id, item) grid:SetItems(SkinsOf(id)) end,
+		})
+		grid:UpdateItem("MP7", { Sub = "Default", Active = false })
 
 		================================================================
 		SAMPLES - full files & expected behavior (Lock / Keybind / states)
@@ -1130,6 +1178,10 @@ return LPH_JIT_MAX(function()
 		Q: State saves but feature idle? → Add ListenToStateChange or run controller in Callback.
 		Q: How to tear down menu? → Window:Destroy() or Library:Destroy(); ensure CleanUp runs.
 		Q: Controls reset next join? → Auto Save is off, and Save was not pressed.
+		Q: Run my script again after a server hop or rejoin? → Paste its loader in Settings > Auto Execute.
+		  It is saved per game in Native/Interface/autoexecute-<GameId>.luau and never sent to live sync.
+		  Clear the box to stop. It needs queue_on_teleport, and it only covers teleports: after closing
+		  Roblox, use the executor's own autoexec folder.
 		Q: Reset script? → Settings puts every feature back to its default and writes both saves. Menu colors stay.
 		  Library.SetAutoSave(false) is the same switch as Settings. Library.SaveConfig() writes state.json now.
 		  A row keeps an explicit State or Value you passed in. Leave those nil, and set Default, when that row should come back from state.json.
@@ -1156,6 +1208,9 @@ return LPH_JIT_MAX(function()
 
 		CHANGELOG (one line per UI change)
 		----------------------------------
+		2026-12-23 - Settings > Auto Execute, the first card: code that runs again after a server hop or rejoin. Saved per game in its own file.
+		2026-12-23 - The page and the tab list no longer overscroll on touch, which left a gap above the sections. A tab opens at its top instead of where the last tab was scrolled to. Destroying a card removes its gap too. A section with no sub-tabs takes no room, and wrapped pills have the right height as soon as their tab opens after a resize.
+		2026-12-23 - CreateGrid: picture cards on the page with a count and a search box. Clicking a card runs Callback(id, item). SetItems swaps the list, UpdateItem repaints one card.
 		2026-12-20 - CreatePicker: a row whose field opens a card sheet over the window (search, group tab pills with counts, hide completed, icon cards with option chips, Clear and Done). Value is the list of picked keys, saved in state.json; Settings > Reset puts Default back. Window.DesignHost is the frame it opens in.
 		2026-12-07 - Auto Save writes each control to Native/Interface/state.json. Read it with control:Get or Library.GetState. Off keeps later edits until Save. Menu theme still uses settings.json.
 		2026-12-07 - Auto Save starts off. A saved AutoSave value in settings.json still wins. A new Auto Save notice replaces the previous one.
@@ -1644,6 +1699,59 @@ return LPH_JIT_MAX(function()
 				end
 			end
 		end
+	end
+
+	-- Settings > Auto Execute: code that runs again after a server hop or rejoin. One file per game,
+	-- because every Native script shares this folder. It is not a settings.json key: live sync uploads
+	-- those, and a loader line often holds a key.
+	Persist.CanAutoExecute = type(queue_on_teleport or queueonteleport) == "function"
+
+	-- Queued once per server. On arrival it queues itself again, so later hops work even when the box
+	-- runs something that never loads this library. It reads the file when it runs, so clearing the box
+	-- is the cancel: clear_teleport_queue would also drop what other scripts queued.
+	Persist.AutoExecuteChunk = [[
+local Chunk, QueueOnly = ...
+local Queue = queue_on_teleport or queueonteleport
+
+if not getgenv().__NativeAutoExecuteQueued then
+	getgenv().__NativeAutoExecuteQueued = true
+	Queue(string.format("local Chunk = %q loadstring(Chunk)(Chunk)", Chunk))
+end
+
+if QueueOnly then
+	return
+end
+
+if not game:IsLoaded() then
+	game.Loaded:Wait()
+end
+
+local Ok, Source = pcall(readfile, "Native/Interface/autoexecute-" .. game.GameId .. ".luau")
+
+if Ok and Source ~= "" then
+	assert(loadstring(Source))()
+end
+]]
+
+	Persist.AutoExecutePath = function()
+		return "Native/Interface/autoexecute-" .. game.GameId .. ".luau"
+	end
+
+	Persist.GetAutoExecute = function()
+		local Ok, Source = pcall(readfile, Persist.AutoExecutePath())
+
+		return Ok and Source or ""
+	end
+
+	Persist.QueueAutoExecute = function()
+		if Persist.CanAutoExecute and Persist.GetAutoExecute() ~= "" then
+			loadstring(Persist.AutoExecuteChunk)(Persist.AutoExecuteChunk, true)
+		end
+	end
+
+	Persist.SetAutoExecute = function(source)
+		pcall(writefile, Persist.AutoExecutePath(), source)
+		Persist.QueueAutoExecute()
 	end
 
 	Persist.AutoSaveLoaded = false
@@ -4469,7 +4577,7 @@ return LPH_JIT_MAX(function()
 		Parts.HeaderHint = Instance.new("TextLabel")
 		Parts.HeaderHint.BackgroundTransparency = 1
 		Parts.HeaderHint.FontFace = BodyFace
-		Parts.HeaderHint.Text = "Theme, accent, window, layout, notices, shortcuts, saving, reset, and live sync."
+		Parts.HeaderHint.Text = "Auto execute, theme, accent, window, layout, notices, shortcuts, saving, reset, and live sync."
 		Parts.HeaderHint.TextSize = 16
 		Parts.HeaderHint.TextXAlignment = Enum.TextXAlignment.Left
 		Parts.HeaderHint.Position = UDim2.fromOffset(0, 24)
@@ -5696,6 +5804,33 @@ return LPH_JIT_MAX(function()
 		Parts.UrlStroke.Parent = Parts.UrlBox
 		Parts.FlexFill(Parts.UrlBox)
 
+		-- first, and across both columns: a loader line is long
+		Parts.AutoExecuteCard = Parts.Card("Auto Execute", "", 0)
+		Parts.AutoExecuteCard.LayoutOrder = -1
+		Parts.AutoExecuteCard.Parent = Parts.Scroll
+		Parts.AutoExecuteHint = Cards[#Cards].Body
+		Parts.AutoExecuteRow = Parts.Row(Parts.AutoExecuteCard, 3, 72)
+
+		Parts.AutoExecuteBox = Parts.UrlBox:Clone()
+		Parts.AutoExecuteBox.PlaceholderText = 'loadstring(game:HttpGet("..."))()'
+		Parts.AutoExecuteBox.MultiLine = true
+		Parts.AutoExecuteBox.TextWrapped = true
+		Parts.AutoExecuteBox.Text = Persist.GetAutoExecute()
+		Parts.AutoExecuteBox.Parent = Parts.AutoExecuteRow
+
+		Parts.CheckAutoExecute = function()
+			Parts.AutoExecuteInvalid = Persist.CanAutoExecute and not loadstring(Parts.AutoExecuteBox.Text)
+		end
+
+		Parts.CheckAutoExecute()
+		Persist.QueueAutoExecute()
+
+		Parts.AutoExecuteBox.FocusLost:Connect(function()
+			Persist.SetAutoExecute(Parts.AutoExecuteBox.Text)
+			Parts.CheckAutoExecute()
+			Refresh()
+		end)
+
 		Parts.Status = Instance.new("TextLabel")
 		Parts.Status.BackgroundTransparency = 1
 		Parts.Status.FontFace = BodyFace
@@ -5922,12 +6057,24 @@ return LPH_JIT_MAX(function()
 			Parts.Status.TextColor3 = Palette.Text:Lerp(Palette.Muted, 0.45)
 			Parts.SyncButton.Text = Parts.LiveEnabled and "On" or "Off"
 			Parts.PaintChoice(Parts.SyncButton, Parts.SyncStroke, nil, Parts.LiveEnabled, HoverKey == "live", Palette, Accent)
-			Parts.UrlBox.TextColor3 = Palette.Text
-			Parts.UrlBox.PlaceholderColor3 = Palette.Muted
-			Parts.UrlBox.BackgroundColor3 = Palette.Window:Lerp(Palette.Page, 0.35)
-			Parts.UrlBox.BackgroundTransparency = Theme.Transparency(0.22)
-			Parts.UrlStroke.Color = Palette.SectionStroke
-			Parts.UrlStroke.Transparency = 0.35
+
+			for _, Box in { Parts.UrlBox, Parts.AutoExecuteBox } do
+				Box.TextColor3 = Palette.Text
+				Box.PlaceholderColor3 = Palette.Muted
+				Box.BackgroundColor3 = Palette.Window:Lerp(Palette.Page, 0.35)
+				Box.BackgroundTransparency = Theme.Transparency(0.22)
+				Box.UIStroke.Color = Palette.SectionStroke
+				Box.UIStroke.Transparency = 0.35
+			end
+
+			if not Persist.CanAutoExecute then
+				Parts.AutoExecuteHint.Text = "This executor cannot queue code for a teleport, so nothing runs from here."
+			elseif Parts.AutoExecuteInvalid then
+				Parts.AutoExecuteHint.Text = "This is not valid Lua, so it will not run."
+				Parts.AutoExecuteBox.BackgroundColor3 = Color3.fromRGB(92, 46, 52)
+			else
+				Parts.AutoExecuteHint.Text = "Runs this code again after you hop servers or rejoin. Clear the box to stop."
+			end
 
 			-- not while the user is typing in it: every hover change runs Refresh, and Apply would
 			-- then read back the old color instead of the one just typed
@@ -8099,7 +8246,7 @@ return LPH_JIT_MAX(function()
 						do
 							References["ScrollingFrame"].AutomaticCanvasSize = Enum.AutomaticSize.Y
 							References["ScrollingFrame"].CanvasSize = UDim2.new(0, 0, 0, 0)
-							References["ScrollingFrame"].ElasticBehavior = Enum.ElasticBehavior.Always
+							References["ScrollingFrame"].ElasticBehavior = Enum.ElasticBehavior.Never
 							References["ScrollingFrame"].ScrollBarThickness = 4
 							References["ScrollingFrame"].ScrollingDirection = Enum.ScrollingDirection.Y
 							References["ScrollingFrame"].Active = true
@@ -8235,7 +8382,8 @@ return LPH_JIT_MAX(function()
 					do
 						References["ScrollingFrame_2"].AutomaticCanvasSize = Enum.AutomaticSize.Y
 						References["ScrollingFrame_2"].CanvasSize = UDim2.new(0, 0, 0, 0)
-						References["ScrollingFrame_2"].ElasticBehavior = Enum.ElasticBehavior.Always
+						-- not Always: a touch overscroll left a gap above the sections, on the next tab too
+						References["ScrollingFrame_2"].ElasticBehavior = Enum.ElasticBehavior.Never
 						References["ScrollingFrame_2"].ScrollBarThickness = 3
 						References["ScrollingFrame_2"].ScrollBarImageColor3 = Color3.fromRGB(255, 255, 255)
 						References["ScrollingFrame_2"].ScrollBarImageTransparency = 0.86
@@ -10288,6 +10436,7 @@ return LPH_JIT_MAX(function()
 			ActionSeparator = true,
 			ActionParagraph = true,
 			ActionDropdown2 = true,
+			ActionGrid = true,
 		}
 
 		Chrome.ApplySectionFlow = nil
@@ -14533,7 +14682,13 @@ return LPH_JIT_MAX(function()
 			for _, object in Object.Sections do
 				local References = object.References
 	
-				References["SectionFrame"].Visible = config.IsSelected
+				-- no sub-tabs yet = no room taken: the empty pill bar was a blank gap at the top
+				References["SectionFrame"].Visible = config.IsSelected and #object.SectionOptions > 0
+
+				-- a window resize does not reach hidden pills, so a tab used to open with the old height
+				if config.IsSelected and object.SyncOptionsHeight then
+					object.SyncOptionsHeight()
+				end
 			end
 		end
 	
@@ -14609,6 +14764,8 @@ return LPH_JIT_MAX(function()
 			end
 	
 			Object:UpdateState()
+			-- every tab shares this scroller, so a new tab used to open where the last one was scrolled to
+			self.References["ScrollingFrame_2"].CanvasPosition = Vector2.zero
 
 			if Object.ParentObject and Object.ParentObject.PlayPageTransition then
 				Object.ParentObject.PlayPageTransition(true)
@@ -14818,7 +14975,7 @@ return LPH_JIT_MAX(function()
 			-- Full width: one section per row at every window size. Half width put two sections side
 			-- by side once the window was wide enough, which rescaled the page as it crossed over.
 			References["SectionFrame"].Size = UDim2.new(1, 0, 0, 36 + 20)
-			References["SectionFrame"].Visible = self.config.IsSelected
+			References["SectionFrame"].Visible = false -- until it has a sub-tab
 			References["SectionFrame"].Name = "SectionFrame" -- Frame
 			References["SectionFrame"].Parent = Parent -- StarterGui.ScreenGui.CanvasGroup.Page.ScrollingFrame.SectionFrame
 			do
@@ -15026,6 +15183,7 @@ return LPH_JIT_MAX(function()
 		Object.__index = Object
 	
 		table.insert(self.SectionOptions, Object)
+		self.References["SectionFrame"].Visible = self.ParentObject.config.IsSelected
 	
 		local Parent = self.References["OptionScroller"] or self.References["Options"]
 		local References = GetReferenceFactory(self.References)
@@ -15350,6 +15508,12 @@ return LPH_JIT_MAX(function()
 		Object.TotalOffset = 0
 		Object.HasFollowingLabel = false
 		Object.GroupGapFrame = nil
+
+		Object.CleanUp = function()
+			if Object.GroupGapFrame then
+				Object.GroupGapFrame:Destroy()
+			end
+		end
 
 		local PrevLabel
 
@@ -21821,6 +21985,48 @@ return LPH_JIT_MAX(function()
 		return Object
 	end
 
+	Helpers.New = function(className, props, parent)
+		local Instance_ = Instance.new(className)
+
+		for key, value in next, props do
+			Instance_[key] = value
+		end
+
+		if parent then
+			Instance_.Parent = parent
+		end
+
+		return Instance_
+	end
+
+	Helpers.Corner = function(parent, radius)
+		return Helpers.New("UICorner", { CornerRadius = radius or UDim.new(0, 10) }, parent)
+	end
+
+	Helpers.Stroke = function(parent, transparency)
+		return Helpers.New("UIStroke", {
+			ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+			Color = Color3.new(1, 1, 1),
+			Thickness = 1,
+			Transparency = transparency or 0.92,
+		}, parent)
+	end
+
+	-- the item's image, or nil when it has none ("" or an asset link with no id, "rbxassetid://")
+	Helpers.IconOf = function(item)
+		local Icon = item and item.Icon
+
+		if type(Icon) ~= "string" or Icon == "" then
+			return nil
+		end
+
+		if string.match(string.lower(Icon), "^rbxassetid://") and not string.match(Icon, "%d") then
+			return nil
+		end
+
+		return Icon
+	end
+
 	-- Card picker (2026-12-20): a row whose field opens a sheet of icon cards over the window. Search,
 	-- group tabs, "Hide completed", option chips per card, Clear and Done. See PICKER in the header.
 	Library.CreatePicker = function(self, config)
@@ -21885,32 +22091,10 @@ return LPH_JIT_MAX(function()
 			},
 		}
 
-		Pick.New = function(className, props, parent)
-			local Instance_ = Instance.new(className)
-
-			for key, value in next, props do
-				Instance_[key] = value
-			end
-
-			if parent then
-				Instance_.Parent = parent
-			end
-
-			return Instance_
-		end
-
-		Pick.Corner = function(parent, radius)
-			return Pick.New("UICorner", { CornerRadius = radius or UDim.new(0, 10) }, parent)
-		end
-
-		Pick.Stroke = function(parent, transparency)
-			return Pick.New("UIStroke", {
-				ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
-				Color = White,
-				Thickness = 1,
-				Transparency = transparency or 0.92,
-			}, parent)
-		end
+		Pick.New = Helpers.New
+		Pick.Corner = Helpers.Corner
+		Pick.Stroke = Helpers.Stroke
+		Pick.IconOf = Helpers.IconOf
 
 		Pick.Pad = function(parent, left, right, top, bottom)
 			return Pick.New("UIPadding", {
@@ -21956,21 +22140,6 @@ return LPH_JIT_MAX(function()
 
 		Pick.Plain = function(text)
 			return (string.gsub(tostring(text or ""), "<.->", ""))
-		end
-
-		-- the item's image, or nil when it has none ("" or an asset link with no id, "rbxassetid://")
-		Pick.IconOf = function(item)
-			local Icon = item and item.Icon
-
-			if type(Icon) ~= "string" or Icon == "" then
-				return nil
-			end
-
-			if string.match(string.lower(Icon), "^rbxassetid://") and not string.match(Icon, "%d") then
-				return nil
-			end
-
-			return Icon
 		end
 
 		Pick.KeyOf = function(item, option)
@@ -23769,6 +23938,342 @@ return LPH_JIT_MAX(function()
 		Rows.AttachActionRowDescription(Object, Row, TitleLabel, config)
 		Helpers.BindOwnHoverDescription(LabelObject, Row, config)
 		LabelObject:AddAction(Row)
+
+		return Object
+	end
+
+	-- A grid of picture cards on the page itself: count, search box, cards. See GRID in the header.
+	-- CreatePicker is the one for choosing many things in a sheet.
+	Library.CreateGrid = function(self, config)
+		config = config or {}
+
+		local Object = setmetatable({ config = config }, self)
+		Object.__index = Object
+
+		table.insert(self.Actions, Object)
+
+		local New = Helpers.New
+		local White = Color3.new(1, 1, 1)
+		local Noun = type(config.Noun) == "string" and config.Noun ~= "" and config.Noun or "items"
+		local Inset, Gap = 16, 10
+		local GridTop, CardHeight, MinCardWidth = 56, 154, 150
+		local Items, Cards = {}, {}
+		local Generation = 0
+
+		config.Text = config.Text or Noun -- the name menu search lists it under
+
+		Object.ParentObject = self
+		Object.Signals = {}
+		Object.Threads = {}
+
+		local Row = New("Frame", {
+			Name = "ActionGrid",
+			BackgroundTransparency = 1,
+			BorderSizePixel = 0,
+			LayoutOrder = Rows.ResolveActionsLayoutOrder(Object, config, self.References["Actions"]),
+			Size = UDim2.new(1, 0, 0, GridTop),
+			Visible = self.ParentObject.config.IsSelected,
+		}, self.References["Actions"])
+
+		Object.References = { Row }
+
+		local Count = New("TextLabel", {
+			Name = "Count",
+			BackgroundTransparency = 1,
+			FontFace = Rows.ActionRowDescriptionFont,
+			TextSize = 15,
+			TextXAlignment = Enum.TextXAlignment.Left,
+			Position = UDim2.fromOffset(Inset, 11),
+			Size = UDim2.new(1, -(Inset * 2 + 216), 0, 34),
+		}, Row)
+
+		local Search = New("Frame", {
+			Name = "Search",
+			AnchorPoint = Vector2.new(1, 0),
+			BackgroundColor3 = White,
+			BackgroundTransparency = 0.93,
+			BorderSizePixel = 0,
+			Position = UDim2.new(1, -Inset, 0, 11),
+			Size = UDim2.fromOffset(206, 34),
+		}, Row)
+		Helpers.Corner(Search)
+		Helpers.Stroke(Search, 0.93)
+
+		local Query = New("TextBox", {
+			Name = "Query",
+			BackgroundTransparency = 1,
+			ClearTextOnFocus = false,
+			ClipsDescendants = true,
+			FontFace = Rows.ActionRowDescriptionFont,
+			PlaceholderText = "Search " .. Noun,
+			Text = "",
+			TextSize = 16,
+			TextXAlignment = Enum.TextXAlignment.Left,
+			Position = UDim2.fromOffset(13, 0),
+			Size = UDim2.new(1, -26, 1, 0),
+		}, Search)
+
+		local Empty = New("TextLabel", {
+			Name = "Empty",
+			BackgroundTransparency = 1,
+			FontFace = Rows.ActionRowDescriptionFont,
+			Text = "No " .. Noun .. " found",
+			TextSize = 15,
+			Position = UDim2.fromOffset(Inset, GridTop),
+			Size = UDim2.new(1, -Inset * 2, 0, 40),
+		}, Row)
+
+		-- One Gap wider than the cards need: each cell is 1/Columns of it minus a Gap, so rounding can
+		-- never push the last card of a line onto the next one.
+		local Host = New("Frame", {
+			Name = "Grid",
+			BackgroundTransparency = 1,
+			Position = UDim2.fromOffset(Inset, GridTop),
+			Size = UDim2.new(1, Gap - Inset * 2, 1, -GridTop),
+		}, Row)
+
+		local Layout = New("UIGridLayout", {
+			CellPadding = UDim2.fromOffset(Gap, Gap),
+			SortOrder = Enum.SortOrder.LayoutOrder,
+		}, Host)
+
+		-- shows the cards that match the search, then sizes the row to the lines they take
+		local Fit = function()
+			local Needle = string.lower(Query.Text)
+			local Shown = 0
+
+			for _, Card in Cards do
+				local Item = Card.Item
+				local Words = string.lower((Item.Name or Item.Id) .. "\n" .. (Item.Sub or ""))
+
+				Card.Frame.Visible = string.find(Words, Needle, 1, true) ~= nil
+				Shown += Card.Frame.Visible and 1 or 0
+			end
+
+			local Columns = math.max(1, math.floor(LayoutOffset(Host, Host.AbsoluteSize.X) / (MinCardWidth + Gap)))
+			local Height = GridTop + math.max(40, math.ceil(Shown / Columns) * (CardHeight + Gap) - Gap) + 14
+
+			Count.Text = Shown .. " " .. Noun
+			Empty.Visible = Shown == 0
+			Layout.CellSize = UDim2.new(1 / Columns, -Gap, 0, CardHeight)
+
+			if Row.Size.Y.Offset ~= Height then
+				Row.Size = UDim2.new(Row.Size.X.Scale, Row.Size.X.Offset, 0, Height)
+				Object.Offset = Height
+				self:UpdateState()
+			end
+		end
+
+		local MakeCard = function(item, order)
+			local Card = { Item = item }
+
+			Card.Frame = New("TextButton", {
+				Name = "Card",
+				AutoButtonColor = false,
+				Text = "",
+				BackgroundColor3 = White,
+				BackgroundTransparency = 0.955,
+				BorderSizePixel = 0,
+				LayoutOrder = order,
+			}, Host)
+			Helpers.Corner(Card.Frame, UDim.new(0, 13))
+
+			local Stroke = Helpers.Stroke(Card.Frame, 0.92)
+
+			local Tile = New("Frame", {
+				Name = "Tile",
+				BackgroundColor3 = Color3.new(0, 0, 0),
+				BackgroundTransparency = 0.75,
+				BorderSizePixel = 0,
+				Position = UDim2.fromOffset(8, 8),
+				Size = UDim2.new(1, -16, 0, 88),
+			}, Card.Frame)
+			Helpers.Corner(Tile)
+
+			local Line = function(name, font, size, y)
+				return New("TextLabel", {
+					Name = name,
+					BackgroundTransparency = 1,
+					FontFace = font,
+					TextSize = size,
+					TextXAlignment = Enum.TextXAlignment.Left,
+					TextTruncate = Enum.TextTruncate.AtEnd,
+					Position = UDim2.fromOffset(12, y),
+					Size = UDim2.new(1, -24, 0, 20),
+				}, Card.Frame)
+			end
+
+			local Name = Line("Name", Rows.ActionRowTitleFont, 16, 102)
+			local Sub = Line("Sub", Rows.ActionRowDescriptionFont, 14, 122)
+
+			local Dot = New("Frame", {
+				Name = "Dot",
+				AnchorPoint = Vector2.new(0.5, 0.5),
+				BorderSizePixel = 0,
+				Position = UDim2.new(1, -20, 0, 20),
+				Size = UDim2.fromOffset(8, 8),
+				ZIndex = 2,
+			}, Card.Frame)
+			Helpers.Corner(Dot, UDim.new(1, 0))
+
+			Card.Paint = function()
+				local Palette = Theme.GetPalette()
+
+				Name.Text = item.Name or item.Id
+				Name.TextColor3 = Palette.Text
+				Sub.Text = item.Sub or ""
+				Sub.TextColor3 = item.Active and AccentColor() or Palette.Muted
+				Sub.TextTransparency = item.Active and 0.25 or 0
+				Dot.BackgroundColor3 = AccentColor()
+				Dot.Visible = item.Active == true
+			end
+
+			Card.ShowIcon = function()
+				local Icon = item.Icon
+
+				for _, Child in Tile:GetChildren() do
+					if Child:IsA("GuiObject") and Child ~= Icon then
+						Child:Destroy()
+					end
+				end
+
+				if typeof(Icon) == "Instance" then
+					Icon.Size = UDim2.fromScale(1, 1)
+					Icon.Parent = Tile
+				elseif Helpers.IconOf(item) then
+					New("ImageLabel", {
+						BackgroundTransparency = 1,
+						Image = Icon,
+						ScaleType = Enum.ScaleType.Fit,
+						Position = UDim2.fromOffset(6, 6),
+						Size = UDim2.new(1, -12, 1, -12),
+					}, Tile)
+				else
+					New("TextLabel", {
+						BackgroundTransparency = 1,
+						FontFace = Rows.ActionRowTitleFont,
+						Text = string.upper(string.sub(item.Name or item.Id, 1, 1)),
+						TextSize = 26,
+						TextColor3 = White,
+						TextTransparency = 0.5,
+						Size = UDim2.fromScale(1, 1),
+					}, Tile)
+				end
+			end
+
+			local Hover = function(on)
+				SmoothTween(Card.Frame, EaseFast, { BackgroundTransparency = on and 0.92 or 0.955 })
+				SmoothTween(Stroke, EaseFast, { Transparency = on and 0.84 or 0.92 })
+			end
+
+			Card.Frame.MouseEnter:Connect(function()
+				Hover(true)
+			end)
+
+			Card.Frame.MouseLeave:Connect(function()
+				Hover(false)
+			end)
+
+			Card.Frame.MouseButton1Click:Connect(function()
+				if type(config.Callback) == "function" then
+					config.Callback(item.Id, item)
+				end
+			end)
+
+			Card.Paint()
+			Card.ShowIcon()
+
+			return Card
+		end
+
+		Object.SetItems = function(_, items)
+			Generation += 1
+
+			local Mine = Generation
+
+			for _, Card in Cards do
+				-- the script may show this picture again later (guns > skins > back to guns)
+				if typeof(Card.Item.Icon) == "Instance" then
+					Card.Item.Icon.Parent = nil
+				end
+
+				Card.Frame:Destroy()
+			end
+
+			table.clear(Cards)
+			Items = items or {}
+			Query.Text = ""
+
+			-- 30 cards a frame, as the picker does, so a long list does not hold one
+			task.spawn(function()
+				for index, item in Items do
+					Cards[index] = MakeCard(item, index)
+
+					if index % 30 == 0 then
+						Fit()
+						task.wait()
+
+						if Generation ~= Mine then
+							return
+						end
+					end
+				end
+
+				Fit()
+			end)
+		end
+
+		Object.UpdateItem = function(_, id, changes)
+			for index, item in Items do
+				if item.Id ~= id then
+					continue
+				end
+
+				for key, value in changes do
+					item[key] = value
+				end
+
+				if Cards[index] then
+					if changes.Icon ~= nil then
+						Cards[index].ShowIcon()
+					end
+
+					Cards[index].Paint()
+					Fit()
+				end
+
+				return
+			end
+		end
+
+		Object.CleanUp = function()
+			Generation += 1
+			Object:RemoveAction(Row)
+		end
+
+		local Paint = function()
+			local Palette = Theme.GetPalette()
+
+			Count.TextColor3 = Palette.Muted
+			Empty.TextColor3 = Palette.Muted
+			Query.TextColor3 = Palette.Text
+			Query.PlaceholderColor3 = Palette.Muted
+
+			for _, Card in Cards do
+				Card.Paint()
+			end
+		end
+
+		Paint()
+		ThemeListenFor(Object, Paint)
+
+		Object.Signals[#Object.Signals + 1] = Query:GetPropertyChangedSignal("Text"):Connect(Fit)
+		Object.Signals[#Object.Signals + 1] = Host:GetPropertyChangedSignal("AbsoluteSize"):Connect(Fit)
+
+		-- no hover tip: AddAction would show the group's description over every card
+		Row:SetAttribute("NativeHoverBound", true)
+		self:AddAction(Row)
+		Object:SetItems(config.Items)
 
 		return Object
 	end
