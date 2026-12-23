@@ -69,6 +69,7 @@ return LPH_JIT_MAX(function()
 		CreateButton CreateToggle CreateSlider CreateInput CreateReadout CreateColorPicker CreateDropdown
 		CreateDropdownOption CreateMiniDropdown CreatePicker CreateGrid CreateMode CreateNotification CreateSeparator CreateParagraph
 		CreateHome HOME dashboard live cards stats switched on chips Refresh 3D dock avatar HideGameUi Flat
+		CreateKeySystem KEY SYSTEM key gate Check OnSuccess OnClose SetStatus Launch Linkvertise Lootlabs Discord
 		SetText SetState SetValue SetSelected SetVisible SetHeader SetDescription
 		SetAcrylic GetAcrylic SetBlur Acrylic Blur ACRYLIC
 		OnWindowVisibilityChanged OnSettingsClick
@@ -331,7 +332,7 @@ return LPH_JIT_MAX(function()
 		METHOD Library.Destroy - same as METHOD Destroy (on library root or subtree)
 
 		CREATE (return object; see CONFIG for tables):
-		  CreateWindow, CreateTab, CreateHome, CreateSection, CreateSectionOption, CreateLabel,
+		  CreateKeySystem, CreateWindow, CreateTab, CreateHome, CreateSection, CreateSectionOption, CreateLabel,
 		  CreateButton, CreateToggle, CreateSlider, CreateInput, CreateReadout, CreateColorPicker, CreateDropdown,
 		  CreateDropdownOption, CreateMiniDropdown, CreatePicker, CreateGrid, CreateMode, CreateNotification
 
@@ -439,14 +440,19 @@ return LPH_JIT_MAX(function()
 		sub-tabs. Reads run twice a second, and only while Home is showing.
 
 		Home is 3D. Picking its tab swaps the window for tilted panels that float in front
-		of the camera over a dimmed world and lean with the mouse: the cards in two columns
+		of the camera over the world and lean with the mouse: the cards in two columns
 		on the right, the player's avatar and a greeting on the left, and a dock along the
 		bottom with every tab, Settings and minimize. Picking another tab in the dock brings
 		the window back. The menu key and the restore chip hide and show it like the window.
 
+		The panels are the window's glass: Settings > Transparency and Acrylic change them too.
+
 		The panels are SurfaceGuis on parts in the camera, so the game's own ScreenGuis draw
-		over them. HideGameUi = true turns those off while Home is open and back on after.
-		A game script can see both.
+		over them. HideGameUi = true hides those while Home is open. It uses Roblox's own
+		switch (the one captures use), which leaves the game's guis as they are. When the
+		executor cannot call it, or the menu is in PlayerGui and would be hidden too, each
+		gui's Enabled is turned off and back on instead, which a game script can see.
+		Text on parts in the world, such as name tags, stays.
 
 		On a screen too small for the panels (most phones), or with Flat = true, the cards
 		are a page in the window instead: two to a line, one when it is under 480 px.
@@ -465,6 +471,33 @@ return LPH_JIT_MAX(function()
 		  Buttons  { { Text, Callback }, ... } along the bottom of the card.
 
 		METHOD home:Refresh() - read every card now
+
+		================================================================
+		KEY SYSTEM (CreateKeySystem return)
+		================================================================
+
+		A key screen on Home's 3D stage: the avatar and greeting on the left, a key field with
+		a button and a card of links on the right. It needs no window, so call it before
+		CreateWindow. It follows the saved theme, Transparency and Acrylic. A screen too small
+		for the panels, or Flat = true, gets the two cards flat near the top.
+
+		The library only draws it. The script decides what a good key is, what the links do and
+		whether a key is saved. A check in a script the player can read can be skipped, so keep
+		the real one on a server (Luarmor).
+
+		  Gate = Library:CreateKeySystem({ ... })   returns at once, it does not wait
+		  Check       function(key) -> boolean, message?   May wait for a server. Only true opens
+		              it. message replaces the status line. An error shows there and keeps it shut.
+		              key has the spaces around it removed and is never empty.
+		  OnSuccess   function(key)   after the screen is gone
+		  OnClose     function()      the X, gate:Close(), or a second run replacing this screen
+		  Buttons     { { Text, Callback, Icon? }, ... } the links card. None = no card.
+		  Parent?, BrandText? (rich text), Title?, Description?, PlaceholderText?, ButtonText?
+		  ("Launch"), ButtonsTitle? ("Get a key"), Key? (fills the field), HideGameUi?, Flat?
+
+		METHOD gate:SetStatus(text, kind?) - the line under the field. kind "Error" | "Success"
+		METHOD gate:Close() - close it and call OnClose
+		FIELD gate.Closed - true once it is gone
 
 		================================================================
 		SECTION OPTION (CreateSectionOption return)
@@ -1246,6 +1279,9 @@ return LPH_JIT_MAX(function()
 
 		CHANGELOG (one line per UI change)
 		----------------------------------
+		2026-12-24 - CreateKeySystem: a key screen on Home's 3D stage, before any window. The script supplies Check and the links. Home's stage is now Helpers.CreateStage, shared by both.
+		2026-12-24 - CreateHome's 3D panels are the window's glass: no dark layer over the world, one accent glow across the cards, and the Acrylic blur behind them. Acrylic can blur behind a tilted SurfaceGui panel.
+		2026-12-24 - CreateHome HideGameUi uses Roblox's own UI switch. Turning each gui's Enabled off is now only the fallback.
 		2026-12-24 - CreateHome is 3D: tilted panels over a dimmed world, the avatar, a greeting and a dock of tabs, in the window's glass, glow and gradients. HideGameUi hides the game's own UI meanwhile. Flat = true, or a small screen, keeps the page in the window.
 		2026-12-24 - CreateHome: a tab of live cards (value, progress, stats, buttons) and a chip for every toggle that is on.
 		2026-12-23 - Settings > Auto Execute, the first card: code that runs again after a server hop or rejoin. Saved per game in its own file.
@@ -7512,7 +7548,7 @@ end
 			local Level, LevelFrom, LevelTo, LevelStart, LevelTime = 0, 0, 0, 0, 0
 			local Tilt = 0
 			local PlateAlpha = 0.98
-			local LastCf, LastPos, LastSize, LastView, LastFov, LastRadius, LastTilt = nil, nil, nil, nil, nil, nil, nil
+			local LastCf, LastPos, LastSize, LastView, LastFov, LastRadius, LastTilt, LastBoard = nil, nil, nil, nil, nil, nil, nil, nil
 			local Handle = {
 				Shared = Helpers.Acrylic,
 			}
@@ -7522,6 +7558,45 @@ end
 			-- that ignore the inset), and the plates are placed in viewport space, so add the inset.
 			local ScreenOffset = function()
 				return (GuiService:GetGuiInset())
+			end
+
+			-- A panel on a part in the world (the 3D Home): where its gui pixels land on screen, and how
+			-- many of them make one screen pixel. nil for a panel in a ScreenGui.
+			local BoardOf = function(camera)
+				local Surface = gui:FindFirstAncestorWhichIsA("SurfaceGui")
+				local Part = Surface and Surface.Adornee
+
+				if not Part then
+					return nil
+				end
+
+				local Frame, Size, Canvas = Part.CFrame, Part.Size, Surface.CanvasSize
+				local Cf = camera.CFrame
+				local Eye, Look, Near = Cf.Position, Cf.LookVector, -camera.NearPlaneZ
+				local Corner = Frame * Vector3.new(-Size.X / 2, Size.Y / 2, 0)
+				local Across, Down = Frame.XVector * (Size.X / Canvas.X), Frame.YVector * (-Size.Y / Canvas.Y)
+				local Point = function(x, y)
+					return Corner + Across * x + Down * y
+				end
+
+				local From, To = gui.AbsolutePosition, gui.AbsolutePosition + gui.AbsoluteSize
+				local First, Last = camera:WorldToViewportPoint(Point(From.X, From.Y)), camera:WorldToViewportPoint(Point(To.X, To.Y))
+
+				return {
+					Frame = Frame,
+					Depth = function(x, y)
+						return (Point(x, y) - Eye):Dot(Look)
+					end,
+					-- the same ray ViewportPointToRay gives, without a call for every corner of every plate
+					RayAt = function(x, y)
+						local Direction = (Point(x, y) - Eye).Unit
+
+						return Eye + Direction * (Near / Direction:Dot(Look)), Direction
+					end,
+					Pos = Vector2.new(First.X, First.Y),
+					Size = Vector2.new(Last.X - First.X, Last.Y - First.Y),
+					Zoom = gui.AbsoluteSize.X / math.max(1, Last.X - First.X),
+				}
 			end
 
 			local HidePlates = function()
@@ -7597,29 +7672,38 @@ end
 			-- One plate per screen rectangle, a hair in front of the camera. Tilted plates are cut
 			-- into strips: each strip's corners sit on the rays through its screen corners, so up
 			-- close a tilted strip still covers exactly its rectangle.
-			local PlaceRects = function(camera, rects, tilt)
-				local Cf = camera.CFrame
+			-- On a board the rectangles are gui pixels on the part, and the rays go through the part.
+			local PlaceRects = function(camera, rects, tilt, board)
+				local Cf = board and board.Frame or camera.CFrame
+				local Slice = StripHeight * (board and board.Zoom or 1)
 				local Right = Cf.XVector
 				local Normal = tilt == 0 and Cf.ZVector or (Cf * CFrame.Angles(tilt, 0, 0)).ZVector
 				local Up = Normal:Cross(Right)
 				local Count = 0
 
-				local Hit = function(x, y, origin)
+				-- where the ray through x, y starts, and its direction
+				local RayAt = board and board.RayAt or function(x, y)
 					local Ray = camera:ViewportPointToRay(x, y)
-					local Facing = Ray.Direction:Dot(Normal)
+
+					return Ray.Origin, Ray.Direction
+				end
+
+				local Hit = function(x, y, origin)
+					local Start, Direction = RayAt(x, y)
+					local Facing = Direction:Dot(Normal)
 
 					-- the ray runs (almost) along the plate; leave that strip out
 					if Facing > -0.2 then
 						return nil
 					end
 
-					return Ray.Origin + Ray.Direction * ((origin - Ray.Origin):Dot(Normal) / Facing)
+					return Start + Direction * ((origin - Start):Dot(Normal) / Facing)
 				end
 
 				for index = 1, #rects do
 					local Rect = rects[index]
 					local X, Y, W, H = Rect[1], Rect[2], Rect[3], Rect[4]
-					local Pieces = tilt == 0 and 1 or math.max(1, math.ceil(H / StripHeight))
+					local Pieces = tilt == 0 and 1 or math.max(1, math.ceil(H / Slice))
 					local PieceHeight = H / Pieces
 
 					for piece = 0, Pieces - 1 do
@@ -7628,8 +7712,15 @@ end
 						local Bottom = Top + PieceHeight + ((piece < Pieces - 1) and 1 or 0)
 						local MidX = X + W * 0.5
 						local MidY = (Top + Bottom) * 0.5
-						local Center = camera:ViewportPointToRay(MidX, MidY)
-						local Origin = Center.Origin + Center.Direction * PlateDistance
+						local NearX = MidX
+
+						-- measured from the edge nearest the camera, or the camera's near plane cuts it off
+						if board then
+							NearX = board.Depth(X, MidY) < board.Depth(X + W, MidY) and X or X + W
+						end
+
+						local Start, Direction = RayAt(NearX, MidY)
+						local Origin = Start + Direction * PlateDistance
 						local PTop = Hit(MidX, Top, Origin)
 						local PBottom = Hit(MidX, Bottom, Origin)
 						local PLeft = Hit(X, MidY, Origin)
@@ -7642,13 +7733,23 @@ end
 
 							if not Plate or Plate.Dead then
 								Plate = MakePlate()
+								Plate.Part.Transparency = PlateAlpha
 								Plates[Count] = Plate
 							end
 
+							local Scale = Vector3.new(math.abs((PRight - PLeft):Dot(Right)), math.abs((PTop - PBottom):Dot(Up)), 0)
+
 							Plate.Part.CFrame = CFrame.fromMatrix((PTop + PBottom) * 0.5, Right, Up, Normal)
-							Plate.Mesh.Scale = Vector3.new(math.abs((PRight - PLeft):Dot(Right)), math.abs((PTop - PBottom):Dot(Up)), 0)
-							Plate.Part.Transparency = PlateAlpha
-							Plate.Part.Parent = camera
+
+							-- a moving camera moves the plates and keeps their size
+							if not Plate.Scale or not Plate.Scale:FuzzyEq(Scale, 0.000001) then
+								Plate.Scale = Scale
+								Plate.Mesh.Scale = Scale
+							end
+
+							if Plate.Part.Parent ~= camera then
+								Plate.Part.Parent = camera
+							end
 						end
 					end
 				end
@@ -7723,7 +7824,13 @@ end
 				end
 
 				local Inset = Handle.Inset or Helpers.Acrylic.Inset or math.max(4, math.floor(Camera.ViewportSize.Y * 0.008 + 0.5))
-				local Pos = gui.AbsolutePosition + ScreenOffset() + Vector2.new(Inset, Inset)
+				local Board = BoardOf(Camera)
+
+				if Board then
+					Inset *= Board.Zoom
+				end
+
+				local Pos = gui.AbsolutePosition + (Board and Vector2.zero or ScreenOffset()) + Vector2.new(Inset, Inset)
 				local Size = gui.AbsoluteSize - Vector2.new(Inset * 2, Inset * 2)
 				local Radius = math.max(0, (radiusOf and radiusOf() or 0) - Inset)
 				local Cf = Camera.CFrame
@@ -7736,16 +7843,17 @@ end
 					return
 				end
 
-				local NextTilt = ChooseTilt(Camera, Pos, Size, Lighting:GetSunDirection(), Lighting:GetMoonDirection())
+				local Frame = Board and Board.Frame
+				local NextTilt = ChooseTilt(Camera, Board and Board.Pos or Pos, Board and Board.Size or Size, Lighting:GetSunDirection(), Lighting:GetMoonDirection())
 
-				if NextTilt == LastTilt and Cf == LastCf and Pos == LastPos and Size == LastSize and View == LastView and Fov == LastFov and Radius == LastRadius and First and First.Part.Parent == Camera then
+				if NextTilt == LastTilt and Cf == LastCf and Pos == LastPos and Size == LastSize and View == LastView and Fov == LastFov and Radius == LastRadius and Frame == LastBoard and First and First.Part.Parent == Camera then
 					return
 				end
 
 				Tilt = NextTilt
-				LastCf, LastPos, LastSize, LastView, LastFov, LastRadius, LastTilt = Cf, Pos, Size, View, Fov, Radius, NextTilt
+				LastCf, LastPos, LastSize, LastView, LastFov, LastRadius, LastTilt, LastBoard = Cf, Pos, Size, View, Fov, Radius, NextTilt, Frame
 
-				PlaceRects(Camera, CoverRects(Pos.X, Pos.Y, Size.X, Size.Y, Radius), NextTilt)
+				PlaceRects(Camera, CoverRects(Pos.X, Pos.Y, Size.X, Size.Y, Radius), NextTilt, Board)
 			end
 
 			local Bind = function()
@@ -7757,7 +7865,8 @@ end
 				Acquire()
 				-- After every other render step: a camera moved later (shake, a game's own camera
 				-- script) would leave the plates behind it, and the blur would drop out that frame.
-				RunService:BindToRenderStep(BindName, Enum.RenderPriority.Last.Value + 1, Render)
+				-- The 3D Home moves its panels at Last + 1.
+				RunService:BindToRenderStep(BindName, Enum.RenderPriority.Last.Value + 2, Render)
 				Render()
 			end
 
@@ -10155,6 +10264,8 @@ end
 			return config.Blur ~= false and config.Acrylic ~= false and Theme.GetBlur()
 		end
 
+		Object.BlurWanted = Look.BlurWanted
+
 		Look.SyncBlur = function()
 			local Gui = References["ScreenGui"]
 			local Allowed = Look.BlurWanted()
@@ -10178,6 +10289,10 @@ end
 
 			if Look.PaintSkin then
 				Look.PaintSkin()
+			end
+
+			if Object.HomeStage then
+				Object.HomeStage.Paint()
 			end
 		end
 
@@ -15252,6 +15367,431 @@ end
 		return Object
 	end
 	
+	-- plain text: a player's display name can hold "<"
+	Helpers.Line = function(parent, name, font, size, height)
+		return Helpers.New("TextLabel", {
+			Name = name,
+			BackgroundTransparency = 1,
+			FontFace = font,
+			Text = "",
+			TextSize = size,
+			TextTruncate = Enum.TextTruncate.AtEnd,
+			TextXAlignment = Enum.TextXAlignment.Left,
+			Size = UDim2.new(1, 0, 0, height),
+		}, parent)
+	end
+
+	-- the menu's quiet text: readable on the glow too, where the gray one is not
+	Helpers.Quiet = function(label)
+		label.TextColor3 = Color3.fromRGB(255, 240, 240)
+		label.TextTransparency = 0.36
+	end
+
+	-- the gradient button of the Home cards and the key system: returns it, its gradient and its label
+	Helpers.GradientButton = function(parent, text)
+		local Button = Helpers.New("TextButton", {
+			Name = "Button",
+			AutoButtonColor = false,
+			BackgroundColor3 = Color3.new(1, 1, 1),
+			BorderSizePixel = 0,
+			Text = "",
+		}, parent)
+		Helpers.Corner(Button)
+
+		local Gradient = Helpers.New("UIGradient", { Rotation = 20 }, Button)
+
+		-- its own label: the gradient would tint the button's text
+		local Label = Helpers.New("TextLabel", {
+			BackgroundTransparency = 1,
+			FontFace = Rows.ActionRowTitleFont,
+			Size = UDim2.fromScale(1, 1),
+			Text = text,
+			TextColor3 = Color3.new(1, 1, 1),
+			TextSize = 16,
+		}, Button)
+
+		Button.MouseEnter:Connect(function()
+			SmoothTween(Button, EaseFast, { BackgroundColor3 = Color3.fromRGB(232, 232, 232) })
+		end)
+
+		Button.MouseLeave:Connect(function()
+			SmoothTween(Button, EaseFast, { BackgroundColor3 = Color3.new(1, 1, 1) })
+		end)
+
+		return Button, Gradient, Label
+	end
+
+	-- The 3D stage under Home and the key system: glass panels on tilted parts in front of the camera, the
+	-- player's avatar and a greeting. Positions are design pixels on a 1280 x 720 screen, from its middle.
+	Helpers.CreateStage = function(parent, blurWanted)
+		local New, Line = Helpers.New, Helpers.Line
+		local Pad = 16
+		local Sharp = 2 -- canvas pixels per design pixel, so tilted text stays crisp
+		local BindName = "NativeHome_" .. HttpService:GenerateGUID(false)
+		local Stage = { Open = false, Planes = {} }
+		local HiddenGuis = {}
+		local Lean = Vector2.zero
+		local Rise = 0
+		local AvatarAsked = false
+
+		-- A floating panel is the window's glass: its see-through backdrop, the blur when Acrylic is on, and
+		-- the accent glowing out of the top left corner, sized as on the window. While the stage is down
+		-- (Home as a page) the window is behind the card, so the card is only a faint wash.
+		Stage.MakePanel = function(panel, radius)
+			Helpers.Corner(panel, UDim.new(0, radius))
+
+			local Stroke = Helpers.Stroke(panel)
+			local Shine = New("UIGradient", { Rotation = 102 }, panel)
+
+			-- the group rounds off the glow; a plain frame would clip it square
+			local Clip = New("CanvasGroup", {
+				Name = "GlowClip",
+				BackgroundTransparency = 1,
+				Size = UDim2.fromScale(1, 1),
+				ZIndex = 0,
+			}, panel)
+			Helpers.Corner(Clip, UDim.new(0, radius))
+
+			local PaintGlow, Glow = Helpers.CreateRadialGlow(Clip, UDim2.new(), 0, 0, AccentColor(), 0.5)
+			local Blur = Helpers.Acrylic.Attach(panel, function()
+				return radius * LayoutScale(panel)
+			end)
+
+			Glow.Size = UDim2.fromScale(1.06, 1.04)
+			panel.Destroying:Connect(Blur.Destroy)
+
+			return function()
+				local Palette = Theme.GetPalette()
+				local Glass = Theme.IsGlass()
+				local Blurred = Stage.Open and blurWanted()
+
+				Blur.SetEnabled(Blurred, not Blurred)
+				Shine.Enabled = Stage.Open
+				Shine.Color = ColorSequence.new({
+					ColorSequenceKeypoint.new(0, Palette.Backdrop1 or Palette.Window),
+					ColorSequenceKeypoint.new(0.45, Palette.Backdrop2 or Palette.Window),
+					ColorSequenceKeypoint.new(0.78, Palette.Backdrop3 or Palette.Window),
+					ColorSequenceKeypoint.new(1, Palette.Backdrop4 or Palette.Window),
+				})
+				Clip.Visible = Stage.Open
+				PaintGlow(AccentColor(), Glass, Palette.GlowAlpha)
+				panel.BackgroundColor3 = Stage.Open and Color3.new(1, 1, 1) or Palette.Section
+				panel.BackgroundTransparency = Theme.Transparency(Blurred and Palette.BlurTransparency or Stage.Open and Palette.WindowTransparency or Palette.SectionTransparency or 0)
+				Stroke.Color = Glass and Color3.new(1, 1, 1) or Palette.SectionStroke
+				Stroke.Transparency = Glass and (Stage.Open and 0.9 or 0.92) or 0
+			end, Glow
+		end
+
+		local MakePart = function()
+			local Part = New("Part", {
+				Name = "NativeHome",
+				Anchored = true,
+				CanCollide = false,
+				CanQuery = false,
+				CanTouch = false,
+				CastShadow = false,
+				Color = Color3.new(0, 0, 0),
+				Locked = true,
+				Material = Enum.Material.Neon,
+				Transparency = 1,
+			})
+
+			return Part
+		end
+
+		-- left and right are the screen edges to land on; near is how close the nearer edge comes
+		Stage.MakePlane = function(plane)
+			plane.Part = MakePart()
+			plane.Gui = New("SurfaceGui", {
+				Name = "NativeHome",
+				Adornee = plane.Part,
+				AlwaysOnTop = true,
+				Enabled = false,
+				Face = Enum.NormalId.Back,
+				LightInfluence = 0,
+				ResetOnSpawn = false,
+				SizingMode = Enum.SurfaceGuiSizingMode.FixedSize,
+				ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+			}, parent)
+			plane.Root = New("Frame", {
+				Name = "Root",
+				BackgroundTransparency = 1,
+			}, plane.Gui)
+			New("UIScale", { Name = "InterfaceScale", Scale = Sharp }, plane.Root)
+
+			plane.Sharp = Sharp
+			plane.Resize = function(height)
+				local Width = plane.Right - plane.Left
+
+				plane.Height = height
+				plane.Root.Size = UDim2.fromOffset(Width, height)
+				plane.Gui.CanvasSize = Vector2.new(Width, height) * Sharp
+			end
+
+			plane.Resize(plane.Height)
+			Stage.Planes[#Stage.Planes + 1] = plane
+
+			return plane
+		end
+
+		local Greeting = Stage.MakePlane({ Left = -604, Right = -384, LeftDepth = 0.88, RightDepth = 1, Y = -196, Height = 78 })
+
+		local GreetingCard = New("Frame", { BorderSizePixel = 0, Size = UDim2.fromScale(1, 1) }, Greeting.Root)
+
+		local PaintGreeting = Stage.MakePanel(GreetingCard, 16)
+		local Hello = Line(GreetingCard, "Hello", Rows.ActionRowDescriptionFont, 15, 20)
+		local Who = Line(GreetingCard, "Who", Rows.ActionRowTitleFont, 21, 26)
+
+		Hello.Position = UDim2.fromOffset(Pad, 14)
+		Hello.Size = UDim2.new(1, -Pad * 2, 0, 20)
+		Who.Position = UDim2.fromOffset(Pad, 36)
+		Who.Size = UDim2.new(1, -Pad * 2, 0, 26)
+		Who.Text = Players.LocalPlayer.DisplayName
+
+		-- flat layer: the avatar, and Home's dock
+		local Gui = New("ScreenGui", {
+			Name = "NativeHome",
+			DisplayOrder = 1000,
+			Enabled = false,
+			IgnoreGuiInset = true,
+			ResetOnSpawn = false,
+			ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+		}, parent)
+
+		-- frees the mouse in first person, as the window does
+		New("TextButton", { Name = "MouseModal", Modal = true, Active = false, BackgroundTransparency = 1, Size = UDim2.new(), Text = "" }, Gui)
+
+		local Flat = New("Frame", {
+			Name = "Flat",
+			AnchorPoint = Vector2.new(0.5, 0.5),
+			BackgroundTransparency = 1,
+			Position = UDim2.fromScale(0.5, 0.5),
+			Size = UDim2.fromOffset(1280, 720),
+		}, Gui)
+		local FlatScale = New("UIScale", { Name = "InterfaceScale" }, Flat)
+
+		local PaintFloor = Helpers.CreateRadialGlow(Flat, UDim2.fromOffset(300, 556), 380, 110, AccentColor(), 0.5)
+		local Avatar = New("ViewportFrame", {
+			Name = "Avatar",
+			Ambient = Color3.fromRGB(150, 150, 160),
+			BackgroundTransparency = 1,
+			ImageTransparency = 1,
+			LightColor = Color3.fromRGB(255, 255, 255),
+			LightDirection = Vector3.new(0.6, -0.8, 1),
+			Position = UDim2.fromOffset(120, 130),
+			Size = UDim2.fromOffset(360, 450),
+		}, Flat)
+		local AvatarCamera = New("Camera", { FieldOfView = 30 }, Avatar)
+		local AvatarMiddle, AvatarDistance = CFrame.identity, 14
+
+		Avatar.CurrentCamera = AvatarCamera
+
+		Stage.Gui, Stage.Flat, Stage.Greeting = Gui, Flat, Greeting
+
+		Stage.PaintScene = function()
+			PaintGreeting()
+			Helpers.Quiet(Hello)
+			Who.TextColor3 = Theme.GetPalette().Text
+			PaintFloor(AccentColor())
+		end
+
+		Stage.Greet = function()
+			local Hour = tonumber(os.date("%H"))
+
+			Hello.Text = Hour < 5 and "Good night," or Hour < 12 and "Good morning," or Hour < 18 and "Good afternoon," or "Good evening,"
+		end
+
+		local LoadAvatar = function()
+			if AvatarAsked then
+				return
+			end
+
+			AvatarAsked = true
+
+			-- a fresh copy from Roblox: the character itself is not touched
+			local Ok, Model = pcall(Players.CreateHumanoidModelFromUserId, Players, Players.LocalPlayer.UserId)
+
+			if not Ok or not Model or not Avatar.Parent then
+				return
+			end
+
+			for _, Item in Model:GetDescendants() do
+				if Item:IsA("LuaSourceContainer") then
+					Item:Destroy()
+				end
+			end
+
+			local Root = Model:FindFirstChild("HumanoidRootPart")
+
+			if Root then
+				Root.Anchored = true
+			end
+
+			-- joints only settle the pose inside a WorldModel, and take a frame to do it
+			Model.Parent = New("WorldModel", {}, Avatar)
+			task.wait(0.1)
+
+			local Middle, Size = Model:GetBoundingBox()
+
+			AvatarMiddle = CFrame.new(Middle.Position)
+			AvatarDistance = math.max(Size.Y, Size.X * 1.25) * 0.56 / math.tan(math.rad(15))
+			SmoothTween(Avatar, TweenInfo.new(0.35), { ImageTransparency = 0 })
+		end
+
+		Stage.FitScale = function()
+			local View = workspace.CurrentCamera.ViewportSize
+
+			return math.min(View.X / 1280, View.Y / 720)
+		end
+
+		local Attach = function(plane, camera)
+			if plane.Part.Parent == camera then
+				return
+			end
+
+			-- a game that clears the camera destroys the parts, and a destroyed part cannot be parented
+			if not pcall(function()
+				plane.Part.Parent = camera
+			end) then
+				plane.Part = MakePart()
+				plane.Part.Parent = camera
+			end
+		end
+
+		local Step = function(deltaTime)
+			local Camera = workspace.CurrentCamera
+			local View = Camera.ViewportSize
+			local Scale = Stage.FitScale()
+			local Studs = 2 * math.tan(math.rad(Camera.FieldOfView) / 2) / View.Y * Scale -- per design pixel, one stud out
+			local Mouse = UserInputService:GetMouseLocation() / View - Vector2.new(0.5, 0.5)
+
+			Mouse = Vector2.new(math.clamp(Mouse.X, -0.5, 0.5), math.clamp(Mouse.Y, -0.5, 0.5))
+			Lean = Lean:Lerp(Mouse, 1 - math.exp(-deltaTime * 7))
+			Rise += (1 - Rise) * (1 - math.exp(-deltaTime * 8))
+			FlatScale.Scale = Scale
+
+			local Swing = Camera.CFrame
+				* CFrame.new(0, 0, -1)
+				* CFrame.Angles(-Lean.Y * 0.05, -Lean.X * 0.07 - (1 - Rise) * 0.45, 0)
+				* CFrame.new(0, (Rise - 1) * 0.12, 1)
+
+			for _, Plane in Stage.Planes do
+				Attach(Plane, Camera)
+
+				-- each edge sits on the ray through its spot on screen, so the tilt fits any field of view
+				local Left = Vector3.new(Plane.Left * Studs * Plane.LeftDepth, 0, -Plane.LeftDepth)
+				local Right = Vector3.new(Plane.Right * Studs * Plane.RightDepth, 0, -Plane.RightDepth)
+				local Across = Right - Left
+				-- shortcut: tall decks shrink to fit, add scrolling when a script has more cards than read well
+				local Shrink = math.min(1, 570 / Plane.Height)
+				local Width = Across.Magnitude * Shrink
+
+				Plane.Gui.Adornee = Plane.Part
+				Plane.Part.Size = Vector3.new(Width, Width * Plane.Height / (Plane.Right - Plane.Left), 0.001)
+				Plane.Part.CFrame = Swing * CFrame.fromMatrix((Left + Right) / 2 + Vector3.new(0, Plane.Y * Studs, 0), Across.Unit, Vector3.yAxis)
+			end
+
+			AvatarCamera.CFrame = AvatarMiddle * CFrame.Angles(0, math.pi - 0.3 + Lean.X * 0.7, 0) * CFrame.Angles(-0.06 - Lean.Y * 0.15, 0, 0) * CFrame.new(0, 0, AvatarDistance)
+		end
+
+		-- Roblox's own switch for the game's ScreenGuis. It is a toggle, so read it first. Returns
+		-- whether it now is as asked.
+		local ShowGameUi = function(show)
+			local Ok, Visible = pcall(function()
+				local GuiService = game:GetService("GuiService")
+				local Custom = Enum.GuiType.Custom
+
+				if GuiService:GetGuiIsVisible(Custom) ~= show then
+					GuiService:ToggleGuiIsVisibleForCaptures(Custom)
+				end
+
+				return GuiService:GetGuiIsVisible(Custom)
+			end)
+
+			return Ok and Visible == show
+		end
+
+		-- hideGameUi hides the game's ScreenGuis until Stop. own lists the menu's guis, which stay.
+		Stage.Start = function(hideGameUi, own)
+			local PlayerGui = Players.LocalPlayer.PlayerGui
+
+			Stage.Open = true
+			Rise = 0
+			-- it would hide a menu that sits in PlayerGui too
+			Stage.UiHidden = hideGameUi and parent ~= PlayerGui and not parent:IsDescendantOf(PlayerGui) and ShowGameUi(false)
+
+			if hideGameUi and not Stage.UiHidden then
+				-- shortcut: a gui the game turns off while the stage is up comes back on, track it if one does
+				local Own = { [Gui] = true }
+
+				for _, Item in own do
+					Own[Item] = true
+				end
+
+				for _, Item in PlayerGui:GetChildren() do
+					if Item:IsA("ScreenGui") and Item.Enabled and not Own[Item] then
+						HiddenGuis[#HiddenGuis + 1] = Item
+						Item.Enabled = false
+					end
+				end
+			end
+
+			Stage.Greet()
+			Gui.Enabled = true
+			RunService:BindToRenderStep(BindName, Enum.RenderPriority.Last.Value + 1, Step)
+			Step(0)
+
+			for _, Plane in Stage.Planes do
+				Plane.Gui.Enabled = true
+			end
+
+			task.spawn(LoadAvatar)
+		end
+
+		Stage.Stop = function()
+			if not Stage.Open then
+				return
+			end
+
+			Stage.Open = false
+			RunService:UnbindFromRenderStep(BindName)
+			Gui.Enabled = false
+
+			for _, Plane in Stage.Planes do
+				Plane.Gui.Enabled = false
+				pcall(function()
+					Plane.Part.Parent = nil
+				end)
+			end
+
+			if Stage.UiHidden then
+				Stage.UiHidden = false
+				ShowGameUi(true)
+			end
+
+			for _, Item in HiddenGuis do
+				if Item.Parent then
+					Item.Enabled = true
+				end
+			end
+
+			table.clear(HiddenGuis)
+			Theme.ReturnCursorLease(Stage)
+		end
+
+		Stage.Destroy = function()
+			Stage.Stop()
+			Gui:Destroy()
+
+			for _, Plane in Stage.Planes do
+				Plane.Gui:Destroy()
+				Plane.Part:Destroy()
+			end
+		end
+
+		return Stage
+	end
+
 	-- Home page (2026-12-24): live cards in place of rows. See HOME in the header.
 	Library.CreateHome = function(self, config)
 		config = config or {}
@@ -15262,7 +15802,8 @@ end
 		local Frame = Object.References["SectionFrame"]
 		local Gap, Pad = 8, 16
 		local Cards = {}
-		local Stage = { Open = false } -- the 3D side; the flat page is Host
+		local Stage = Helpers.CreateStage(Window.References["ScreenGui"].Parent, Window.BlurWanted) -- the 3D side; the flat page is Host
+		local Line, Quiet = Helpers.Line, Helpers.Quiet
 
 		Object.References["Options"].Visible = false
 		Object.References["Actions"].Visible = false
@@ -15273,20 +15814,6 @@ end
 			BackgroundTransparency = 1,
 			Size = UDim2.new(1, -2, 0, 0),
 		}, Frame)
-
-		-- plain text: a player's display name can hold "<"
-		local Line = function(parent, name, font, size, height)
-			return New("TextLabel", {
-				Name = name,
-				BackgroundTransparency = 1,
-				FontFace = font,
-				Text = "",
-				TextSize = size,
-				TextTruncate = Enum.TextTruncate.AtEnd,
-				TextXAlignment = Enum.TextXAlignment.Left,
-				Size = UDim2.new(1, 0, 0, height),
-			}, parent)
-		end
 
 		-- Two cards to a line, matched in height. Wide cards, and a card with no partner, take the line.
 		-- Returns where each card goes, and the height they need.
@@ -15330,6 +15857,7 @@ end
 			for _, Slot in slots do
 				Slot.Card.Frame.Position = UDim2.fromOffset(x + Slot.X, Slot.Y)
 				Slot.Card.Frame.Size = UDim2.fromOffset(Slot.Width, Slot.Height)
+				Slot.Card.Glow.Position = UDim2.fromOffset(-x - Slot.X, -Slot.Y)
 			end
 		end
 
@@ -15382,51 +15910,6 @@ end
 			return List
 		end
 
-		-- A floating panel is a small copy of the window: its backdrop, with the accent glowing out of the
-		-- top left corner. On the page the window is behind the card, so the card is only a faint wash.
-		local MakePanel = function(panel, radius)
-			Helpers.Corner(panel, UDim.new(0, radius))
-
-			local Stroke = Helpers.Stroke(panel)
-			local Shine = New("UIGradient", { Rotation = 102 }, panel)
-
-			-- the group rounds off the glow; a plain frame would clip it square
-			local Clip = New("CanvasGroup", {
-				Name = "GlowClip",
-				BackgroundTransparency = 1,
-				Size = UDim2.fromScale(1, 1),
-				ZIndex = 0,
-			}, panel)
-			Helpers.Corner(Clip, UDim.new(0, radius))
-
-			local PaintGlow = Helpers.CreateRadialGlow(Clip, UDim2.new(), 460, 300, AccentColor(), 0.5)
-
-			return function()
-				local Palette = Theme.GetPalette()
-				local Glass = Theme.IsGlass()
-
-				Shine.Enabled = Stage.Open
-				Shine.Color = ColorSequence.new({
-					ColorSequenceKeypoint.new(0, Palette.Backdrop1 or Palette.Window),
-					ColorSequenceKeypoint.new(0.45, Palette.Backdrop2 or Palette.Window),
-					ColorSequenceKeypoint.new(0.78, Palette.Backdrop3 or Palette.Window),
-					ColorSequenceKeypoint.new(1, Palette.Backdrop4 or Palette.Window),
-				})
-				Clip.Visible = Stage.Open
-				PaintGlow(AccentColor(), Glass, Palette.GlowAlpha)
-				panel.BackgroundColor3 = Stage.Open and Color3.new(1, 1, 1) or Palette.Section
-				panel.BackgroundTransparency = Theme.Transparency(Stage.Open and Palette.WindowTransparency or Palette.SectionTransparency or 0)
-				Stroke.Color = Glass and Color3.new(1, 1, 1) or Palette.SectionStroke
-				Stroke.Transparency = Glass and (Stage.Open and 0.9 or 0.92) or 0
-			end
-		end
-
-		-- the menu's quiet text: readable on the glow too, where the gray one is not
-		local Quiet = function(label)
-			label.TextColor3 = Color3.fromRGB(255, 240, 240)
-			label.TextTransparency = 0.36
-		end
-
 		local MakeCard = function(spec)
 			local Card = { Spec = spec, Data = {}, Stats = {}, Chips = {}, Toggles = {} }
 			local ValueHeight = spec.Wide and 40 or 30
@@ -15437,7 +15920,11 @@ end
 				Visible = false,
 			}, Host)
 
-			local PaintPanel = MakePanel(Card.Frame, 16)
+			local PaintPanel, Glow = Stage.MakePanel(Card.Frame, 16)
+
+			-- the cards share one glow, as if the window was cut into them
+			Glow.Size = UDim2.fromOffset(820, 500)
+			Card.Glow = Glow
 
 			local Body = New("Frame", {
 				Name = "Body",
@@ -15481,37 +15968,12 @@ end
 			local ButtonCount = #(spec.Buttons or {})
 
 			for index, button in spec.Buttons or {} do
-				local Button = New("TextButton", {
-					Name = "Button",
-					AutoButtonColor = false,
-					BackgroundColor3 = Color3.new(1, 1, 1),
-					BorderSizePixel = 0,
-					Text = "",
-					AnchorPoint = Vector2.new(0, 1),
-					Position = UDim2.new((index - 1) / ButtonCount, index > 1 and 3 or 0, 1, 0),
-					Size = UDim2.new(1 / ButtonCount, ButtonCount > 1 and -3 or 0, 0, 32),
-				}, Body)
-				Helpers.Corner(Button)
-				Gradients[#Gradients + 1] = New("UIGradient", { Rotation = 20 }, Button)
+				local Button, Gradient = Helpers.GradientButton(Body, button.Text)
 
-				-- its own label: the gradient would tint the button's text
-				New("TextLabel", {
-					BackgroundTransparency = 1,
-					FontFace = Rows.ActionRowTitleFont,
-					Size = UDim2.fromScale(1, 1),
-					Text = button.Text,
-					TextColor3 = Color3.new(1, 1, 1),
-					TextSize = 16,
-				}, Button)
-
-				Button.MouseEnter:Connect(function()
-					SmoothTween(Button, EaseFast, { BackgroundColor3 = Color3.fromRGB(232, 232, 232) })
-				end)
-
-				Button.MouseLeave:Connect(function()
-					SmoothTween(Button, EaseFast, { BackgroundColor3 = Color3.new(1, 1, 1) })
-				end)
-
+				Button.AnchorPoint = Vector2.new(0, 1)
+				Button.Position = UDim2.new((index - 1) / ButtonCount, index > 1 and 3 or 0, 1, 0)
+				Button.Size = UDim2.new(1 / ButtonCount, ButtonCount > 1 and -3 or 0, 0, 32)
+				Gradients[#Gradients + 1] = Gradient
 				Button.MouseButton1Click:Connect(button.Callback)
 			end
 
@@ -15718,121 +16180,10 @@ end
 		do
 			local MainWidth, SideWidth, ColumnGap = 500, 270, 14
 			local DeckWidth = MainWidth + ColumnGap + SideWidth
-			local Sharp = 2 -- canvas pixels per design pixel, so tilted text stays crisp
-			local BindName = "NativeHome_" .. HttpService:GenerateGUID(false)
-			local Parent = Window.References["ScreenGui"].Parent
-			local Planes = {}
-			local HiddenGuis = {}
 			local DockButtons, DockHas = {}, {}
-			local Lean = Vector2.zero
-			local Rise = 0
 			local SplitKey, SplitAt = nil, 0
-			local AvatarAsked = false
 
-			local MakePart = function()
-				local Part = New("Part", {
-					Name = "NativeHome",
-					Anchored = true,
-					CanCollide = false,
-					CanQuery = false,
-					CanTouch = false,
-					CastShadow = false,
-					Color = Color3.new(0, 0, 0),
-					Locked = true,
-					Material = Enum.Material.Neon,
-					Transparency = 1,
-				})
-
-				return Part
-			end
-
-			-- left and right are the screen edges to land on; near is how close the nearer edge comes
-			local MakePlane = function(plane)
-				plane.Part = MakePart()
-				plane.Gui = New("SurfaceGui", {
-					Name = "NativeHome",
-					Adornee = plane.Part,
-					AlwaysOnTop = true,
-					Enabled = false,
-					Face = Enum.NormalId.Back,
-					LightInfluence = 0,
-					ResetOnSpawn = false,
-					SizingMode = Enum.SurfaceGuiSizingMode.FixedSize,
-					ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
-				}, Parent)
-				plane.Root = New("Frame", {
-					Name = "Root",
-					BackgroundTransparency = 1,
-				}, plane.Gui)
-				New("UIScale", { Name = "InterfaceScale", Scale = Sharp }, plane.Root)
-
-				plane.Resize = function(height)
-					local Width = plane.Right - plane.Left
-
-					plane.Height = height
-					plane.Root.Size = UDim2.fromOffset(Width, height)
-					plane.Gui.CanvasSize = Vector2.new(Width, height) * Sharp
-				end
-
-				plane.Resize(plane.Height)
-				Planes[#Planes + 1] = plane
-
-				return plane
-			end
-
-			local Deck = MakePlane({ Left = 604 - DeckWidth, Right = 604, LeftDepth = 1, RightDepth = 0.85, Y = 34, Height = 100 })
-			local Greeting = MakePlane({ Left = -604, Right = -384, LeftDepth = 0.88, RightDepth = 1, Y = -196, Height = 78 })
-
-			local GreetingCard = New("Frame", { BorderSizePixel = 0, Size = UDim2.fromScale(1, 1) }, Greeting.Root)
-
-			local PaintGreeting = MakePanel(GreetingCard, 16)
-			local Hello = Line(GreetingCard, "Hello", Rows.ActionRowDescriptionFont, 15, 20)
-			local Who = Line(GreetingCard, "Who", Rows.ActionRowTitleFont, 21, 26)
-
-			Hello.Position = UDim2.fromOffset(Pad, 14)
-			Hello.Size = UDim2.new(1, -Pad * 2, 0, 20)
-			Who.Position = UDim2.fromOffset(Pad, 36)
-			Who.Size = UDim2.new(1, -Pad * 2, 0, 26)
-			Who.Text = Players.LocalPlayer.DisplayName
-
-			-- flat layer: the avatar and the dock
-			local Gui = New("ScreenGui", {
-				Name = "NativeHome",
-				DisplayOrder = 1000,
-				Enabled = false,
-				IgnoreGuiInset = true,
-				ResetOnSpawn = false,
-				ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
-			}, Parent)
-
-			-- frees the mouse in first person, as the window does
-			New("TextButton", { Name = "MouseModal", Modal = true, Active = false, BackgroundTransparency = 1, Size = UDim2.new(), Text = "" }, Gui)
-
-			local Flat = New("Frame", {
-				Name = "Flat",
-				AnchorPoint = Vector2.new(0.5, 0.5),
-				BackgroundTransparency = 1,
-				Position = UDim2.fromScale(0.5, 0.5),
-				Size = UDim2.fromOffset(1280, 720),
-			}, Gui)
-			local FlatScale = New("UIScale", { Name = "InterfaceScale" }, Flat)
-
-			local PaintFloor = Helpers.CreateRadialGlow(Flat, UDim2.fromOffset(300, 556), 380, 110, AccentColor(), 0.5)
-			local Avatar = New("ViewportFrame", {
-				Name = "Avatar",
-				Ambient = Color3.fromRGB(150, 150, 160),
-				BackgroundTransparency = 1,
-				ImageTransparency = 1,
-				LightColor = Color3.fromRGB(255, 255, 255),
-				LightDirection = Vector3.new(0.6, -0.8, 1),
-				Position = UDim2.fromOffset(120, 130),
-				Size = UDim2.fromOffset(360, 450),
-			}, Flat)
-			local AvatarCamera = New("Camera", { FieldOfView = 30 }, Avatar)
-			local AvatarMiddle, AvatarDistance = CFrame.identity, 14
-
-			Avatar.CurrentCamera = AvatarCamera
-
+			local Deck = Stage.MakePlane({ Left = 604 - DeckWidth, Right = 604, LeftDepth = 1, RightDepth = 0.85, Y = 34, Height = 100 })
 			local Dock = New("Frame", {
 				Name = "Dock",
 				AnchorPoint = Vector2.new(0.5, 1),
@@ -15840,9 +16191,9 @@ end
 				BorderSizePixel = 0,
 				Position = UDim2.new(0.5, 0, 1, -18),
 				Size = UDim2.fromOffset(0, 50),
-			}, Flat)
+			}, Stage.Flat)
 
-			local PaintDock = MakePanel(Dock, 15)
+			local PaintDock = Stage.MakePanel(Dock, 15)
 			-- the row sits in its own frame, so the dock's glow is not laid out as one of the tabs
 			local DockRow = New("Frame", {
 				Name = "Row",
@@ -15869,14 +16220,16 @@ end
 				CanvasSize = UDim2.new(),
 				ElasticBehavior = Enum.ElasticBehavior.Never,
 				LayoutOrder = 1,
+				ScrollBarImageTransparency = 1, -- a 0 px bar still draws a line
 				ScrollBarThickness = 0,
 				ScrollingDirection = Enum.ScrollingDirection.X,
 				Size = UDim2.fromOffset(0, 50),
 			}, DockRow)
+			New("UIPadding", { PaddingLeft = UDim.new(0, 1), PaddingRight = UDim.new(0, 1) }, DockTabs) -- the outlines
 			local DockLayout = New("UIListLayout", DockList, DockTabs)
 
 			Object.Signals[#Object.Signals + 1] = DockLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
-				DockTabs.Size = UDim2.fromOffset(math.min(LayoutOffset(DockTabs, DockLayout.AbsoluteContentSize.X), 1000), 50)
+				DockTabs.Size = UDim2.fromOffset(math.min(LayoutOffset(DockTabs, DockLayout.AbsoluteContentSize.X) + 2, 1000), 50)
 			end)
 
 			local Brand = New("Frame", {
@@ -15986,21 +16339,21 @@ end
 			end)
 
 			if Window.config.HoverCursor ~= true then
-				Theme.GuardCursor(Gui)
+				Theme.GuardCursor(Stage.Gui)
 				Theme.GuardCursor(Deck.Gui)
 			end
 
 			Stage.Paint = function()
 				local Palette = Theme.GetPalette()
 
-				PaintGreeting()
+				for _, Card in Cards do
+					Card.Paint()
+				end
+
+				Stage.PaintScene()
 				PaintDock()
-				Quiet(Hello)
-				Who.TextColor3 = Palette.Text
 				BrandName.TextColor3 = Palette.Text
 				MarkGradient.Color = AccentGradient()
-				PaintFloor(AccentColor())
-				Stage.Dim.Color = Palette.Window:Lerp(Color3.new(0, 0, 0), 0.6)
 
 				-- the sidebar's tab colors
 				for _, Entry in DockButtons do
@@ -16064,10 +16417,9 @@ end
 					return
 				end
 
-				local Hour = tonumber(os.date("%H"))
 				local Added = false
 
-				Hello.Text = Hour < 5 and "Good night," or Hour < 12 and "Good morning," or Hour < 18 and "Good afternoon," or "Good evening,"
+				Stage.Greet()
 
 				-- tabs the script made after Home opened
 				for index, Tab in Window.Tabs do
@@ -16089,109 +16441,9 @@ end
 				end
 			end
 
-			local LoadAvatar = function()
-				if AvatarAsked then
-					return
-				end
-
-				AvatarAsked = true
-
-				-- a fresh copy from Roblox: the character itself is not touched
-				local Ok, Model = pcall(Players.CreateHumanoidModelFromUserId, Players, Players.LocalPlayer.UserId)
-
-				if not Ok or not Model or not Avatar.Parent then
-					return
-				end
-
-				for _, Item in Model:GetDescendants() do
-					if Item:IsA("LuaSourceContainer") then
-						Item:Destroy()
-					end
-				end
-
-				local Root = Model:FindFirstChild("HumanoidRootPart")
-
-				if Root then
-					Root.Anchored = true
-				end
-
-				-- joints only settle the pose inside a WorldModel, and take a frame to do it
-				Model.Parent = New("WorldModel", {}, Avatar)
-				task.wait(0.1)
-
-				local Middle, Size = Model:GetBoundingBox()
-
-				AvatarMiddle = CFrame.new(Middle.Position)
-				AvatarDistance = math.max(Size.Y, Size.X * 1.25) * 0.56 / math.tan(math.rad(15))
-				SmoothTween(Avatar, TweenInfo.new(0.35), { ImageTransparency = 0 })
-			end
-
-			local FitScale = function()
-				local View = workspace.CurrentCamera.ViewportSize
-
-				return math.min(View.X / 1280, View.Y / 720)
-			end
-
-			local Attach = function(holder, key, camera)
-				if holder[key].Parent == camera then
-					return
-				end
-
-				-- a game that clears the camera destroys the parts, and a destroyed part cannot be parented
-				if not pcall(function()
-					holder[key].Parent = camera
-				end) then
-					holder[key] = MakePart()
-					holder[key].Parent = camera
-				end
-			end
-
-			local Step = function(deltaTime)
-				local Camera = workspace.CurrentCamera
-				local View = Camera.ViewportSize
-				local Scale = FitScale()
-				local Studs = 2 * math.tan(math.rad(Camera.FieldOfView) / 2) / View.Y * Scale -- per design pixel, one stud out
-				local Mouse = UserInputService:GetMouseLocation() / View - Vector2.new(0.5, 0.5)
-
-				Mouse = Vector2.new(math.clamp(Mouse.X, -0.5, 0.5), math.clamp(Mouse.Y, -0.5, 0.5))
-				Lean = Lean:Lerp(Mouse, 1 - math.exp(-deltaTime * 7))
-				Rise += (1 - Rise) * (1 - math.exp(-deltaTime * 8))
-				FlatScale.Scale = Scale
-
-				local Swing = Camera.CFrame
-					* CFrame.new(0, 0, -1)
-					* CFrame.Angles(-Lean.Y * 0.05, -Lean.X * 0.07 - (1 - Rise) * 0.45, 0)
-					* CFrame.new(0, (Rise - 1) * 0.12, 1)
-
-				for _, Plane in Planes do
-					Attach(Plane, "Part", Camera)
-
-					-- each edge sits on the ray through its spot on screen, so the tilt fits any field of view
-					local Left = Vector3.new(Plane.Left * Studs * Plane.LeftDepth, 0, -Plane.LeftDepth)
-					local Right = Vector3.new(Plane.Right * Studs * Plane.RightDepth, 0, -Plane.RightDepth)
-					local Across = Right - Left
-					-- shortcut: tall decks shrink to fit, add scrolling when a script has more cards than read well
-					local Shrink = math.min(1, 570 / Plane.Height)
-					local Width = Across.Magnitude * Shrink
-
-					Plane.Gui.Adornee = Plane.Part
-					Plane.Part.Size = Vector3.new(Width, Width * Plane.Height / (Plane.Right - Plane.Left), 0.001)
-					Plane.Part.CFrame = Swing * CFrame.fromMatrix((Left + Right) / 2 + Vector3.new(0, Plane.Y * Studs, 0), Across.Unit, Vector3.yAxis)
-				end
-
-				Attach(Stage, "Dim", Camera)
-				Stage.Dim.Size = Vector3.new(View.X * 4 / View.Y * math.tan(math.rad(Camera.FieldOfView) / 2) * 1.5, 6 * math.tan(math.rad(Camera.FieldOfView) / 2), 0.001)
-				Stage.Dim.CFrame = Camera.CFrame * CFrame.new(0, 0, -1.4)
-				Stage.Dim.Transparency = 1 - Rise * 0.62
-
-				AvatarCamera.CFrame = AvatarMiddle * CFrame.Angles(0, math.pi - 0.3 + Lean.X * 0.7, 0) * CFrame.Angles(-0.06 - Lean.Y * 0.15, 0, 0) * CFrame.new(0, 0, AvatarDistance)
-			end
-
-			Stage.Dim = MakePart()
-
 			-- Home is the chosen tab and the screen has room for the panels
 			Stage.Wanted = function()
-				return self.config.IsSelected == true and config.Flat ~= true and FitScale() >= 0.6
+				return self.config.IsSelected == true and config.Flat ~= true and Stage.FitScale() >= 0.6
 			end
 
 			Stage.Show = function()
@@ -16200,7 +16452,6 @@ end
 				end
 
 				Stage.Open = true
-				Rise = 0
 
 				if Window.References["CanvasGroup"].Visible then
 					Window.DropWindow()
@@ -16208,25 +16459,6 @@ end
 
 				for _, Card in Cards do
 					Card.Frame.Parent = Deck.Root
-					Card.Paint()
-				end
-
-				-- shortcut: a gui the game turns off while Home is open comes back on, track it if one does
-				if config.HideGameUi == true then
-					local Own = { [Gui] = true, [Window.References["ScreenGui"]] = true }
-
-					for _, Key in { "WatermarkGui", "ColorPickerOverlayGui" } do
-						if Window[Key] then
-							Own[Window[Key]] = true
-						end
-					end
-
-					for _, Item in Players.LocalPlayer.PlayerGui:GetChildren() do
-						if Item:IsA("ScreenGui") and Item.Enabled and not Own[Item] then
-							HiddenGuis[#HiddenGuis + 1] = Item
-							Item.Enabled = false
-						end
-					end
 				end
 
 				if Window.config.ForceCursor ~= false then
@@ -16235,17 +16467,9 @@ end
 
 				Object.Refresh()
 				Stage.Paint()
-				Gui.Enabled = true
 				Dock.Position = UDim2.new(0.5, 0, 1, 60)
 				SmoothTween(Dock, EaseSmooth, { Position = UDim2.new(0.5, 0, 1, -18) })
-				RunService:BindToRenderStep(BindName, Enum.RenderPriority.Last.Value + 1, Step)
-				Step(0)
-
-				for _, Plane in Planes do
-					Plane.Gui.Enabled = true
-				end
-
-				task.spawn(LoadAvatar)
+				Stage.Start(config.HideGameUi == true, { Window.References["ScreenGui"], Window.WatermarkGui, Window.ColorPickerOverlayGui })
 			end
 
 			Stage.Hide = function()
@@ -16253,34 +16477,13 @@ end
 					return
 				end
 
-				Stage.Open = false
-				RunService:UnbindFromRenderStep(BindName)
-				Gui.Enabled = false
-
-				for _, Plane in Planes do
-					Plane.Gui.Enabled = false
-					pcall(function()
-						Plane.Part.Parent = nil
-					end)
-				end
-
-				pcall(function()
-					Stage.Dim.Parent = nil
-				end)
-
-				for _, Item in HiddenGuis do
-					if Item.Parent then
-						Item.Enabled = true
-					end
-				end
-
-				table.clear(HiddenGuis)
-				Theme.ReturnCursorLease(Stage)
+				Stage.Stop()
 
 				for _, Card in Cards do
 					Card.Frame.Parent = Host
-					Card.Paint()
 				end
+
+				Stage.Paint()
 			end
 
 			-- swaps the window and the panels when the chosen tab or the screen size changes
@@ -16296,13 +16499,7 @@ end
 			Object.CleanUp = function()
 				Stage.Hide()
 				Window.HomeStage = nil
-				Gui:Destroy()
-				Stage.Dim:Destroy()
-
-				for _, Plane in Planes do
-					Plane.Gui:Destroy()
-					Plane.Part:Destroy()
-				end
+				Stage.Destroy()
 			end
 
 			Object.Signals[#Object.Signals + 1] = Window.References["ScreenGui"]:GetPropertyChangedSignal("AbsoluteSize"):Connect(Object.Sync)
@@ -16311,13 +16508,7 @@ end
 			Window.HomeStage = Stage
 		end
 
-		ThemeListenFor(Object, function()
-			for _, Card in Cards do
-				Card.Paint()
-			end
-
-			Stage.Paint()
-		end)
+		ThemeListenFor(Object, Stage.Paint)
 
 		Object.Signals[#Object.Signals + 1] = Host:GetPropertyChangedSignal("AbsoluteSize"):Connect(Fit)
 		Object.Signals[#Object.Signals + 1] = Frame:GetPropertyChangedSignal("Visible"):Connect(function()
@@ -16339,6 +16530,362 @@ end
 		end)
 
 		Object.Sync()
+
+		return Object
+	end
+
+	-- Key screen (2026-12-24): Home's 3D stage with a key field. See KEY SYSTEM in the header.
+	Library.CreateKeySystem = function(_, config)
+		config = config or {}
+
+		-- a second run replaces the first one's screen, whichever copy of the library made it
+		if type(Runtime.SharedEnv.__NativeKeySystemClose) == "function" then
+			pcall(Runtime.SharedEnv.__NativeKeySystemClose)
+		end
+
+		local New, Line, Quiet = Helpers.New, Helpers.Line, Helpers.Quiet
+		local Buttons = config.Buttons or {}
+		local MainWidth, SideWidth, Gap, Pad = 500, 270, 8, 20
+		local Width = MainWidth + (#Buttons > 0 and Gap + SideWidth or 0)
+		local Height = math.max(268, 50 + #Buttons * 52 + 12)
+		local LinkHeight = math.clamp((Height - 62) / math.max(1, #Buttons) - 8, 44, 60) -- fills the card
+		local Object = { config = config, Closed = false }
+		local Stage = Helpers.CreateStage(config.Parent or Players.LocalPlayer:WaitForChild("PlayerGui"), Theme.GetBlur)
+		local Deck = Stage.MakePlane({ Left = 604 - Width, Right = 604, LeftDepth = 1, RightDepth = 0.85, Y = 34, Height = Height })
+		local Busy = false
+		local StatusKind = nil
+		local Links = {}
+		local StopTheme
+
+		local MakeCard = function(x, width)
+			local Card = New("Frame", {
+				Name = "KeyCard",
+				BorderSizePixel = 0,
+				Position = UDim2.fromOffset(x, 0),
+				Size = UDim2.fromOffset(width, Height),
+			}, Deck.Root)
+			local Paint, Glow = Stage.MakePanel(Card, 16)
+
+			-- one glow across both, as on Home
+			Glow.Size = UDim2.fromOffset(820, 500)
+			Glow.Position = UDim2.fromOffset(-x, 0)
+
+			local Body = New("Frame", {
+				Name = "Body",
+				BackgroundTransparency = 1,
+				Position = UDim2.fromOffset(Pad, 0),
+				Size = UDim2.new(1, -Pad * 2, 1, 0),
+			}, Card)
+
+			return Body, Paint
+		end
+
+		local Main, PaintMain = MakeCard(0, MainWidth)
+
+		local Mark = New("Frame", {
+			Name = "Mark",
+			BackgroundColor3 = Color3.new(1, 1, 1),
+			BorderSizePixel = 0,
+			Position = UDim2.fromOffset(0, 16),
+			Size = UDim2.fromOffset(32, 32),
+		}, Main)
+		Helpers.Corner(Mark)
+
+		local MarkGradient = New("UIGradient", { Rotation = 45 }, Mark)
+
+		New("ImageLabel", {
+			AnchorPoint = Vector2.new(0.5, 0.5),
+			BackgroundTransparency = 1,
+			Image = MenuIcons.Brand,
+			Position = UDim2.fromScale(0.5, 0.5),
+			Size = UDim2.fromOffset(18, 18),
+		}, Mark)
+
+		local Brand = Line(Main, "Brand", TitleFace, 18, 32)
+		Brand.Position = UDim2.fromOffset(42, 16)
+		Brand.Size = UDim2.new(1, -84, 0, 32)
+		Brand.RichText = true
+		Brand.Text = config.BrandText or "NATIVE"
+
+		local Close = New("TextButton", {
+			Name = "Close",
+			AnchorPoint = Vector2.new(1, 0),
+			AutoButtonColor = false,
+			BackgroundColor3 = Color3.new(1, 1, 1),
+			BackgroundTransparency = 1,
+			BorderSizePixel = 0,
+			FontFace = Rows.ActionRowTitleFont,
+			Position = UDim2.new(1, 6, 0, 16),
+			Size = UDim2.fromOffset(32, 32),
+			Text = "×",
+			TextSize = 26,
+		}, Main)
+		Helpers.Corner(Close)
+
+		local Title = Line(Main, "Title", Rows.ActionRowTitleFont, 25, 30)
+		Title.Position = UDim2.fromOffset(0, 58)
+		Title.Text = config.Title or "Enter your key"
+
+		local Description = Line(Main, "Description", Rows.ActionRowDescriptionFont, 15, 20)
+		Description.Position = UDim2.fromOffset(0, 88)
+		Description.Text = config.Description or ""
+
+		-- the look of CreateInput
+		local Field = New("Frame", {
+			Name = "Field",
+			BackgroundColor3 = Color3.new(1, 1, 1),
+			BackgroundTransparency = 0.93,
+			BorderSizePixel = 0,
+			Position = UDim2.fromOffset(0, 118),
+			Size = UDim2.new(1, 0, 0, 44),
+		}, Main)
+		Helpers.Corner(Field)
+
+		local FieldStroke = Helpers.Stroke(Field, 0.93)
+		local Box = New("TextBox", {
+			Name = "Key",
+			BackgroundTransparency = 1,
+			ClearTextOnFocus = false,
+			ClipsDescendants = true,
+			FontFace = Rows.ActionRowDescriptionFont,
+			PlaceholderText = config.PlaceholderText or "Paste your key",
+			Position = UDim2.fromOffset(14, 0),
+			Size = UDim2.new(1, -28, 1, 0),
+			Text = type(config.Key) == "string" and config.Key or "",
+			TextSize = 17,
+			TextXAlignment = Enum.TextXAlignment.Left,
+		}, Field)
+
+		local Status = Line(Main, "Status", Rows.ActionRowDescriptionFont, 15, 20)
+		Status.Position = UDim2.fromOffset(0, 169)
+
+		local Launch, LaunchGradient, LaunchLabel = Helpers.GradientButton(Main, config.ButtonText or "Launch")
+		Launch.Position = UDim2.fromOffset(0, 206)
+		Launch.Size = UDim2.new(1, 0, 0, 42)
+
+		local Side, PaintSide, SideTitle
+
+		if #Buttons > 0 then
+			Side, PaintSide = MakeCard(MainWidth + Gap, SideWidth)
+			SideTitle = Line(Side, "Title", Rows.ActionRowDescriptionFont, 15, 20)
+			SideTitle.Position = UDim2.fromOffset(0, 18)
+			SideTitle.Text = config.ButtonsTitle or "Get a key"
+		end
+
+		for index, spec in Buttons do
+			local Link = {}
+
+			Link.Button = New("TextButton", {
+				Name = "Link",
+				AutoButtonColor = false,
+				BackgroundColor3 = Color3.new(1, 1, 1),
+				BackgroundTransparency = 0.93,
+				BorderSizePixel = 0,
+				Position = UDim2.fromOffset(0, 50 + (index - 1) * (LinkHeight + 8)),
+				Size = UDim2.new(1, 0, 0, LinkHeight),
+				Text = "",
+			}, Side)
+			Helpers.Corner(Link.Button)
+			Helpers.Stroke(Link.Button, 0.93)
+
+			if spec.Icon then
+				Link.Icon = New("ImageLabel", {
+					AnchorPoint = Vector2.new(0, 0.5),
+					BackgroundTransparency = 1,
+					Image = spec.Icon,
+					Position = UDim2.new(0, 14, 0.5, 0),
+					Size = UDim2.fromOffset(18, 18),
+				}, Link.Button)
+			end
+
+			Link.Label = Line(Link.Button, "Label", Rows.ActionRowTitleFont, 16, 44)
+			Link.Label.Position = UDim2.fromOffset(spec.Icon and 42 or 14, 0)
+			Link.Label.Size = UDim2.new(1, spec.Icon and -56 or -28, 1, 0)
+			Link.Label.Text = spec.Text
+
+			Link.Button.MouseEnter:Connect(function()
+				SmoothTween(Link.Button, EaseFast, { BackgroundTransparency = 0.87 })
+			end)
+
+			Link.Button.MouseLeave:Connect(function()
+				SmoothTween(Link.Button, EaseFast, { BackgroundTransparency = 0.93 })
+			end)
+
+			Link.Button.MouseButton1Click:Connect(spec.Callback)
+			Links[index] = Link
+		end
+
+		local PaintStatus = function()
+			-- the toast colors
+			local Color = StatusKind == "Error" and Color3.fromRGB(239, 68, 68) or StatusKind == "Success" and Color3.fromRGB(74, 222, 128)
+
+			Quiet(Status)
+
+			if Color then
+				Status.TextColor3 = Color:Lerp(Color3.new(1, 1, 1), 0.35)
+				Status.TextTransparency = 0
+			end
+
+			FieldStroke.Color = Color or Box:IsFocused() and AccentColor() or Color3.new(1, 1, 1)
+			FieldStroke.Transparency = (Color or Box:IsFocused()) and 0.4 or 0.93
+		end
+
+		local Paint = function()
+			local Palette = Theme.GetPalette()
+
+			Stage.PaintScene()
+			PaintMain()
+			MarkGradient.Color = AccentGradient()
+			LaunchGradient.Color = AccentGradient()
+			Brand.TextColor3 = Palette.Text
+			Title.TextColor3 = Palette.Text
+			Quiet(Description)
+			Quiet(Close)
+			Box.TextColor3 = Palette.Text
+			Box.PlaceholderColor3 = Palette.Muted
+
+			if Side then
+				PaintSide()
+				Quiet(SideTitle)
+			end
+
+			for _, Link in Links do
+				Link.Label.TextColor3 = Palette.Text
+
+				if Link.Icon then
+					Link.Icon.ImageColor3 = AccentColor():Lerp(Color3.new(1, 1, 1), 0.4)
+				end
+			end
+
+			PaintStatus()
+		end
+
+		-- a screen too small for the panels gets the two cards flat, near the top: a phone's keyboard
+		-- covers the lower half
+		local Fit = function()
+			local View = Stage.Gui.AbsoluteSize
+			local Flat = config.Flat == true or Stage.FitScale() < 0.6
+
+			Deck.Root.AnchorPoint = Vector2.new(Flat and 0.5 or 0, 0)
+			Deck.Root.Position = Flat and UDim2.new(0.5, 0, 0, 64) or UDim2.new()
+			Deck.Root.InterfaceScale.Scale = Flat and math.min(1, (View.X - 32) / Width, (View.Y - 80) / Height) or Deck.Sharp
+			Deck.Root.Parent = Flat and Stage.Gui or Deck.Gui
+			Stage.Flat.Visible = not Flat
+			Stage.Greeting.Gui.Enabled = not Flat
+		end
+
+		local Finish = function()
+			Object.Closed = true
+			StopTheme()
+			Stage.Destroy()
+
+			if Runtime.SharedEnv.__NativeKeySystemClose == Object.Close then
+				Runtime.SharedEnv.__NativeKeySystemClose = nil
+			end
+		end
+
+		Object.SetStatus = function(_, text, kind)
+			if Object.Closed then
+				return
+			end
+
+			StatusKind = kind
+			Status.Text = text or ""
+			PaintStatus()
+		end
+
+		Object.Close = function()
+			if Object.Closed then
+				return
+			end
+
+			Finish()
+
+			if config.OnClose then
+				task.spawn(config.OnClose)
+			end
+		end
+
+		local Submit = function()
+			local Key = string.match(Box.Text, "^%s*(.-)%s*$")
+
+			if Busy or Object.Closed then
+				return
+			end
+
+			if Key == "" then
+				Object:SetStatus("Enter your key first.", "Error")
+				return
+			end
+
+			Busy = true
+			LaunchLabel.Text = "Checking..."
+			Object:SetStatus("Checking your key.")
+
+			local Ok, Valid, Message = pcall(config.Check, Key)
+
+			if Object.Closed then
+				return
+			end
+
+			LaunchLabel.Text = config.ButtonText or "Launch"
+
+			-- only a plain true opens it, so a failed or missing check keeps it shut
+			if not Ok or Valid ~= true then
+				Busy = false
+				Object:SetStatus(not Ok and "Could not check the key: " .. tostring(Valid) or Message or "That key did not work.", "Error")
+				return
+			end
+
+			Object:SetStatus(Message or "Key accepted.", "Success")
+			task.wait(0.6)
+
+			if Object.Closed then
+				return
+			end
+
+			Finish()
+
+			if config.OnSuccess then
+				task.spawn(config.OnSuccess, Key)
+			end
+		end
+
+		Launch.MouseButton1Click:Connect(Submit)
+		Close.MouseButton1Click:Connect(Object.Close)
+
+		Close.MouseEnter:Connect(function()
+			SmoothTween(Close, EaseFast, { BackgroundTransparency = 0.92 })
+		end)
+
+		Close.MouseLeave:Connect(function()
+			SmoothTween(Close, EaseFast, { BackgroundTransparency = 1 })
+		end)
+
+		Box.Focused:Connect(PaintStatus)
+		Box.FocusLost:Connect(function(enterPressed)
+			PaintStatus()
+
+			if enterPressed then
+				Submit()
+			end
+		end)
+
+		Box:GetPropertyChangedSignal("Text"):Connect(function()
+			if not Busy then
+				Object:SetStatus("")
+			end
+		end)
+
+		Theme.GuardCursor(Stage.Gui)
+		Theme.GuardCursor(Deck.Gui)
+		Runtime.SharedEnv.__NativeKeySystemClose = Object.Close
+		StopTheme = Theme.Listen(Paint)
+		Theme.TakeCursorLease(Stage)
+		Stage.Start(config.HideGameUi == true, {})
+		Fit()
+		Paint()
+		Stage.Gui:GetPropertyChangedSignal("AbsoluteSize"):Connect(Fit)
 
 		return Object
 	end
