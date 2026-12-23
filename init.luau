@@ -68,6 +68,7 @@ return LPH_JIT_MAX(function()
 		CreateWindow CreateTab CreateSection CreateSectionOption CreateLabel
 		CreateButton CreateToggle CreateSlider CreateInput CreateReadout CreateColorPicker CreateDropdown
 		CreateDropdownOption CreateMiniDropdown CreatePicker CreateGrid CreateMode CreateNotification CreateSeparator CreateParagraph
+		CreateHome HOME dashboard live cards stats switched on chips Refresh 3D dock avatar HideGameUi Flat
 		SetText SetState SetValue SetSelected SetVisible SetHeader SetDescription
 		SetAcrylic GetAcrylic SetBlur Acrylic Blur ACRYLIC
 		OnWindowVisibilityChanged OnSettingsClick
@@ -174,6 +175,7 @@ return LPH_JIT_MAX(function()
 		    Tab = Window:CreateTab(...)
 		      Tab.Sections[]
 
+		      Home    = Tab:CreateHome({ Cards })    live cards in place of rows (see HOME)
 		      Section = Tab:CreateSection(...)
 		        Section.SectionOptions[]         page sub-tabs (Fishing | Zone …)
 		        (Section has no methods - container only)
@@ -329,7 +331,7 @@ return LPH_JIT_MAX(function()
 		METHOD Library.Destroy - same as METHOD Destroy (on library root or subtree)
 
 		CREATE (return object; see CONFIG for tables):
-		  CreateWindow, CreateTab, CreateSection, CreateSectionOption, CreateLabel,
+		  CreateWindow, CreateTab, CreateHome, CreateSection, CreateSectionOption, CreateLabel,
 		  CreateButton, CreateToggle, CreateSlider, CreateInput, CreateReadout, CreateColorPicker, CreateDropdown,
 		  CreateDropdownOption, CreateMiniDropdown, CreatePicker, CreateGrid, CreateMode, CreateNotification
 
@@ -427,6 +429,42 @@ return LPH_JIT_MAX(function()
 		  line that scrolls sideways.
 		FIELD section.OptionsExtra - extra height in px the wrapped pill lines add (0
 		  when they fit on one line).
+
+		================================================================
+		HOME (CreateHome return)
+		================================================================
+
+		A screen of live cards: the match, the session, what is switched on. Call it on a
+		tab of its own, usually the first one, once per window. It takes no rows and no
+		sub-tabs. Reads run twice a second, and only while Home is showing.
+
+		Home is 3D. Picking its tab swaps the window for tilted panels that float in front
+		of the camera over a dimmed world and lean with the mouse: the cards in two columns
+		on the right, the player's avatar and a greeting on the left, and a dock along the
+		bottom with every tab, Settings and minimize. Picking another tab in the dock brings
+		the window back. The menu key and the restore chip hide and show it like the window.
+
+		The panels are SurfaceGuis on parts in the camera, so the game's own ScreenGuis draw
+		over them. HideGameUi = true turns those off while Home is open and back on after.
+		A game script can see both.
+
+		On a screen too small for the panels (most phones), or with Flat = true, the cards
+		are a page in the window instead: two to a line, one when it is under 480 px.
+
+		  Home = Tab:CreateHome({ Cards = { card, ... }, HideGameUi?, Flat? })
+		  Cards show in this order. The 3D columns split where their heights match best.
+
+		Card  { Title?, Wide?, Read() | Toggles, Buttons? }
+		  Title    small line at the top.
+		  Wide     true takes the whole line, with a bigger Value in the accent.
+		  Read     returns what to show now, or nil to hide the card. Every field is optional:
+		             { Title, Value, Sub, Progress = 0-1, Stats = { { "Kills", 12 }, ... } }
+		           Text is plain, not rich. An error shows on the card.
+		  Toggles  true in place of Read: a chip for every toggle in the window that is on.
+		           Clicking a chip turns that toggle off, as its own switch would.
+		  Buttons  { { Text, Callback }, ... } along the bottom of the card.
+
+		METHOD home:Refresh() - read every card now
 
 		================================================================
 		SECTION OPTION (CreateSectionOption return)
@@ -1208,6 +1246,8 @@ return LPH_JIT_MAX(function()
 
 		CHANGELOG (one line per UI change)
 		----------------------------------
+		2026-12-24 - CreateHome is 3D: tilted panels over a dimmed world, the avatar, a greeting and a dock of tabs. HideGameUi hides the game's own UI meanwhile. Flat = true, or a small screen, keeps the page in the window.
+		2026-12-24 - CreateHome: a tab of live cards (value, progress, stats, buttons) and a chip for every toggle that is on.
 		2026-12-23 - Settings > Auto Execute, the first card: code that runs again after a server hop or rejoin. Saved per game in its own file.
 		2026-12-23 - The page and the tab list no longer overscroll on touch, which left a gap above the sections. A tab opens at its top instead of where the last tab was scrolled to. Destroying a card removes its gap too. A section with no sub-tabs takes no room, and wrapped pills have the right height as soon as their tab opens after a resize.
 		2026-12-23 - CreateGrid: picture cards on the page with a count and a search box. Clicking a card runs Callback(id, item). SetItems swaps the list, UpdateItem repaints one card.
@@ -9519,6 +9559,12 @@ end
 		-- the hairline.
 		-- The window always ends exactly where it was, so dragging and saved spots are kept.
 		Look.PlayWindowOpen = function()
+			if Object.HomeStage and Object.HomeStage.Wanted() then
+				References["FloatingMaximize"].Visible = false
+				Object.HomeStage.Show()
+				return
+			end
+
 			Look.OpenAnimToken += 1
 			local Token = Look.OpenAnimToken
 			local Full = Theme.IsFullMax()
@@ -9588,6 +9634,13 @@ end
 		-- Minimize: the window fades out while sliding 8px down, and the restore chip fades in. With
 		-- ScaleAnimation it snaps into the chip in 0.24s instead (a quick fade in Full mode).
 		Look.PlayWindowClose = function()
+			if Object.HomeStage and Object.HomeStage.Open then
+				Object.HomeStage.Hide()
+				References["FloatingMaximize"].GroupTransparency = 0
+				References["FloatingMaximize"].Visible = true
+				return
+			end
+
 			Look.OpenAnimToken += 1
 			local Token = Look.OpenAnimToken
 			local Chip = References["FloatingMaximize"]
@@ -9648,6 +9701,21 @@ end
 			end)
 		end
 
+		-- Takes the window off screen at once, for the 3D Home. An open slide still running ends where
+		-- it was headed, so the window comes back in its own spot.
+		Look.DropWindow = function()
+			Look.OpenAnimToken += 1
+			SmoothTween(Canvas, TweenInfo.new(0), { Position = Look.HomePosition or Canvas.Position, GroupTransparency = 0 })
+			SmoothTween(Look.OpenScale, TweenInfo.new(0), { Scale = 1 })
+			Canvas.Position = Look.HomePosition or Canvas.Position
+			Look.HomePosition = nil
+			Look.OutlineReveal.Visible = false
+			Object.WindowAnimating = false
+			Object.WindowClosing = false
+			Canvas.Visible = false
+		end
+
+		Object.DropWindow = Look.DropWindow
 		Object.PlayWindowOpen = Look.PlayWindowOpen
 		Object.PlayWindowClose = Look.PlayWindowClose
 
@@ -10766,6 +10834,10 @@ end
 		-- Open means visible and not in the middle of its close animation: the CanvasGroup stays
 		-- Visible until the fade-out ends, so a quick second press of the menu key used to close again.
 		Chrome.IsWindowShown = function()
+			if Object.HomeStage and Object.HomeStage.Open then
+				return true
+			end
+
 			return References["CanvasGroup"].Visible and not Object.WindowClosing
 		end
 
@@ -14683,11 +14755,15 @@ end
 				local References = object.References
 	
 				-- no sub-tabs yet = no room taken: the empty pill bar was a blank gap at the top
-				References["SectionFrame"].Visible = config.IsSelected and #object.SectionOptions > 0
+				References["SectionFrame"].Visible = config.IsSelected and (#object.SectionOptions > 0 or object.IsHome == true)
 
 				-- a window resize does not reach hidden pills, so a tab used to open with the old height
 				if config.IsSelected and object.SyncOptionsHeight then
 					object.SyncOptionsHeight()
+				end
+
+				if object.IsHome == true then
+					object.Sync()
 				end
 			end
 		end
@@ -15176,6 +15252,1001 @@ end
 		return Object
 	end
 	
+	-- Home page (2026-12-24): live cards in place of rows. See HOME in the header.
+	Library.CreateHome = function(self, config)
+		config = config or {}
+
+		local Object = self:CreateSection(config)
+		local New = Helpers.New
+		local Window = self.ParentObject
+		local Frame = Object.References["SectionFrame"]
+		local Gap, Pad = 8, 16
+		local Cards = {}
+		local Stage = { Open = false } -- the 3D side; the flat page is Host
+
+		Object.References["Options"].Visible = false
+		Object.References["Actions"].Visible = false
+
+		-- 2px narrower than the section, which clips: the card outlines sit outside the cards
+		local Host = New("Frame", {
+			Name = "Home",
+			BackgroundTransparency = 1,
+			Size = UDim2.new(1, -2, 0, 0),
+		}, Frame)
+
+		-- plain text: a player's display name can hold "<"
+		local Line = function(parent, name, font, size, height)
+			return New("TextLabel", {
+				Name = name,
+				BackgroundTransparency = 1,
+				FontFace = font,
+				Text = "",
+				TextSize = size,
+				TextTruncate = Enum.TextTruncate.AtEnd,
+				TextXAlignment = Enum.TextXAlignment.Left,
+				Size = UDim2.new(1, 0, 0, height),
+			}, parent)
+		end
+
+		-- Two cards to a line, matched in height. Wide cards, and a card with no partner, take the line.
+		-- Returns where each card goes, and the height they need.
+		local Flow = function(list, width)
+			local Half = width >= 480 and (width - Gap) / 2 or width
+			local Slots = {}
+			local Y = 0
+			local Waiting = nil
+
+			for index, Card in list do
+				local Pairs = Half < width and not Card.Spec.Wide
+				local Slot = { Card = Card, X = 0, Y = Y, Width = Pairs and Half or width }
+
+				Slot.Height = Card.Arrange(Slot.Width)
+				Slots[index] = Slot
+
+				if Pairs and Waiting then
+					Slot.X, Slot.Y = Half + Gap, Waiting.Y
+					Slot.Height = math.max(Slot.Height, Waiting.Height)
+					Waiting.Height = Slot.Height
+					Waiting = nil
+				else
+					if Waiting then
+						Waiting.Width = width
+					end
+
+					Waiting = Pairs and Slot or nil
+				end
+
+				Y = Slot.Y + Slot.Height + Gap
+			end
+
+			if Waiting then
+				Waiting.Width = width
+			end
+
+			return Slots, math.max(0, Y - Gap)
+		end
+
+		local Place = function(slots, x)
+			for _, Slot in slots do
+				Slot.Card.Frame.Position = UDim2.fromOffset(x + Slot.X, Slot.Y)
+				Slot.Card.Frame.Size = UDim2.fromOffset(Slot.Width, Slot.Height)
+			end
+		end
+
+		local Fit = function()
+			local Shown, Key = {}, ""
+
+			for index, Card in Cards do
+				if Card.Frame.Visible then
+					Shown[#Shown + 1] = Card
+					Key ..= index .. " "
+				end
+			end
+
+			if Stage.Open then
+				Stage.Fit(Shown, Key)
+				return
+			end
+
+			local Width = LayoutOffset(Host, Host.AbsoluteSize.X)
+
+			if Width < 1 then
+				return
+			end
+
+			local Slots, Height = Flow(Shown, Width)
+
+			Place(Slots, 0)
+			Host.Size = UDim2.new(1, -2, 0, Height)
+			Frame.Size = UDim2.new(Frame.Size.X.Scale, Frame.Size.X.Offset, 0, Height + 6)
+		end
+
+		local ActiveToggles = function()
+			local List = {}
+
+			for _, Tab in Window.Tabs do
+				for _, Section in Tab.Sections do
+					for _, Option in Section.SectionOptions do
+						for _, Label in Option.Labels do
+							for _, Action in Label.Actions do
+								-- of the rows, only a toggle has SetState
+								if rawget(Action, "SetState") and Action.config.State == true and not rawget(Action, "__Destroyed") then
+									List[#List + 1] = Action
+								end
+							end
+						end
+					end
+				end
+			end
+
+			return List
+		end
+
+		local MakeCard = function(spec)
+			local Card = { Spec = spec, Data = {}, Stats = {}, Chips = {}, Toggles = {} }
+			local ValueHeight = spec.Wide and 40 or 30
+
+			Card.Frame = New("Frame", {
+				Name = "HomeCard",
+				BorderSizePixel = 0,
+				Visible = false,
+			}, Host)
+			Helpers.Corner(Card.Frame, UDim.new(0, 16))
+			Card.Stroke = Helpers.Stroke(Card.Frame)
+
+			local Body = New("Frame", {
+				Name = "Body",
+				BackgroundTransparency = 1,
+				Position = UDim2.fromOffset(Pad, 12),
+				Size = UDim2.new(1, -Pad * 2, 1, -24),
+			}, Card.Frame)
+
+			local Title = Line(Body, "Title", Rows.ActionRowDescriptionFont, 15, 20)
+			local Value = Line(Body, "Value", Rows.ActionRowTitleFont, spec.Wide and 36 or 25, ValueHeight)
+			local Sub = Line(Body, "Sub", Rows.ActionRowDescriptionFont, 15, 20)
+
+			local Bar = New("Frame", {
+				Name = "Bar",
+				BackgroundColor3 = Color3.new(1, 1, 1),
+				BackgroundTransparency = 0.9,
+				BorderSizePixel = 0,
+				Size = UDim2.new(1, 0, 0, 4),
+			}, Body)
+			Helpers.Corner(Bar, UDim.new(1, 0))
+
+			local Fill = New("Frame", { Name = "Fill", BorderSizePixel = 0 }, Bar)
+			Helpers.Corner(Fill, UDim.new(1, 0))
+
+			local ChipHost = New("Frame", {
+				Name = "Chips",
+				BackgroundTransparency = 1,
+				Size = UDim2.new(1, 0, 0, 0),
+			}, Body)
+
+			local ChipLayout = New("UIListLayout", {
+				FillDirection = Enum.FillDirection.Horizontal,
+				Padding = UDim.new(0, 6),
+				SortOrder = Enum.SortOrder.LayoutOrder,
+				Wraps = true,
+			}, ChipHost)
+
+			local Buttons = {}
+
+			for index, button in spec.Buttons or {} do
+				local Count = #spec.Buttons
+				local Button = New("TextButton", {
+					Name = "Button",
+					AutoButtonColor = false,
+					BackgroundColor3 = Color3.new(1, 1, 1),
+					BackgroundTransparency = 0.94,
+					BorderSizePixel = 0,
+					FontFace = Rows.ActionRowTitleFont,
+					Text = button.Text,
+					TextSize = 15,
+					AnchorPoint = Vector2.new(0, 1),
+					Position = UDim2.new((index - 1) / Count, index > 1 and 3 or 0, 1, 0),
+					Size = UDim2.new(1 / Count, Count > 1 and -3 or 0, 0, 32),
+				}, Body)
+				Helpers.Corner(Button)
+
+				Button.MouseEnter:Connect(function()
+					SmoothTween(Button, EaseFast, { BackgroundTransparency = 0.88 })
+				end)
+
+				Button.MouseLeave:Connect(function()
+					SmoothTween(Button, EaseFast, { BackgroundTransparency = 0.94 })
+				end)
+
+				Button.MouseButton1Click:Connect(button.Callback)
+				Buttons[index] = Button
+			end
+
+			local MakeStat = function()
+				local Stat = { Frame = New("Frame", { Name = "Stat", BackgroundTransparency = 1 }, Body) }
+
+				Stat.Name = Line(Stat.Frame, "Name", Rows.ActionRowDescriptionFont, 14, 18)
+				Stat.Value = Line(Stat.Frame, "Value", Rows.ActionRowTitleFont, 17, 20)
+				Stat.Value.Position = UDim2.fromOffset(0, 18)
+
+				return Stat
+			end
+
+			local MakeChip = function(toggle, order)
+				local Chip = New("TextButton", {
+					Name = "Chip",
+					AutoButtonColor = false,
+					AutomaticSize = Enum.AutomaticSize.X,
+					BackgroundTransparency = 0.8,
+					BorderSizePixel = 0,
+					FontFace = Rows.ActionRowTitleFont,
+					LayoutOrder = order,
+					RichText = true, -- toggle titles accept it
+					Size = UDim2.fromOffset(0, 28),
+					Text = (toggle.config.Text or "Toggle") .. "  ×",
+					TextSize = 15,
+				}, ChipHost)
+				Helpers.Corner(Chip, UDim.new(1, 0))
+				New("UIPadding", { PaddingLeft = UDim.new(0, 12), PaddingRight = UDim.new(0, 12) }, Chip)
+
+				Chip.MouseButton1Click:Connect(function()
+					if toggle.config.Locked then
+						return
+					end
+
+					toggle:SetState(false)
+					Object.Refresh()
+				end)
+
+				return Chip
+			end
+
+			-- places what the card has to show, top to bottom, and returns the height it needs
+			Card.Arrange = function(width)
+				local Data = Card.Data
+				local Y = 24
+
+				local Next = function(item, shown, height)
+					item.Visible = shown
+
+					if shown then
+						item.Position = UDim2.fromOffset(0, Y)
+						Y += height
+					end
+				end
+
+				Next(Value, Data.Value ~= nil, ValueHeight)
+				Next(Sub, Data.Sub ~= nil, 20)
+
+				if Data.Progress then
+					Y += 8
+				end
+
+				Next(Bar, Data.Progress ~= nil, 4)
+
+				local Columns = math.clamp(math.floor(width / 120), 2, 4)
+				local StatCount = Data.Stats and #Data.Stats or 0
+
+				if StatCount > 0 then
+					Y += 10
+				end
+
+				for index, Stat in Card.Stats do
+					local Slot = index - 1
+
+					Stat.Frame.Visible = index <= StatCount
+					Stat.Frame.Position = UDim2.new(Slot % Columns / Columns, 0, 0, Y + Slot // Columns * 44)
+					Stat.Frame.Size = UDim2.new(1 / Columns, -8, 0, 38)
+				end
+
+				if StatCount > 0 then
+					Y += math.ceil(StatCount / Columns) * 44 - 6
+				end
+
+				if #Card.Chips > 0 then
+					Y += 4
+				end
+
+				Next(ChipHost, #Card.Chips > 0, LayoutOffset(ChipHost, ChipLayout.AbsoluteContentSize.Y))
+
+				if #Buttons > 0 then
+					Y += 12 + 32
+				end
+
+				return math.ceil(Y) + 24
+			end
+
+			Card.Paint = function()
+				local Palette = Theme.GetPalette()
+				local Glass = Theme.IsGlass()
+
+				-- no window glass behind a floating card, so it brings its own
+				Card.Frame.BackgroundColor3 = Stage.Open and Palette.Popover or Palette.Section
+				Card.Frame.BackgroundTransparency = Theme.Transparency(Stage.Open and 0.04 or Palette.SectionTransparency or 0)
+				Card.Stroke.Color = Glass and Color3.new(1, 1, 1) or Palette.SectionStroke
+				Card.Stroke.Transparency = Glass and 0.92 or 0
+				Title.TextColor3 = Palette.Muted
+				Value.TextColor3 = spec.Wide and AccentColor() or Palette.Text
+				Sub.TextColor3 = Palette.Muted
+				Fill.BackgroundColor3 = AccentColor()
+
+				for _, Button in Buttons do
+					Button.TextColor3 = Palette.Text
+				end
+
+				for _, Stat in Card.Stats do
+					Stat.Name.TextColor3 = Palette.Muted
+					Stat.Value.TextColor3 = Palette.Text
+				end
+
+				for _, Chip in Card.Chips do
+					Chip.BackgroundColor3 = AccentColor()
+					Chip.TextColor3 = Palette.Text
+				end
+			end
+
+			Card.Show = function(data)
+				local Added = false
+
+				Card.Data = data
+				Title.Text = data.Title or spec.Title or ""
+				Value.Text = tostring(data.Value or "")
+				Sub.Text = tostring(data.Sub or "")
+				Fill.Size = UDim2.fromScale(math.clamp(data.Progress or 0, 0, 1), 1)
+
+				for index, stat in data.Stats or {} do
+					if not Card.Stats[index] then
+						Card.Stats[index] = MakeStat()
+						Added = true
+					end
+
+					Card.Stats[index].Name.Text = tostring(stat[1])
+					Card.Stats[index].Value.Text = tostring(stat[2])
+				end
+
+				if Added then
+					Card.Paint()
+				end
+			end
+
+			Card.ShowToggles = function()
+				local Active = ActiveToggles()
+				local Same = #Active == #Card.Toggles
+
+				for index, toggle in Active do
+					Same = Same and Card.Toggles[index] == toggle
+				end
+
+				if not Same then
+					for _, Chip in Card.Chips do
+						Chip:Destroy()
+					end
+
+					table.clear(Card.Chips)
+					Card.Toggles = Active
+
+					for index, toggle in Active do
+						Card.Chips[index] = MakeChip(toggle, index)
+					end
+
+					Card.Paint()
+				end
+
+				return { Sub = #Active == 0 and "Nothing is on." or nil }
+			end
+
+			Object.Signals[#Object.Signals + 1] = ChipLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(Fit)
+			Card.Paint()
+
+			return Card
+		end
+
+		Object.Refresh = function()
+			for _, Card in Cards do
+				local Ok, Data = pcall(Card.Spec.Toggles and Card.ShowToggles or Card.Spec.Read)
+
+				-- on the card, not in the console, which the game can read
+				if not Ok then
+					Data = { Sub = "Could not read this: " .. tostring(Data) }
+				end
+
+				Card.Frame.Visible = type(Data) == "table"
+
+				if type(Data) == "table" then
+					Card.Show(Data)
+				end
+			end
+
+			Fit()
+			Stage.Refresh()
+		end
+
+		for index, spec in config.Cards or {} do
+			Cards[index] = MakeCard(spec)
+		end
+
+		-- The 3D side. Positions are design pixels on a 1280 x 720 screen, measured from its middle.
+		do
+			local MainWidth, SideWidth, ColumnGap = 500, 270, 14
+			local DeckWidth = MainWidth + ColumnGap + SideWidth
+			local Sharp = 2 -- canvas pixels per design pixel, so tilted text stays crisp
+			local BindName = "NativeHome_" .. HttpService:GenerateGUID(false)
+			local Parent = Window.References["ScreenGui"].Parent
+			local Planes = {}
+			local HiddenGuis = {}
+			local DockButtons, DockHas = {}, {}
+			local Lean = Vector2.zero
+			local Rise = 0
+			local SplitKey, SplitAt = nil, 0
+			local AvatarAsked = false
+
+			local MakePart = function()
+				local Part = New("Part", {
+					Name = "NativeHome",
+					Anchored = true,
+					CanCollide = false,
+					CanQuery = false,
+					CanTouch = false,
+					CastShadow = false,
+					Color = Color3.new(0, 0, 0),
+					Locked = true,
+					Material = Enum.Material.Neon,
+					Transparency = 1,
+				})
+
+				return Part
+			end
+
+			-- left and right are the screen edges to land on; near is how close the nearer edge comes
+			local MakePlane = function(plane)
+				plane.Part = MakePart()
+				plane.Gui = New("SurfaceGui", {
+					Name = "NativeHome",
+					Adornee = plane.Part,
+					AlwaysOnTop = true,
+					Enabled = false,
+					Face = Enum.NormalId.Back,
+					LightInfluence = 0,
+					ResetOnSpawn = false,
+					SizingMode = Enum.SurfaceGuiSizingMode.FixedSize,
+					ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+				}, Parent)
+				plane.Root = New("Frame", {
+					Name = "Root",
+					BackgroundTransparency = 1,
+				}, plane.Gui)
+				New("UIScale", { Name = "InterfaceScale", Scale = Sharp }, plane.Root)
+
+				plane.Resize = function(height)
+					local Width = plane.Right - plane.Left
+
+					plane.Height = height
+					plane.Root.Size = UDim2.fromOffset(Width, height)
+					plane.Gui.CanvasSize = Vector2.new(Width, height) * Sharp
+				end
+
+				plane.Resize(plane.Height)
+				Planes[#Planes + 1] = plane
+
+				return plane
+			end
+
+			local Deck = MakePlane({ Left = 604 - DeckWidth, Right = 604, LeftDepth = 1, RightDepth = 0.85, Y = 34, Height = 100 })
+			local Greeting = MakePlane({ Left = -604, Right = -384, LeftDepth = 0.88, RightDepth = 1, Y = -196, Height = 78 })
+
+			local GreetingCard = New("Frame", { BorderSizePixel = 0, Size = UDim2.fromScale(1, 1) }, Greeting.Root)
+			Helpers.Corner(GreetingCard, UDim.new(0, 16))
+
+			local GreetingStroke = Helpers.Stroke(GreetingCard)
+			local Hello = Line(GreetingCard, "Hello", Rows.ActionRowDescriptionFont, 15, 20)
+			local Who = Line(GreetingCard, "Who", Rows.ActionRowTitleFont, 21, 26)
+
+			Hello.Position = UDim2.fromOffset(Pad, 14)
+			Hello.Size = UDim2.new(1, -Pad * 2, 0, 20)
+			Who.Position = UDim2.fromOffset(Pad, 36)
+			Who.Size = UDim2.new(1, -Pad * 2, 0, 26)
+			Who.Text = Players.LocalPlayer.DisplayName
+
+			-- flat layer: the avatar and the dock
+			local Gui = New("ScreenGui", {
+				Name = "NativeHome",
+				DisplayOrder = 1000,
+				Enabled = false,
+				IgnoreGuiInset = true,
+				ResetOnSpawn = false,
+				ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+			}, Parent)
+
+			-- frees the mouse in first person, as the window does
+			New("TextButton", { Name = "MouseModal", Modal = true, Active = false, BackgroundTransparency = 1, Size = UDim2.new(), Text = "" }, Gui)
+
+			local Flat = New("Frame", {
+				Name = "Flat",
+				AnchorPoint = Vector2.new(0.5, 0.5),
+				BackgroundTransparency = 1,
+				Position = UDim2.fromScale(0.5, 0.5),
+				Size = UDim2.fromOffset(1280, 720),
+			}, Gui)
+			local FlatScale = New("UIScale", { Name = "InterfaceScale" }, Flat)
+
+			local PaintGlow = Helpers.CreateRadialGlow(Flat, UDim2.fromOffset(300, 556), 380, 110, AccentColor(), 0.5)
+			local Avatar = New("ViewportFrame", {
+				Name = "Avatar",
+				Ambient = Color3.fromRGB(150, 150, 160),
+				BackgroundTransparency = 1,
+				ImageTransparency = 1,
+				LightColor = Color3.fromRGB(255, 255, 255),
+				LightDirection = Vector3.new(0.6, -0.8, 1),
+				Position = UDim2.fromOffset(120, 130),
+				Size = UDim2.fromOffset(360, 450),
+			}, Flat)
+			local AvatarCamera = New("Camera", { FieldOfView = 30 }, Avatar)
+			local AvatarMiddle, AvatarDistance = CFrame.identity, 14
+
+			Avatar.CurrentCamera = AvatarCamera
+
+			local Dock = New("Frame", {
+				Name = "Dock",
+				AnchorPoint = Vector2.new(0.5, 1),
+				AutomaticSize = Enum.AutomaticSize.X,
+				BorderSizePixel = 0,
+				Position = UDim2.new(0.5, 0, 1, -18),
+				Size = UDim2.fromOffset(0, 50),
+			}, Flat)
+			Helpers.Corner(Dock, UDim.new(0, 15))
+			New("UIPadding", { PaddingLeft = UDim.new(0, 7), PaddingRight = UDim.new(0, 7) }, Dock)
+
+			local DockStroke = Helpers.Stroke(Dock)
+			local DockList = {
+				FillDirection = Enum.FillDirection.Horizontal,
+				Padding = UDim.new(0, 4),
+				SortOrder = Enum.SortOrder.LayoutOrder,
+				VerticalAlignment = Enum.VerticalAlignment.Center,
+			}
+			New("UIListLayout", DockList, Dock)
+
+			-- a script with many tabs scrolls them sideways
+			local DockTabs = New("ScrollingFrame", {
+				Name = "Tabs",
+				AutomaticCanvasSize = Enum.AutomaticSize.X,
+				BackgroundTransparency = 1,
+				BorderSizePixel = 0,
+				CanvasSize = UDim2.new(),
+				ElasticBehavior = Enum.ElasticBehavior.Never,
+				LayoutOrder = 1,
+				ScrollBarThickness = 0,
+				ScrollingDirection = Enum.ScrollingDirection.X,
+				Size = UDim2.fromOffset(0, 50),
+			}, Dock)
+			local DockLayout = New("UIListLayout", DockList, DockTabs)
+
+			Object.Signals[#Object.Signals + 1] = DockLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
+				DockTabs.Size = UDim2.fromOffset(math.min(LayoutOffset(DockTabs, DockLayout.AbsoluteContentSize.X), 1000), 50)
+			end)
+
+			local MakeDockButton = function(parent, order, icon, text, callback)
+				local Entry = {}
+
+				Entry.Button = New("TextButton", {
+					Name = "DockButton",
+					AutoButtonColor = false,
+					AutomaticSize = Enum.AutomaticSize.X,
+					BackgroundColor3 = Color3.new(1, 1, 1),
+					BackgroundTransparency = 1,
+					BorderSizePixel = 0,
+					LayoutOrder = order,
+					Size = UDim2.fromOffset(0, 36),
+					Text = "",
+				}, parent)
+				Helpers.Corner(Entry.Button)
+				New("UIPadding", { PaddingLeft = UDim.new(0, 11), PaddingRight = UDim.new(0, 11) }, Entry.Button)
+
+				if icon then
+					Entry.Icon = New("ImageLabel", {
+						AnchorPoint = Vector2.new(0, 0.5),
+						BackgroundTransparency = 1,
+						Image = icon,
+						Position = UDim2.fromScale(0, 0.5),
+						Size = UDim2.fromOffset(18, 18),
+					}, Entry.Button)
+				end
+
+				Entry.Label = New("TextLabel", {
+					AutomaticSize = Enum.AutomaticSize.X,
+					BackgroundTransparency = 1,
+					FontFace = Rows.ActionRowTitleFont,
+					Position = UDim2.fromOffset(icon and 25 or 0, 0),
+					RichText = true, -- tab names accept it
+					Size = UDim2.new(0, 0, 1, 0),
+					Text = text,
+					TextSize = 16,
+				}, Entry.Button)
+
+				Entry.Button.MouseEnter:Connect(function()
+					SmoothTween(Entry.Button, EaseFast, { BackgroundTransparency = Entry.Chosen and 0.74 or 0.92 })
+				end)
+
+				Entry.Button.MouseLeave:Connect(function()
+					SmoothTween(Entry.Button, EaseFast, { BackgroundTransparency = Entry.Chosen and 0.8 or 1 })
+				end)
+
+				Entry.Button.MouseButton1Click:Connect(callback)
+				DockButtons[#DockButtons + 1] = Entry
+
+				return Entry
+			end
+
+			MakeDockButton(Dock, 2, MenuIcons.Settings, "Settings", function()
+				local Callback = Window.config.OnSettingsClick or Window.config.SettingsCallback
+
+				Window.SettingsPanel.Toggle()
+
+				if Callback then
+					task.spawn(Callback)
+				end
+			end)
+
+			MakeDockButton(Dock, 3, nil, "–", function()
+				Window:Minimize()
+			end)
+
+			if Window.config.HoverCursor ~= true then
+				Theme.GuardCursor(Gui)
+				Theme.GuardCursor(Deck.Gui)
+			end
+
+			Stage.Paint = function()
+				local Palette = Theme.GetPalette()
+				local Glass = Theme.IsGlass()
+
+				for _, Item in { { GreetingCard, GreetingStroke }, { Dock, DockStroke } } do
+					Item[1].BackgroundColor3 = Palette.Popover
+					Item[1].BackgroundTransparency = Theme.Transparency(0.04)
+					Item[2].Color = Glass and Color3.new(1, 1, 1) or Palette.SectionStroke
+					Item[2].Transparency = Glass and 0.92 or 0
+				end
+
+				Hello.TextColor3 = Palette.Muted
+				Who.TextColor3 = Palette.Text
+				PaintGlow(AccentColor())
+
+				for _, Entry in DockButtons do
+					local Color = Entry.Chosen and Palette.Text or Palette.Muted
+
+					Entry.Button.BackgroundColor3 = Entry.Chosen and AccentColor() or Color3.new(1, 1, 1)
+					Entry.Button.BackgroundTransparency = Entry.Chosen and 0.8 or 1
+					Entry.Label.TextColor3 = Color
+
+					if Entry.Icon then
+						Entry.Icon.ImageColor3 = Color
+					end
+				end
+			end
+
+			-- Main column and side column. Where to split is picked once per set of cards: chips wrap
+			-- differently in each column, so picking on every read could bounce a card between them.
+			Stage.Fit = function(list, key)
+				local Split = function(at)
+					local Main, Side = {}, {}
+
+					for index, Card in list do
+						table.insert(index <= at and Main or Side, Card)
+					end
+
+					local MainSlots, MainHeight = Flow(Main, MainWidth)
+					local SideSlots, SideHeight = Flow(Side, SideWidth)
+
+					return math.max(MainHeight, SideHeight), MainSlots, SideSlots
+				end
+
+				if key ~= SplitKey then
+					local Best = math.huge
+
+					SplitKey = key
+
+					for at = 1, #list do
+						local Height = Split(at)
+
+						if Height < Best then
+							Best, SplitAt = Height, at
+						end
+					end
+				end
+
+				local Height, MainSlots, SideSlots = Split(SplitAt)
+
+				Place(MainSlots, 0)
+				Place(SideSlots, MainWidth + ColumnGap)
+				Height = math.max(Height, 1)
+
+				if Height ~= Deck.Height then
+					Deck.Resize(Height)
+				end
+			end
+
+			Stage.Refresh = function()
+				if not Stage.Open then
+					return
+				end
+
+				local Hour = tonumber(os.date("%H"))
+				local Added = false
+
+				Hello.Text = Hour < 5 and "Good night," or Hour < 12 and "Good morning," or Hour < 18 and "Good afternoon," or "Good evening,"
+
+				-- tabs the script made after Home opened
+				for index, Tab in Window.Tabs do
+					if not DockHas[Tab] then
+						local Entry = MakeDockButton(DockTabs, index, Tab.config.Asset or ResolveAsset("rbxassetid://102270248923721"), Tab.config.Text or "Tab", function()
+							if Tab ~= self then
+								Window:SearchNavigateTo({ Tab = Tab })
+							end
+						end)
+
+						Entry.Chosen = Tab == self
+						DockHas[Tab] = true
+						Added = true
+					end
+				end
+
+				if Added then
+					Stage.Paint()
+				end
+			end
+
+			local LoadAvatar = function()
+				if AvatarAsked then
+					return
+				end
+
+				AvatarAsked = true
+
+				-- a fresh copy from Roblox: the character itself is not touched
+				local Ok, Model = pcall(Players.CreateHumanoidModelFromUserId, Players, Players.LocalPlayer.UserId)
+
+				if not Ok or not Model or not Avatar.Parent then
+					return
+				end
+
+				for _, Item in Model:GetDescendants() do
+					if Item:IsA("LuaSourceContainer") then
+						Item:Destroy()
+					end
+				end
+
+				local Root = Model:FindFirstChild("HumanoidRootPart")
+
+				if Root then
+					Root.Anchored = true
+				end
+
+				-- joints only settle the pose inside a WorldModel, and take a frame to do it
+				Model.Parent = New("WorldModel", {}, Avatar)
+				task.wait(0.1)
+
+				local Middle, Size = Model:GetBoundingBox()
+
+				AvatarMiddle = CFrame.new(Middle.Position)
+				AvatarDistance = math.max(Size.Y, Size.X * 1.25) * 0.56 / math.tan(math.rad(15))
+				SmoothTween(Avatar, TweenInfo.new(0.35), { ImageTransparency = 0 })
+			end
+
+			local FitScale = function()
+				local View = workspace.CurrentCamera.ViewportSize
+
+				return math.min(View.X / 1280, View.Y / 720)
+			end
+
+			local Attach = function(holder, key, camera)
+				if holder[key].Parent == camera then
+					return
+				end
+
+				-- a game that clears the camera destroys the parts, and a destroyed part cannot be parented
+				if not pcall(function()
+					holder[key].Parent = camera
+				end) then
+					holder[key] = MakePart()
+					holder[key].Parent = camera
+				end
+			end
+
+			local Step = function(deltaTime)
+				local Camera = workspace.CurrentCamera
+				local View = Camera.ViewportSize
+				local Scale = FitScale()
+				local Studs = 2 * math.tan(math.rad(Camera.FieldOfView) / 2) / View.Y * Scale -- per design pixel, one stud out
+				local Mouse = UserInputService:GetMouseLocation() / View - Vector2.new(0.5, 0.5)
+
+				Mouse = Vector2.new(math.clamp(Mouse.X, -0.5, 0.5), math.clamp(Mouse.Y, -0.5, 0.5))
+				Lean = Lean:Lerp(Mouse, 1 - math.exp(-deltaTime * 7))
+				Rise += (1 - Rise) * (1 - math.exp(-deltaTime * 8))
+				FlatScale.Scale = Scale
+
+				local Swing = Camera.CFrame
+					* CFrame.new(0, 0, -1)
+					* CFrame.Angles(-Lean.Y * 0.05, -Lean.X * 0.07 - (1 - Rise) * 0.45, 0)
+					* CFrame.new(0, (Rise - 1) * 0.12, 1)
+
+				for _, Plane in Planes do
+					Attach(Plane, "Part", Camera)
+
+					-- each edge sits on the ray through its spot on screen, so the tilt fits any field of view
+					local Left = Vector3.new(Plane.Left * Studs * Plane.LeftDepth, 0, -Plane.LeftDepth)
+					local Right = Vector3.new(Plane.Right * Studs * Plane.RightDepth, 0, -Plane.RightDepth)
+					local Across = Right - Left
+					-- shortcut: tall decks shrink to fit, add scrolling when a script has more cards than read well
+					local Shrink = math.min(1, 570 / Plane.Height)
+					local Width = Across.Magnitude * Shrink
+
+					Plane.Gui.Adornee = Plane.Part
+					Plane.Part.Size = Vector3.new(Width, Width * Plane.Height / (Plane.Right - Plane.Left), 0.001)
+					Plane.Part.CFrame = Swing * CFrame.fromMatrix((Left + Right) / 2 + Vector3.new(0, Plane.Y * Studs, 0), Across.Unit, Vector3.yAxis)
+				end
+
+				Attach(Stage, "Dim", Camera)
+				Stage.Dim.Size = Vector3.new(View.X * 4 / View.Y * math.tan(math.rad(Camera.FieldOfView) / 2) * 1.5, 6 * math.tan(math.rad(Camera.FieldOfView) / 2), 0.001)
+				Stage.Dim.CFrame = Camera.CFrame * CFrame.new(0, 0, -1.4)
+				Stage.Dim.Transparency = 1 - Rise * 0.62
+
+				AvatarCamera.CFrame = AvatarMiddle * CFrame.Angles(0, math.pi - 0.3 + Lean.X * 0.7, 0) * CFrame.Angles(-0.06 - Lean.Y * 0.15, 0, 0) * CFrame.new(0, 0, AvatarDistance)
+			end
+
+			Stage.Dim = MakePart()
+
+			-- Home is the chosen tab and the screen has room for the panels
+			Stage.Wanted = function()
+				return self.config.IsSelected == true and config.Flat ~= true and FitScale() >= 0.6
+			end
+
+			Stage.Show = function()
+				if Stage.Open then
+					return
+				end
+
+				Stage.Open = true
+				Rise = 0
+
+				if Window.References["CanvasGroup"].Visible then
+					Window.DropWindow()
+				end
+
+				for _, Card in Cards do
+					Card.Frame.Parent = Deck.Root
+					Card.Paint()
+				end
+
+				-- shortcut: a gui the game turns off while Home is open comes back on, track it if one does
+				if config.HideGameUi == true then
+					local Own = { [Gui] = true, [Window.References["ScreenGui"]] = true }
+
+					for _, Key in { "WatermarkGui", "ColorPickerOverlayGui" } do
+						if Window[Key] then
+							Own[Window[Key]] = true
+						end
+					end
+
+					for _, Item in Players.LocalPlayer.PlayerGui:GetChildren() do
+						if Item:IsA("ScreenGui") and Item.Enabled and not Own[Item] then
+							HiddenGuis[#HiddenGuis + 1] = Item
+							Item.Enabled = false
+						end
+					end
+				end
+
+				if Window.config.ForceCursor ~= false then
+					Theme.TakeCursorLease(Stage)
+				end
+
+				Object.Refresh()
+				Stage.Paint()
+				Gui.Enabled = true
+				Dock.Position = UDim2.new(0.5, 0, 1, 60)
+				SmoothTween(Dock, EaseSmooth, { Position = UDim2.new(0.5, 0, 1, -18) })
+				RunService:BindToRenderStep(BindName, Enum.RenderPriority.Last.Value + 1, Step)
+				Step(0)
+
+				for _, Plane in Planes do
+					Plane.Gui.Enabled = true
+				end
+
+				task.spawn(LoadAvatar)
+			end
+
+			Stage.Hide = function()
+				if not Stage.Open then
+					return
+				end
+
+				Stage.Open = false
+				RunService:UnbindFromRenderStep(BindName)
+				Gui.Enabled = false
+
+				for _, Plane in Planes do
+					Plane.Gui.Enabled = false
+					pcall(function()
+						Plane.Part.Parent = nil
+					end)
+				end
+
+				pcall(function()
+					Stage.Dim.Parent = nil
+				end)
+
+				for _, Item in HiddenGuis do
+					if Item.Parent then
+						Item.Enabled = true
+					end
+				end
+
+				table.clear(HiddenGuis)
+				Theme.ReturnCursorLease(Stage)
+
+				for _, Card in Cards do
+					Card.Frame.Parent = Host
+					Card.Paint()
+				end
+			end
+
+			-- swaps the window and the panels when the chosen tab or the screen size changes
+			Object.Sync = function()
+				if Stage.Open and not Stage.Wanted() then
+					Stage.Hide()
+					Window.PlayWindowOpen()
+				elseif not Stage.Open and Stage.Wanted() and Window.References["CanvasGroup"].Visible and not Window.WindowClosing then
+					Stage.Show()
+				end
+			end
+
+			Object.CleanUp = function()
+				Stage.Hide()
+				Window.HomeStage = nil
+				Gui:Destroy()
+				Stage.Dim:Destroy()
+
+				for _, Plane in Planes do
+					Plane.Gui:Destroy()
+					Plane.Part:Destroy()
+				end
+			end
+
+			Object.Signals[#Object.Signals + 1] = Window.References["ScreenGui"]:GetPropertyChangedSignal("AbsoluteSize"):Connect(Object.Sync)
+			Object.Stage = Stage
+			Object.IsHome = true
+			Window.HomeStage = Stage
+		end
+
+		ThemeListenFor(Object, function()
+			for _, Card in Cards do
+				Card.Paint()
+			end
+
+			Stage.Paint()
+		end)
+
+		Object.Signals[#Object.Signals + 1] = Host:GetPropertyChangedSignal("AbsoluteSize"):Connect(Fit)
+		Object.Signals[#Object.Signals + 1] = Frame:GetPropertyChangedSignal("Visible"):Connect(function()
+			if Frame.Visible then
+				Object.Refresh()
+			end
+		end)
+
+		Frame.Visible = self.config.IsSelected == true
+
+		Object.Threads[#Object.Threads + 1] = task.spawn(function()
+			while Frame.Parent do
+				if Stage.Open or (Frame.Visible and Window.References["CanvasGroup"].Visible) then
+					Object.Refresh()
+				end
+
+				task.wait(0.5)
+			end
+		end)
+
+		Object.Sync()
+
+		return Object
+	end
+
 	Library.CreateSectionOption = function(self, config) -- Extension
 		config = config or {}
 	
