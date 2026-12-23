@@ -10553,7 +10553,7 @@ return LPH_JIT_MAX(function()
 			end
 		end)
 
-		Chrome.Stats = game:GetService("Stats")
+		Chrome.Stats = cloneref(game:GetService("Stats"))
 
 		Chrome.ReadPing = function()
 			local Ok, Value = pcall(function()
@@ -10983,7 +10983,7 @@ return LPH_JIT_MAX(function()
 			-- the pill is thin, so blur nearly all of it
 			WatermarkBlur.Inset = 2
 
-			local WatermarkStats = game:GetService("Stats")
+			local WatermarkStats = cloneref(game:GetService("Stats"))
 			local WatermarkGuiService = game:GetService("GuiService")
 
 			local WatermarkPlace = function()
