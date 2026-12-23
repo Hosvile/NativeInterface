@@ -5,6 +5,7 @@
 -- Lists     State, suffixes, saved SelectedOption, UpdateOptions, multi-select, capped panel
 -- Mini      CreateMiniDropdown. Name on the left, choice on the chip. Order, Suffixes, StateKey.
 -- Picker    CreatePicker. A row that opens a card sheet: search, group tabs, Hide completed, option chips.
+-- Grid      CreateGrid. Picture cards on the page: count, search, click a gun to open its skins, pick one to set it.
 -- Gates     lock on every row, keybind chips
 -- Layout    two sections, header and description, paragraph
 -- Readout   CreateReadout is a status line. UpdateInput replaces it. It is not a text box.
@@ -846,6 +847,130 @@ PickerLabel:CreateButton({
 		Picker:SetTitle("Choose quests (renamed)", "Subtitle changed by SetTitle.")
 	end,
 })
+
+local GridPage = ListsSection:CreateSectionOption({
+	Text = "Grid",
+	IsSelected = false,
+})
+
+local GridLabel = GridPage:CreateLabel({
+	Header = "Weapons",
+	Description = "CreateGrid. Click a gun to open its skins, then a skin to set it. Items here are demo data.",
+})
+
+if type(GridLabel.CreateGrid) == "function" then
+	-- Icon can be a GuiObject: a model in a ViewportFrame, tinted like a skin would be
+	local GunPicture = function(color)
+		local View = Instance.new("ViewportFrame")
+		View.BackgroundTransparency = 1
+
+		for _, box in {
+			{ Vector3.new(4, 0.7, 0.4), Vector3.new(0, 0, 0) },
+			{ Vector3.new(0.5, 1.2, 0.35), Vector3.new(0.2, -0.8, 0) },
+			{ Vector3.new(1.2, 0.9, 0.35), Vector3.new(2.2, -0.2, 0) },
+		} do
+			local Part = Instance.new("Part")
+			Part.Size = box[1]
+			Part.Position = box[2]
+			Part.Color = color
+			Part.Parent = View
+		end
+
+		local Camera = Instance.new("Camera")
+		Camera.CFrame = CFrame.lookAt(Vector3.new(0, 1, 5), Vector3.new(0.3, -0.2, 0))
+		Camera.Parent = View
+		View.CurrentCamera = Camera
+
+		return View
+	end
+
+	local SkinColors = {
+		Default = Color3.fromRGB(120, 120, 128),
+		["Dark Ice Glacier"] = Color3.fromRGB(70, 170, 190),
+		["Red Tiger"] = Color3.fromRGB(200, 60, 50),
+		["Gold"] = Color3.fromRGB(225, 180, 70),
+	}
+
+	local Guns = {}
+
+	for _, name in { "R4-C", "F2", "KRV-12", "MP7", "SCORPION", "VECTOR .45", "M590A1", "SMG-12", "SMG-11", "P90", "MP5", "AK-12" } do
+		table.insert(Guns, { Id = name, Sub = "Dark Ice Glacier", Active = true, Icon = GunPicture(SkinColors["Dark Ice Glacier"]) })
+	end
+
+	-- an image id, and no Icon at all (the first letter stands in)
+	table.insert(Guns, { Id = "Image id", Sub = "Default", Icon = BrandIcon })
+	table.insert(Guns, { Id = "No picture", Sub = "Default" })
+
+	local OpenGun = nil
+
+	local Grid
+	Grid = GridLabel:CreateGrid({
+		Noun = "guns",
+		Items = Guns,
+		Callback = function(id)
+			Log("grid", OpenGun and OpenGun.Id or "guns", id)
+
+			if not OpenGun then
+				local Skins = {}
+
+				for _, gun in Guns do
+					if gun.Id == id then
+						OpenGun = gun
+					end
+				end
+
+				if not OpenGun then
+					return
+				end
+
+				for name, color in SkinColors do
+					table.insert(Skins, { Id = name, Icon = GunPicture(color), Active = OpenGun.Sub == name })
+				end
+
+				Grid:SetItems(Skins)
+				return
+			end
+
+			local Gun = OpenGun
+
+			OpenGun = nil
+			Grid:SetItems(Guns)
+			Grid:UpdateItem(Gun.Id, { Sub = id, Active = id ~= "Default", Icon = GunPicture(SkinColors[id]) })
+		end,
+	})
+
+	GridLabel:CreateButton({
+		Text = "Back to guns",
+		Callback = function()
+			OpenGun = nil
+			Grid:SetItems(Guns)
+		end,
+	})
+
+	GridLabel:CreateButton({
+		Text = "200 cards",
+		Callback = function()
+			local Many = {}
+
+			OpenGun = nil
+
+			for index = 1, 200 do
+				table.insert(Many, { Id = "Gun " .. index, Sub = "Default" })
+			end
+
+			Grid:SetItems(Many)
+		end,
+	})
+
+	GridLabel:CreateButton({
+		Text = "Empty list",
+		Callback = function()
+			Grid:SetItems({})
+		end,
+	})
+else
+	GridLabel:CreateParagraph({ Text = "The library on GitHub does not have CreateGrid yet." })
+end
 
 local Gates = Window:CreateTab({
 	Text = "Gates",
