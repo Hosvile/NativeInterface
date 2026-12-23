@@ -1,6 +1,8 @@
 -- Standalone UI exercise for interface/init.luau.
 -- Bundle: darklua process interface/test.luau build/interface-test.luau -c ./builder/debug.json
 --
+-- Key       CreateKeySystem, before the window. The key is native-test. A wrong key, an empty field, the X and the
+--           links can all be tried first. script_key = "native-test" above the loader skips it, as the real loader does.
 -- Controls  one of each row, then Set* without rebuilding
 -- Looks     row descriptions, button text, switch and solid styles, color swatches, folded card and list
 -- Lists     State, suffixes, saved SelectedOption, UpdateOptions, multi-select, capped panel
@@ -66,6 +68,68 @@ local ResolveParent = function()
 	local Players = cloneref(game:GetService("Players"))
 
 	return Players.LocalPlayer:WaitForChild("PlayerGui")
+end
+
+-- The library draws the key screen; what a good key is, and what the links do, is decided here.
+-- This check only exercises the screen: anyone can read it. A real script asks Luarmor.
+local TestKey = "native-test"
+
+local CheckKey = function(key)
+	task.wait(0.5) -- a real check waits for a server
+
+	return key == TestKey, key ~= TestKey and "That key is wrong or has expired." or nil
+end
+
+if type(Library.CreateKeySystem) ~= "function" then
+	Log("library has no CreateKeySystem yet")
+elseif script_key ~= TestKey then
+	local Unlocked = nil
+	local Gate = nil
+
+	local CopyLink = function(name, icon, url)
+		return {
+			Text = name,
+			Icon = icon,
+			Callback = function()
+				if type(setclipboard) ~= "function" then
+					Gate:SetStatus("This executor cannot copy: " .. url, "Error")
+					return
+				end
+
+				setclipboard(url)
+				Gate:SetStatus(name .. " link copied. Open it in your browser.")
+			end,
+		}
+	end
+
+	Gate = Library:CreateKeySystem({
+		Parent = ResolveParent(),
+		BrandText = "Native",
+		Description = "Interface test. The key is " .. TestKey .. ".",
+		HideGameUi = true,
+		Buttons = {
+			CopyLink("Linkvertise", "rbxassetid://124316681458847", "https://ads.luarmor.net/get_key?for=Native_Linkvertise-OlHmNGrpKcxc"),
+			CopyLink("Lootlabs", "rbxassetid://124316681458847", "https://ads.luarmor.net/get_key?for=Native_Lootlabs-hgTHxCASTxVE"),
+			CopyLink("Discord", "rbxassetid://116793177414727", "https://discord.gg/QyNghGRmH3"),
+		},
+		Check = CheckKey,
+		OnSuccess = function()
+			Log("key accepted")
+			Unlocked = true
+		end,
+		OnClose = function()
+			Log("key screen closed")
+			Unlocked = false
+		end,
+	})
+
+	while Unlocked == nil do
+		task.wait()
+	end
+
+	if not Unlocked then
+		return
+	end
 end
 
 local VersionText = "test"
@@ -1894,8 +1958,9 @@ if type(Window.CreateHome) == "function" then
 
 	local HideGameUi = HomeLabel:CreateToggle({
 		Text = "Hide the game's UI on Home",
-		Default = false,
-		Description = "Off, the game's own screens draw over the 3D panels.",
+		State = true, -- on every run, whatever was saved: a full-screen game menu covers the cards
+		Default = true,
+		Description = "Off, the game's own screens draw over the cards.",
 		Callback = function(state)
 			Home.config.HideGameUi = state
 		end,
