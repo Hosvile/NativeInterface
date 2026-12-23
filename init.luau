@@ -1246,7 +1246,7 @@ return LPH_JIT_MAX(function()
 
 		CHANGELOG (one line per UI change)
 		----------------------------------
-		2026-12-24 - CreateHome is 3D: tilted panels over a dimmed world, the avatar, a greeting and a dock of tabs. HideGameUi hides the game's own UI meanwhile. Flat = true, or a small screen, keeps the page in the window.
+		2026-12-24 - CreateHome is 3D: tilted panels over a dimmed world, the avatar, a greeting and a dock of tabs, in the window's glass, glow and gradients. HideGameUi hides the game's own UI meanwhile. Flat = true, or a small screen, keeps the page in the window.
 		2026-12-24 - CreateHome: a tab of live cards (value, progress, stats, buttons) and a chip for every toggle that is on.
 		2026-12-23 - Settings > Auto Execute, the first card: code that runs again after a server hop or rejoin. Saved per game in its own file.
 		2026-12-23 - The page and the tab list no longer overscroll on touch, which left a gap above the sections. A tab opens at its top instead of where the last tab was scrolled to. Destroying a card removes its gap too. A section with no sub-tabs takes no room, and wrapped pills have the right height as soon as their tab opens after a resize.
@@ -15382,6 +15382,51 @@ end
 			return List
 		end
 
+		-- A floating panel is a small copy of the window: its backdrop, with the accent glowing out of the
+		-- top left corner. On the page the window is behind the card, so the card is only a faint wash.
+		local MakePanel = function(panel, radius)
+			Helpers.Corner(panel, UDim.new(0, radius))
+
+			local Stroke = Helpers.Stroke(panel)
+			local Shine = New("UIGradient", { Rotation = 102 }, panel)
+
+			-- the group rounds off the glow; a plain frame would clip it square
+			local Clip = New("CanvasGroup", {
+				Name = "GlowClip",
+				BackgroundTransparency = 1,
+				Size = UDim2.fromScale(1, 1),
+				ZIndex = 0,
+			}, panel)
+			Helpers.Corner(Clip, UDim.new(0, radius))
+
+			local PaintGlow = Helpers.CreateRadialGlow(Clip, UDim2.new(), 460, 300, AccentColor(), 0.5)
+
+			return function()
+				local Palette = Theme.GetPalette()
+				local Glass = Theme.IsGlass()
+
+				Shine.Enabled = Stage.Open
+				Shine.Color = ColorSequence.new({
+					ColorSequenceKeypoint.new(0, Palette.Backdrop1 or Palette.Window),
+					ColorSequenceKeypoint.new(0.45, Palette.Backdrop2 or Palette.Window),
+					ColorSequenceKeypoint.new(0.78, Palette.Backdrop3 or Palette.Window),
+					ColorSequenceKeypoint.new(1, Palette.Backdrop4 or Palette.Window),
+				})
+				Clip.Visible = Stage.Open
+				PaintGlow(AccentColor(), Glass, Palette.GlowAlpha)
+				panel.BackgroundColor3 = Stage.Open and Color3.new(1, 1, 1) or Palette.Section
+				panel.BackgroundTransparency = Theme.Transparency(Stage.Open and Palette.WindowTransparency or Palette.SectionTransparency or 0)
+				Stroke.Color = Glass and Color3.new(1, 1, 1) or Palette.SectionStroke
+				Stroke.Transparency = Glass and (Stage.Open and 0.9 or 0.92) or 0
+			end
+		end
+
+		-- the menu's quiet text: readable on the glow too, where the gray one is not
+		local Quiet = function(label)
+			label.TextColor3 = Color3.fromRGB(255, 240, 240)
+			label.TextTransparency = 0.36
+		end
+
 		local MakeCard = function(spec)
 			local Card = { Spec = spec, Data = {}, Stats = {}, Chips = {}, Toggles = {} }
 			local ValueHeight = spec.Wide and 40 or 30
@@ -15391,8 +15436,8 @@ end
 				BorderSizePixel = 0,
 				Visible = false,
 			}, Host)
-			Helpers.Corner(Card.Frame, UDim.new(0, 16))
-			Card.Stroke = Helpers.Stroke(Card.Frame)
+
+			local PaintPanel = MakePanel(Card.Frame, 16)
 
 			local Body = New("Frame", {
 				Name = "Body",
@@ -15414,8 +15459,11 @@ end
 			}, Body)
 			Helpers.Corner(Bar, UDim.new(1, 0))
 
-			local Fill = New("Frame", { Name = "Fill", BorderSizePixel = 0 }, Bar)
+			local Fill = New("Frame", { Name = "Fill", BackgroundColor3 = Color3.new(1, 1, 1), BorderSizePixel = 0 }, Bar)
 			Helpers.Corner(Fill, UDim.new(1, 0))
+
+			-- the slider and button gradient
+			local Gradients = { New("UIGradient", {}, Fill) }
 
 			local ChipHost = New("Frame", {
 				Name = "Chips",
@@ -15430,35 +15478,41 @@ end
 				Wraps = true,
 			}, ChipHost)
 
-			local Buttons = {}
+			local ButtonCount = #(spec.Buttons or {})
 
 			for index, button in spec.Buttons or {} do
-				local Count = #spec.Buttons
 				local Button = New("TextButton", {
 					Name = "Button",
 					AutoButtonColor = false,
 					BackgroundColor3 = Color3.new(1, 1, 1),
-					BackgroundTransparency = 0.94,
 					BorderSizePixel = 0,
-					FontFace = Rows.ActionRowTitleFont,
-					Text = button.Text,
-					TextSize = 15,
+					Text = "",
 					AnchorPoint = Vector2.new(0, 1),
-					Position = UDim2.new((index - 1) / Count, index > 1 and 3 or 0, 1, 0),
-					Size = UDim2.new(1 / Count, Count > 1 and -3 or 0, 0, 32),
+					Position = UDim2.new((index - 1) / ButtonCount, index > 1 and 3 or 0, 1, 0),
+					Size = UDim2.new(1 / ButtonCount, ButtonCount > 1 and -3 or 0, 0, 32),
 				}, Body)
 				Helpers.Corner(Button)
+				Gradients[#Gradients + 1] = New("UIGradient", { Rotation = 20 }, Button)
+
+				-- its own label: the gradient would tint the button's text
+				New("TextLabel", {
+					BackgroundTransparency = 1,
+					FontFace = Rows.ActionRowTitleFont,
+					Size = UDim2.fromScale(1, 1),
+					Text = button.Text,
+					TextColor3 = Color3.new(1, 1, 1),
+					TextSize = 16,
+				}, Button)
 
 				Button.MouseEnter:Connect(function()
-					SmoothTween(Button, EaseFast, { BackgroundTransparency = 0.88 })
+					SmoothTween(Button, EaseFast, { BackgroundColor3 = Color3.fromRGB(232, 232, 232) })
 				end)
 
 				Button.MouseLeave:Connect(function()
-					SmoothTween(Button, EaseFast, { BackgroundTransparency = 0.94 })
+					SmoothTween(Button, EaseFast, { BackgroundColor3 = Color3.new(1, 1, 1) })
 				end)
 
 				Button.MouseButton1Click:Connect(button.Callback)
-				Buttons[index] = Button
 			end
 
 			local MakeStat = function()
@@ -15486,6 +15540,7 @@ end
 					TextSize = 15,
 				}, ChipHost)
 				Helpers.Corner(Chip, UDim.new(1, 0))
+				Helpers.Stroke(Chip, 0.5)
 				New("UIPadding", { PaddingLeft = UDim.new(0, 12), PaddingRight = UDim.new(0, 12) }, Chip)
 
 				Chip.MouseButton1Click:Connect(function()
@@ -15548,7 +15603,7 @@ end
 
 				Next(ChipHost, #Card.Chips > 0, LayoutOffset(ChipHost, ChipLayout.AbsoluteContentSize.Y))
 
-				if #Buttons > 0 then
+				if ButtonCount > 0 then
 					Y += 12 + 32
 				end
 
@@ -15557,29 +15612,24 @@ end
 
 			Card.Paint = function()
 				local Palette = Theme.GetPalette()
-				local Glass = Theme.IsGlass()
 
-				-- no window glass behind a floating card, so it brings its own
-				Card.Frame.BackgroundColor3 = Stage.Open and Palette.Popover or Palette.Section
-				Card.Frame.BackgroundTransparency = Theme.Transparency(Stage.Open and 0.04 or Palette.SectionTransparency or 0)
-				Card.Stroke.Color = Glass and Color3.new(1, 1, 1) or Palette.SectionStroke
-				Card.Stroke.Transparency = Glass and 0.92 or 0
-				Title.TextColor3 = Palette.Muted
+				PaintPanel()
+				Quiet(Title)
 				Value.TextColor3 = spec.Wide and AccentColor() or Palette.Text
-				Sub.TextColor3 = Palette.Muted
-				Fill.BackgroundColor3 = AccentColor()
+				Quiet(Sub)
 
-				for _, Button in Buttons do
-					Button.TextColor3 = Palette.Text
+				for _, Gradient in Gradients do
+					Gradient.Color = AccentGradient()
 				end
 
 				for _, Stat in Card.Stats do
-					Stat.Name.TextColor3 = Palette.Muted
+					Quiet(Stat.Name)
 					Stat.Value.TextColor3 = Palette.Text
 				end
 
 				for _, Chip in Card.Chips do
 					Chip.BackgroundColor3 = AccentColor()
+					Chip.UIStroke.Color = AccentColor()
 					Chip.TextColor3 = Palette.Text
 				end
 			end
@@ -15734,9 +15784,8 @@ end
 			local Greeting = MakePlane({ Left = -604, Right = -384, LeftDepth = 0.88, RightDepth = 1, Y = -196, Height = 78 })
 
 			local GreetingCard = New("Frame", { BorderSizePixel = 0, Size = UDim2.fromScale(1, 1) }, Greeting.Root)
-			Helpers.Corner(GreetingCard, UDim.new(0, 16))
 
-			local GreetingStroke = Helpers.Stroke(GreetingCard)
+			local PaintGreeting = MakePanel(GreetingCard, 16)
 			local Hello = Line(GreetingCard, "Hello", Rows.ActionRowDescriptionFont, 15, 20)
 			local Who = Line(GreetingCard, "Who", Rows.ActionRowTitleFont, 21, 26)
 
@@ -15768,7 +15817,7 @@ end
 			}, Gui)
 			local FlatScale = New("UIScale", { Name = "InterfaceScale" }, Flat)
 
-			local PaintGlow = Helpers.CreateRadialGlow(Flat, UDim2.fromOffset(300, 556), 380, 110, AccentColor(), 0.5)
+			local PaintFloor = Helpers.CreateRadialGlow(Flat, UDim2.fromOffset(300, 556), 380, 110, AccentColor(), 0.5)
 			local Avatar = New("ViewportFrame", {
 				Name = "Avatar",
 				Ambient = Color3.fromRGB(150, 150, 160),
@@ -15792,17 +15841,24 @@ end
 				Position = UDim2.new(0.5, 0, 1, -18),
 				Size = UDim2.fromOffset(0, 50),
 			}, Flat)
-			Helpers.Corner(Dock, UDim.new(0, 15))
-			New("UIPadding", { PaddingLeft = UDim.new(0, 7), PaddingRight = UDim.new(0, 7) }, Dock)
 
-			local DockStroke = Helpers.Stroke(Dock)
+			local PaintDock = MakePanel(Dock, 15)
+			-- the row sits in its own frame, so the dock's glow is not laid out as one of the tabs
+			local DockRow = New("Frame", {
+				Name = "Row",
+				AutomaticSize = Enum.AutomaticSize.X,
+				BackgroundTransparency = 1,
+				Size = UDim2.fromOffset(0, 50),
+			}, Dock)
+			New("UIPadding", { PaddingLeft = UDim.new(0, 7), PaddingRight = UDim.new(0, 7) }, DockRow)
+
 			local DockList = {
 				FillDirection = Enum.FillDirection.Horizontal,
 				Padding = UDim.new(0, 4),
 				SortOrder = Enum.SortOrder.LayoutOrder,
 				VerticalAlignment = Enum.VerticalAlignment.Center,
 			}
-			New("UIListLayout", DockList, Dock)
+			New("UIListLayout", DockList, DockRow)
 
 			-- a script with many tabs scrolls them sideways
 			local DockTabs = New("ScrollingFrame", {
@@ -15816,12 +15872,51 @@ end
 				ScrollBarThickness = 0,
 				ScrollingDirection = Enum.ScrollingDirection.X,
 				Size = UDim2.fromOffset(0, 50),
-			}, Dock)
+			}, DockRow)
 			local DockLayout = New("UIListLayout", DockList, DockTabs)
 
 			Object.Signals[#Object.Signals + 1] = DockLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
 				DockTabs.Size = UDim2.fromOffset(math.min(LayoutOffset(DockTabs, DockLayout.AbsoluteContentSize.X), 1000), 50)
 			end)
+
+			local Brand = New("Frame", {
+				Name = "Brand",
+				AutomaticSize = Enum.AutomaticSize.X,
+				BackgroundTransparency = 1,
+				Size = UDim2.fromOffset(0, 50),
+			}, DockRow)
+			New("UIPadding", { PaddingLeft = UDim.new(0, 3), PaddingRight = UDim.new(0, 12) }, Brand)
+
+			local Mark = New("Frame", {
+				Name = "Mark",
+				AnchorPoint = Vector2.new(0, 0.5),
+				BackgroundColor3 = Color3.new(1, 1, 1),
+				BorderSizePixel = 0,
+				Position = UDim2.fromScale(0, 0.5),
+				Size = UDim2.fromOffset(32, 32),
+			}, Brand)
+			Helpers.Corner(Mark)
+
+			local MarkGradient = New("UIGradient", { Rotation = 45 }, Mark)
+
+			New("ImageLabel", {
+				AnchorPoint = Vector2.new(0.5, 0.5),
+				BackgroundTransparency = 1,
+				Image = MenuIcons.Brand,
+				Position = UDim2.fromScale(0.5, 0.5),
+				Size = UDim2.fromOffset(18, 18),
+			}, Mark)
+
+			local BrandName = New("TextLabel", {
+				AutomaticSize = Enum.AutomaticSize.X,
+				BackgroundTransparency = 1,
+				FontFace = TitleFace,
+				Position = UDim2.fromOffset(42, 0),
+				RichText = true,
+				Size = UDim2.new(0, 0, 1, 0),
+				Text = Window.config.BrandText or "NATIVE",
+				TextSize = 18,
+			}, Brand)
 
 			local MakeDockButton = function(parent, order, icon, text, callback)
 				local Entry = {}
@@ -15838,6 +15933,7 @@ end
 					Text = "",
 				}, parent)
 				Helpers.Corner(Entry.Button)
+				Entry.Stroke = Helpers.Stroke(Entry.Button, 1)
 				New("UIPadding", { PaddingLeft = UDim.new(0, 11), PaddingRight = UDim.new(0, 11) }, Entry.Button)
 
 				if icon then
@@ -15875,7 +15971,7 @@ end
 				return Entry
 			end
 
-			MakeDockButton(Dock, 2, MenuIcons.Settings, "Settings", function()
+			MakeDockButton(DockRow, 2, MenuIcons.Settings, "Settings", function()
 				local Callback = Window.config.OnSettingsClick or Window.config.SettingsCallback
 
 				Window.SettingsPanel.Toggle()
@@ -15885,7 +15981,7 @@ end
 				end
 			end)
 
-			MakeDockButton(Dock, 3, nil, "–", function()
+			MakeDockButton(DockRow, 3, nil, "–", function()
 				Window:Minimize()
 			end)
 
@@ -15896,28 +15992,28 @@ end
 
 			Stage.Paint = function()
 				local Palette = Theme.GetPalette()
-				local Glass = Theme.IsGlass()
 
-				for _, Item in { { GreetingCard, GreetingStroke }, { Dock, DockStroke } } do
-					Item[1].BackgroundColor3 = Palette.Popover
-					Item[1].BackgroundTransparency = Theme.Transparency(0.04)
-					Item[2].Color = Glass and Color3.new(1, 1, 1) or Palette.SectionStroke
-					Item[2].Transparency = Glass and 0.92 or 0
-				end
-
-				Hello.TextColor3 = Palette.Muted
+				PaintGreeting()
+				PaintDock()
+				Quiet(Hello)
 				Who.TextColor3 = Palette.Text
-				PaintGlow(AccentColor())
+				BrandName.TextColor3 = Palette.Text
+				MarkGradient.Color = AccentGradient()
+				PaintFloor(AccentColor())
+				Stage.Dim.Color = Palette.Window:Lerp(Color3.new(0, 0, 0), 0.6)
 
+				-- the sidebar's tab colors
 				for _, Entry in DockButtons do
-					local Color = Entry.Chosen and Palette.Text or Palette.Muted
-
 					Entry.Button.BackgroundColor3 = Entry.Chosen and AccentColor() or Color3.new(1, 1, 1)
 					Entry.Button.BackgroundTransparency = Entry.Chosen and 0.8 or 1
-					Entry.Label.TextColor3 = Color
+					Entry.Stroke.Color = AccentColor()
+					Entry.Stroke.Transparency = Entry.Chosen and 0.5 or 1
+					Entry.Label.TextColor3 = Entry.Chosen and Color3.new(1, 1, 1) or Color3.fromRGB(255, 240, 240)
+					Entry.Label.TextTransparency = Entry.Chosen and 0 or 0.38
 
 					if Entry.Icon then
-						Entry.Icon.ImageColor3 = Color
+						Entry.Icon.ImageColor3 = Entry.Chosen and AccentColor():Lerp(Color3.new(1, 1, 1), 0.4) or Color3.fromRGB(255, 240, 240)
+						Entry.Icon.ImageTransparency = Entry.Chosen and 0 or 0.38
 					end
 				end
 			end
