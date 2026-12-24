@@ -1,0 +1,2291 @@
+--[=[
+	NATIVE MUSIC - the player and synced lyrics behind the menu's Music page.
+
+	init.luau downloads this file the first time the Music page is opened (Library.CreateMusic) and calls
+	Start(Kit). Nothing here runs in a script that never opens the page.
+
+	Songs    Native/Interface/Music/*.mp3|ogg|wav, added by the player.
+	Lyrics   <song name>.lrc next to the song. When there is none, LRCLIB is asked once and the answer is saved
+	         as that file, with a time on every word when LRCLIB has them.
+	Memory   library.json, same folder: title, artist, cover and timing of every song that was played.
+	         A song's own tags are only read when it plays. Reading them means loading the whole file, which a
+	         big folder on a low-memory PC does not survive.
+
+	Everything drawn lives under CoreGui. A SurfaceGui whose Adornee is a part in CoreGui renders in the 3D world
+	as usual, so nothing is ever put in workspace.
+]=]
+
+--------------------------------------------------------------------------------------------------------------
+-- Text formats. No Roblox API in here, so tests can run it on its own.
+--------------------------------------------------------------------------------------------------------------
+
+local Core = {}
+
+local Trim = function(text)
+	return (string.gsub(string.gsub(text, "^%s+", ""), "%s+$", ""))
+end
+
+local Noise = { "official", "video", "audio", "lyric", "visuali", "music", "hd", "hq", "4k", "mv" }
+
+-- "01. Artist - Title (Official Video)" -> title, artist (nil when the name has none)
+Core.SplitName = function(name)
+	name = string.gsub(name, "_", " ")
+	name = string.gsub(name, "^%d%d?%s*[%.%-]%s+", "")
+	name = string.gsub(name, "%s*[%(%[]([^%)%]]*)[%)%]]", function(inside)
+		inside = string.lower(inside)
+
+		for _, word in Noise do
+			if string.find(inside, "%f[%w]" .. word) then
+				return ""
+			end
+		end
+
+		return nil
+	end)
+
+	local Artist, Title = string.match(name, "^(.-)%s+%-%s+(.+)$")
+
+	if Artist and Trim(Artist) ~= "" then
+		return Trim(Title), Trim(Artist)
+	end
+
+	return Trim(name), nil
+end
+
+local Utf16 = function(bytes, bigEndian)
+	local Out = {}
+	local Index = 1
+
+	while Index + 1 <= #bytes do
+		local A, B = string.byte(bytes, Index, Index + 1)
+		local Code = bigEndian and A * 256 + B or B * 256 + A
+
+		Index += 2
+
+		if Code >= 0xD800 and Code < 0xDC00 and Index + 1 <= #bytes then
+			local C, D = string.byte(bytes, Index, Index + 1)
+			local Low = bigEndian and C * 256 + D or D * 256 + C
+
+			if Low >= 0xDC00 and Low < 0xE000 then
+				Index += 2
+				Code = 0x10000 + (Code - 0xD800) * 0x400 + (Low - 0xDC00)
+			end
+		end
+
+		if Code == 0 then
+			break
+		end
+
+		if Code < 0xD800 or Code >= 0xE000 then
+			Out[#Out + 1] = utf8.char(Code)
+		end
+	end
+
+	return table.concat(Out)
+end
+
+local DecodeText = function(encoding, bytes)
+	if encoding == 1 then
+		local Mark = string.sub(bytes, 1, 2)
+
+		if Mark == "\254\255" then
+			return Utf16(string.sub(bytes, 3), true)
+		end
+
+		return Utf16(Mark == "\255\254" and string.sub(bytes, 3) or bytes, false)
+	elseif encoding == 2 then
+		return Utf16(bytes, true)
+	end
+
+	bytes = string.match(bytes, "^[^%z]*")
+
+	if encoding == 3 or utf8.len(bytes) then
+		return bytes
+	end
+
+	return (string.gsub(bytes, "[\128-\255]", function(char)
+		return utf8.char(string.byte(char))
+	end))
+end
+
+-- Title, artist and cover from an ID3v2.3 or 2.4 tag. Returns {} when the file has none.
+Core.ReadTags = function(data)
+	local Tags = {}
+
+	if string.sub(data, 1, 3) ~= "ID3" or #data < 10 then
+		return Tags
+	end
+
+	local Version, _, Flags = string.byte(data, 4, 6)
+
+	if Version ~= 3 and Version ~= 4 then
+		return Tags
+	end
+
+	local Size = function(at, synchsafe)
+		local A, B, C, D = string.byte(data, at, at + 3)
+		local Base = synchsafe and 128 or 256
+
+		return ((A * Base + B) * Base + C) * Base + D
+	end
+
+	local Last = math.min(#data, 10 + Size(7, true))
+	local At = 11
+
+	if bit32.band(Flags, 0x40) ~= 0 and At + 3 <= Last then
+		At += Version == 4 and Size(At, true) or Size(At, false) + 4
+	end
+
+	while At + 10 <= Last do
+		local Id = string.sub(data, At, At + 3)
+
+		if not string.match(Id, "^[%u%d]+$") then
+			break
+		end
+
+		local Length = Size(At + 4, Version == 4)
+		local From = At + 10
+		local To = From + Length - 1
+
+		if Length < 1 or To > Last then
+			break
+		end
+
+		if Id == "TIT2" or Id == "TPE1" then
+			local Text = Trim(DecodeText(string.byte(data, From), string.sub(data, From + 1, To)))
+
+			if Text ~= "" then
+				Tags[Id == "TIT2" and "Title" or "Artist"] = Text
+			end
+		elseif Id == "APIC" and not Tags.Cover then
+			-- found by its own first bytes: that skips the description, whose length depends on the encoding
+			local Png = string.find(data, "\137PNG\r\n\26\n", From, true)
+			local Jpeg = string.find(data, "\255\216\255", From, true)
+
+			if Png and Png <= To then
+				Tags.Cover, Tags.CoverType = string.sub(data, Png, To), "png"
+			elseif Jpeg and Jpeg <= To then
+				Tags.Cover, Tags.CoverType = string.sub(data, Jpeg, To), "jpg"
+			end
+		end
+
+		At = To + 1
+	end
+
+	return Tags
+end
+
+local Seconds = function(minutes, rest)
+	return tonumber(minutes) * 60 + tonumber(rest)
+end
+
+-- Splits text into words. Chinese and Japanese have no spaces, so there every character is one.
+local SplitWords = function(text)
+	local Words = {}
+
+	for Chunk in string.gmatch(text, "%S+") do
+		local Plain = ""
+
+		if utf8.len(Chunk) then
+			for _, code in utf8.codes(Chunk) do
+				if code >= 0x2E80 and code < 0xAC00 or code >= 0xF900 and code < 0xFB00 then
+					if Plain ~= "" then
+						Words[#Words + 1] = { Text = Plain }
+						Plain = ""
+					end
+
+					Words[#Words + 1] = { Text = utf8.char(code) }
+				else
+					Plain ..= utf8.char(code)
+				end
+			end
+		else
+			Plain = Chunk
+		end
+
+		if Plain ~= "" then
+			Words[#Words + 1] = { Text = Plain }
+		end
+
+		Words[#Words].Space = true
+	end
+
+	return Words
+end
+
+-- Sorts the lines, and gives each an End and a time for every word that has none.
+Core.Finish = function(lines)
+	for index, line in lines do
+		line.Order = index
+	end
+
+	table.sort(lines, function(a, b)
+		if a.Time == b.Time then
+			return a.Order < b.Order
+		end
+
+		return a.Time < b.Time
+	end)
+
+	for index, line in lines do
+		local Next = lines[index + 1]
+
+		line.End = Next and Next.Time or line.Time + 6
+
+		if line.Words then
+			continue
+		end
+
+		line.Words = SplitWords(line.Text)
+
+		local Total = 0
+
+		for _, word in line.Words do
+			Total += utf8.len(word.Text) or #word.Text
+			Total += 1
+		end
+
+		-- people sing about 13 characters a second, and lines often end in a pause
+		local Span = math.min((line.End - line.Time) * 0.8, Total / 13)
+		local Passed = 0
+
+		for _, word in line.Words do
+			word.Time = line.Time + Span * Passed / Total
+			Passed += (utf8.len(word.Text) or #word.Text) + 1
+		end
+	end
+
+	return lines
+end
+
+-- LRC, with several times on one line, [offset:], and <mm:ss.xx> before each word.
+Core.ReadLrc = function(text)
+	local Lines = {}
+	local Shift = (tonumber(string.match(text, "%[offset:%s*([%+%-]?%d+)")) or 0) / 1000
+
+	for Row in string.gmatch(text, "[^\r\n]+") do
+		local Times = {}
+
+		while true do
+			local Minutes, Rest, After = string.match(Row, "^%s*%[(%d+):(%d+%.?%d*)%](.*)$")
+
+			if not Minutes then
+				break
+			end
+
+			Times[#Times + 1] = Seconds(Minutes, Rest) - Shift
+			Row = After
+		end
+
+		for _, time in Times do
+			local Words = nil
+
+			-- word times only fit the first time of a line that repeats
+			if #Times == 1 and string.find(Row, "<%d+:%d") then
+				Words = {}
+
+				for Minutes, Rest, Word in string.gmatch(Row, "<(%d+):(%d+%.?%d*)>([^<]*)") do
+					if Trim(Word) ~= "" then
+						Words[#Words + 1] = {
+							Text = Trim(Word),
+							Time = Seconds(Minutes, Rest) - Shift,
+							Space = string.find(Word, "%s$") ~= nil,
+						}
+					end
+				end
+			end
+
+			Lines[#Lines + 1] = {
+				Time = time,
+				Text = Trim((string.gsub(Row, "<%d+:%d+%.?%d*>", ""))),
+				Words = Words and #Words > 0 and Words or nil,
+			}
+		end
+	end
+
+	return Core.Finish(Lines)
+end
+
+local Unquote = function(text)
+	text = Trim(text)
+
+	local First = string.sub(text, 1, 1)
+
+	if First == '"' then
+		if #text < 2 or string.sub(text, -1) ~= '"' then
+			return nil
+		end
+
+		local Bad = false
+		local Plain = string.gsub(string.sub(text, 2, -2), "\\(.)", function(char)
+			if char == '"' or char == "\\" or char == "/" then
+				return char
+			end
+
+			Bad = true
+
+			return ""
+		end)
+
+		return not Bad and Plain or nil
+	elseif First == "'" then
+		if #text < 2 or string.sub(text, -1) ~= "'" then
+			return nil
+		end
+
+		return (string.gsub(string.sub(text, 2, -2), "''", "'"))
+	elseif First == "|" or First == ">" then
+		return nil
+	end
+
+	return text
+end
+
+-- LRCLIB's lyricsfile (YAML with a time on every word). Only the shape LRCLIB writes: returns nil for anything
+-- else, and the caller uses the plain synced lyrics.
+Core.ReadLyricsFile = function(text)
+	local Lines = {}
+	local Line, Word, InLines = nil, nil, false
+
+	for Row in string.gmatch(text, "[^\r\n]+") do
+		if string.match(Row, "^lines:") then
+			InLines = true
+			continue
+		elseif string.match(Row, "^%a") then
+			InLines = false
+		end
+
+		if not InLines then
+			continue
+		end
+
+		local LineText = string.match(Row, "^%- text: ?(.*)$")
+		local WordText = string.match(Row, "^  %- text: ?(.*)$")
+		local Start = string.match(Row, "start_ms: (%d+)%s*$")
+
+		if LineText then
+			local Plain = Unquote(LineText)
+
+			if not Plain then
+				return nil
+			end
+
+			Line, Word = { Text = Trim(Plain), Words = {} }, nil
+			Lines[#Lines + 1] = Line
+		elseif WordText and Line then
+			local Plain = Unquote(WordText)
+
+			if not Plain then
+				return nil
+			end
+
+			Word = { Text = Trim(Plain), Space = string.find(Plain, "%s$") ~= nil }
+			Line.Words[#Line.Words + 1] = Word
+		elseif Start and Line then
+			(Word or Line).Time = tonumber(Start) / 1000
+		elseif not string.match(Row, "^%s+end_ms:") and not string.match(Row, "^%s+words:") then
+			return nil
+		end
+	end
+
+	for _, line in Lines do
+		if not line.Time then
+			return nil
+		end
+
+		for index = #line.Words, 1, -1 do
+			if not line.Words[index].Time then
+				return nil
+			end
+
+			if line.Words[index].Text == "" then
+				table.remove(line.Words, index)
+			end
+		end
+
+		if #line.Words == 0 then
+			line.Words = nil
+		end
+	end
+
+	return #Lines > 0 and Core.Finish(Lines) or nil
+end
+
+local Stamp = function(time)
+	local Hundredths = math.max(0, math.round(time * 100))
+
+	return string.format("%02d:%02d.%02d", Hundredths // 6000, Hundredths // 100 % 60, Hundredths % 100)
+end
+
+Core.WriteLrc = function(lines, title, artist)
+	local Out = { "[ti:" .. title .. "]", "[ar:" .. (artist or "") .. "]" }
+
+	for _, line in lines do
+		local Row = "[" .. Stamp(line.Time) .. "]"
+
+		for _, word in line.Words do
+			Row ..= "<" .. Stamp(word.Time) .. ">" .. word.Text .. (word.Space and " " or "")
+		end
+
+		Out[#Out + 1] = Row
+	end
+
+	return table.concat(Out, "\n") .. "\n"
+end
+
+-- the last line that has started, 0 before the first
+Core.LineAt = function(lines, time)
+	local Low, High = 0, #lines
+
+	while Low < High do
+		local Middle = (Low + High + 1) // 2
+
+		if lines[Middle].Time <= time then
+			Low = Middle
+		else
+			High = Middle - 1
+		end
+	end
+
+	return Low
+end
+
+--------------------------------------------------------------------------------------------------------------
+-- The player. Kit is the part of init.luau it draws with, see Library.CreateMusic.
+--------------------------------------------------------------------------------------------------------------
+
+local Start = function(Kit)
+	local HttpService = game:GetService("HttpService")
+	local Players = game:GetService("Players")
+	local RunService = game:GetService("RunService")
+	local TextService = game:GetService("TextService")
+	local UserInputService = game:GetService("UserInputService")
+
+	local New, Corner, Stroke, Line, Quiet = Kit.New, Kit.Corner, Kit.Stroke, Kit.Line, Kit.Quiet
+	local Tween, EaseFast, EaseSmooth = Kit.SmoothTween, Kit.EaseFast, Kit.EaseSmooth
+	local Accent, Theme, Save = Kit.AccentColor, Kit.Theme, Kit.Save
+	local White, Black = Color3.new(1, 1, 1), Color3.new(0, 0, 0)
+
+	local Folder = "Native/Interface/Music"
+	local CoverFolder = Folder .. "/Covers"
+	local MemoryPath = Folder .. "/library.json"
+	local Kinds = { mp3 = true, ogg = true, wav = true }
+
+	-- one player at a time, also when another script brings its own copy of the menu
+	local Genv = getgenv()
+
+	if type(Genv.__NativeMusicStop) == "function" then
+		pcall(Genv.__NativeMusicStop)
+	end
+
+	local Root = New("Folder", { Name = "NativeMusic" }, game:GetService("CoreGui"))
+	local Links = {}
+	local Painters = {}
+	local Memory = {}
+	local Songs = {}
+	local Lines = {}
+	local Song, Sound = nil, nil
+	local Ticket = 0 -- raised by every song change, so late answers for the last song are dropped
+	local Clock, Shown = 0, 0
+	local Closed = false
+	local LyricStatus = "Pick a song."
+	local Ui = {}
+
+	local Setting = function(key, default)
+		local Value = Save:Get(key)
+
+		if type(Value) ~= type(default) then
+			return default
+		end
+
+		return Value
+	end
+
+	local Link = function(connection)
+		Links[#Links + 1] = connection
+	end
+
+	local Painter = function(paint)
+		Painters[#Painters + 1] = paint
+		paint()
+	end
+
+	local Memo = function(song)
+		local Entry = Memory[song.Name]
+
+		if type(Entry) ~= "table" then
+			Entry = {}
+			Memory[song.Name] = Entry
+		end
+
+		return Entry
+	end
+
+	local WriteMemory = function()
+		pcall(function()
+			writefile(MemoryPath, HttpService:JSONEncode({ Songs = Memory }))
+		end)
+	end
+
+	pcall(function()
+		for _, path in { "Native", "Native/Interface", Folder, CoverFolder } do
+			if not isfolder(path) then
+				makefolder(path)
+			end
+		end
+	end)
+
+	pcall(function()
+		if isfile(MemoryPath) then
+			local Saved = HttpService:JSONDecode(readfile(MemoryPath))
+
+			Memory = type(Saved.Songs) == "table" and Saved.Songs or {}
+		end
+	end)
+
+	----------------------------------------------------------------------------------------------------------
+	-- 3D lyrics. Each line gets a spot in the world, tilted a little and facing where the player stood when it
+	-- began. It stays there: walk around it, or read it from behind.
+	----------------------------------------------------------------------------------------------------------
+
+	local World = { Boards = {}, Spot = 0 }
+	local LyricFont = Font.new("rbxasset://fonts/families/Nunito.json", Enum.FontWeight.ExtraBold, Enum.FontStyle.Normal)
+	local LyricSize = 92
+	local PixelsPerStud = 30
+	local Depth = 5 -- copies behind each other that make the letters thick
+	local MaxRow = 640
+	local Margin = 60 -- room for a word to pop past its place
+	local WordSizes = {}
+
+	-- where a line appears: part of the view sideways and up, then yaw and roll in degrees
+	local Spots = {
+		{ -0.13, 0.19, -20, 10 },
+		{ 0.14, 0.17, 20, -7 },
+		{ -0.06, 0.23, -12, -6 },
+		{ 0.12, 0.21, 16, 9 },
+		{ -0.15, 0.16, -24, 6 },
+	}
+
+	local WordWidth = function(text)
+		local Known = WordSizes[text]
+
+		if Known then
+			return Known
+		end
+
+		local Ok, Bounds = pcall(function()
+			return TextService:GetTextBoundsAsync(New("GetTextBoundsParams", {
+				Font = LyricFont,
+				Size = LyricSize,
+				Text = text,
+				Width = 100000,
+			}))
+		end)
+
+		Known = Ok and Bounds.X or (utf8.len(text) or #text) * LyricSize * 0.55
+		WordSizes[text] = Known
+
+		return Known
+	end
+
+	-- Places the words of a line on its canvas. It waits for text measurements, so it runs when lyrics load.
+	local LayOut = function(line)
+		local Gap, RowHeight = LyricSize * 0.27, LyricSize * 1.08
+		local Rows, Row = {}, { Width = 0 }
+		local Pen = 0
+
+		for _, word in line.Words do
+			word.Width = WordWidth(word.Text)
+
+			if Row[1] and Pen + word.Width > MaxRow then
+				Rows[#Rows + 1] = Row
+				Row, Pen = { Width = 0 }, 0
+			end
+
+			Row[#Row + 1] = word
+			word.X = Pen + word.Width / 2
+			Row.Width = Pen + word.Width
+			Pen = Row.Width + (word.Space and Gap or 0)
+		end
+
+		if Row[1] then
+			Rows[#Rows + 1] = Row
+		end
+
+		local Widest = 0
+
+		for _, row in Rows do
+			Widest = math.max(Widest, row.Width)
+		end
+
+		line.Width = Widest + Margin * 2
+		line.Height = #Rows * RowHeight + Margin * 2
+
+		for index, row in Rows do
+			for number = 1, #row do
+				local word = row[number]
+
+				word.X += Margin + (Widest - row.Width) / 2
+				word.Y = Margin + (index - 0.5) * RowHeight
+			end
+		end
+	end
+
+	local Root3D = New("Folder", { Name = "World" }, Root)
+
+	local MakePlate = function(frame, width, height, layer, unit)
+		return New("Part", {
+			Anchored = true,
+			CanCollide = false,
+			CanQuery = false,
+			CanTouch = false,
+			CastShadow = false,
+			CFrame = frame * CFrame.new(0, 0, (layer - 1) * 0.1 * unit * PixelsPerStud),
+			Size = Vector3.new(width * unit, height * unit, 0.001),
+			Transparency = 1,
+		}, Root3D)
+	end
+
+	local MakeSide = function(part, face, width, height)
+		local Gui = New("SurfaceGui", {
+			Adornee = part,
+			CanvasSize = Vector2.new(width, height),
+			Enabled = false,
+			Face = face,
+			LightInfluence = 0,
+			ResetOnSpawn = false,
+			SizingMode = Enum.SurfaceGuiSizingMode.FixedSize,
+			ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+		}, Root3D)
+
+		Gui.Active = false
+
+		return Gui
+	end
+
+	-- How far the way to a spot is clear, 0 to 1. Zones and other unseen parts do not count.
+	local ClearShare = function(from, to)
+		local Params = RaycastParams.new()
+		local Skip = { Players.LocalPlayer.Character }
+
+		Params.FilterType = Enum.RaycastFilterType.Exclude
+		Params.IgnoreWater = true
+
+		for _ = 1, 8 do
+			Params.FilterDescendantsInstances = Skip
+
+			local Hit = workspace:Raycast(from, to - from, Params)
+
+			if not Hit then
+				return 1
+			end
+
+			if Hit.Instance:IsA("Terrain") or Hit.Instance.Transparency < 0.8 then
+				return Hit.Distance / (to - from).Magnitude
+			end
+
+			Skip[#Skip + 1] = Hit.Instance
+		end
+
+		return 1
+	end
+
+	-- A world CFrame in view, front to the player, and the studs one canvas pixel takes there.
+	local PickSpot = function(spot, width, height)
+		local Camera = workspace.CurrentCamera
+		local Eye = Camera.CFrame.Position
+		local Look = Camera.CFrame.LookVector
+		local Character = Players.LocalPlayer.Character
+		local Body = Character and Character:FindFirstChild("HumanoidRootPart")
+		local Behind = Body and (Body.Position - Eye).Magnitude or 0
+		-- looking down at your feet should not bury the text in the ground
+		local Pitch = math.clamp(math.asin(math.clamp(Look.Y, -1, 1)), -0.08, 0.5)
+		local Yaw = math.atan2(-Look.X, -Look.Z)
+		local Facing = CFrame.new(Eye) * CFrame.Angles(0, Yaw, 0) * CFrame.Angles(Pitch, 0, 0)
+		local Reach = math.clamp(Behind, 0, 40) + 17
+		local ViewHeight = 2 * Reach * math.tan(math.rad(Camera.FieldOfView) / 2)
+		local ViewWidth = ViewHeight * math.min(Camera.ViewportSize.X / Camera.ViewportSize.Y, 1.8)
+		local Unit = Reach / 22 / PixelsPerStud * Setting("MusicSize", 100) / 100
+
+		-- a long line on a narrow screen
+		Unit = math.min(Unit, ViewWidth * 0.8 / width)
+
+		local Middle = Facing * CFrame.new(spot[1] * ViewWidth, spot[2] * ViewHeight, -Reach)
+		local Half = width * Unit / 2
+		local Share = 1
+
+		for _, side in { -1, 0, 1 } do
+			Share = math.min(Share, ClearShare(Eye, (Middle * CFrame.new(side * Half, 0, 0)).Position))
+		end
+
+		if Share < 1 then
+			-- closer and smaller by the same share: it looks as big, in front of the wall
+			Share = math.max(Share * 0.92, 0.25)
+			Unit *= Share
+			Middle = CFrame.new(Eye:Lerp(Middle.Position, Share))
+		end
+
+		return CFrame.lookAt(Middle.Position, Eye) * CFrame.Angles(0, math.rad(spot[3]), math.rad(spot[4])), Unit
+	end
+
+	local DropBoard = function(board)
+		for _, plate in board.Plates do
+			plate.Front:Destroy()
+			plate.Back:Destroy()
+			plate.Part:Destroy()
+		end
+	end
+
+	World.Clear = function()
+		for _, board in World.Boards do
+			DropBoard(board)
+		end
+
+		table.clear(World.Boards)
+	end
+
+	-- lets go of what is up: it fades where it hangs
+	World.Release = function()
+		for _, board in World.Boards do
+			board.Leaving = board.Leaving or os.clock()
+		end
+	end
+
+	World.ShowLine = function(line)
+		World.Release()
+
+		if not line.Width or #line.Words == 0 then
+			return
+		end
+
+		World.Spot = World.Spot % #Spots + 1
+
+		local Frame, Unit = PickSpot(Spots[World.Spot], line.Width, line.Height)
+		local Board = { Line = line, Frame = Frame, Unit = Unit, Plates = {}, Labels = {}, Seen = {} }
+
+		for Layer = 1, Depth do
+			local Part = MakePlate(Frame, line.Width, line.Height, Layer, Unit)
+			local Plate = {
+				Part = Part,
+				Front = MakeSide(Part, Enum.NormalId.Front, line.Width, line.Height),
+				Back = MakeSide(Part, Enum.NormalId.Back, line.Width, line.Height),
+			}
+
+			Board.Plates[Layer] = Plate
+
+			-- the game's exposure turns plain white gray
+			if Layer == 1 then
+				Plate.Front.Brightness = 1.5
+			elseif Layer == Depth then
+				Plate.Back.Brightness = 1.5
+			end
+
+			for index, word in line.Words do
+				Board.Labels[index] = Board.Labels[index] or {}
+
+				for side, gui in { Plate.Front, Plate.Back } do
+					-- layers behind the lit face, each a little lower: a drop shadow from any angle
+					local Under = side == 1 and Layer - 1 or Depth - Layer
+					local Label = New("TextLabel", {
+						AnchorPoint = Vector2.new(0.5, 0.5),
+						BackgroundTransparency = 1,
+						FontFace = LyricFont,
+						Position = UDim2.fromOffset(word.X + Under * 1.6, word.Y + Under * 1.6),
+						Size = UDim2.fromOffset(word.Width + 8, LyricSize * 1.3),
+						Text = word.Text,
+						TextSize = LyricSize,
+						TextWrapped = false,
+						Visible = false,
+					}, gui)
+
+					table.insert(Board.Labels[index], {
+						Label = Label,
+						Scale = New("UIScale", {}, Label),
+						Lit = Under == 0,
+					})
+				end
+			end
+		end
+
+		World.Boards[#World.Boards + 1] = Board
+	end
+
+	-- the song's name, when it starts: a thin card in the accent
+	World.ShowTitle = function(title, artist)
+		local Width = math.clamp(math.max(WordWidth(title) * 0.62, 520) + 120, 640, 1300)
+		local Height = 250
+		local Frame, Unit = PickSpot({ 0.17, 0.04, 20, 5 }, Width, Height)
+		local Part = MakePlate(Frame, Width, Height, 1, Unit)
+		local Board = { Plates = {}, Fades = {}, Frame = Frame, Unit = Unit, Born = os.clock() }
+
+		Board.Plates[1] = {
+			Part = Part,
+			Front = MakeSide(Part, Enum.NormalId.Front, Width, Height),
+			Back = MakeSide(Part, Enum.NormalId.Back, Width, Height),
+		}
+
+		for _, gui in { Board.Plates[1].Front, Board.Plates[1].Back } do
+			local Text = function(text, y, height, size, color, clear)
+				local Label = New("TextLabel", {
+					AnchorPoint = Vector2.new(0.5, 0),
+					BackgroundTransparency = 1,
+					FontFace = LyricFont,
+					Position = UDim2.new(0.5, 0, 0, y),
+					Size = UDim2.new(1, -40, 0, height),
+					Text = text,
+					TextColor3 = color,
+					TextSize = size,
+					TextTransparency = 1,
+					TextTruncate = Enum.TextTruncate.AtEnd,
+				}, gui)
+
+				Board.Fades[#Board.Fades + 1] = { Label, "TextTransparency", clear }
+
+				return Label
+			end
+
+			for _, y in { 18, Height - 18 } do
+				local Rule = New("Frame", {
+					AnchorPoint = Vector2.new(0.5, 0.5),
+					BackgroundColor3 = Accent():Lerp(White, 0.35),
+					BackgroundTransparency = 1,
+					BorderSizePixel = 0,
+					Position = UDim2.new(0.5, 0, 0, y),
+					Size = UDim2.new(1, 0, 0, 4),
+				}, gui)
+
+				New("UIGradient", {
+					Transparency = NumberSequence.new({
+						NumberSequenceKeypoint.new(0, 1),
+						NumberSequenceKeypoint.new(0.3, 0),
+						NumberSequenceKeypoint.new(0.7, 0),
+						NumberSequenceKeypoint.new(1, 1),
+					}),
+				}, Rule)
+				Board.Fades[#Board.Fades + 1] = { Rule, "BackgroundTransparency", 0 }
+			end
+
+			Text("NOW PLAYING", 36, 34, 28, White, 0.35)
+			Text(title, 72, 84, 64, Accent():Lerp(White, 0.45), 0)
+			Text(artist or "", 162, 46, 38, White, 0.2)
+		end
+
+		World.Boards[#World.Boards + 1] = Board
+	end
+
+	local BackOut = function(x)
+		local y = x - 1
+
+		return 1 + 2.7 * y * y * y + 1.7 * y * y
+	end
+
+	-- Draws every board for this moment of the song. Words follow the song's time, so pausing holds them.
+	World.Step = function(now)
+		local Eye = workspace.CurrentCamera.CFrame.Position
+		local Clocked = os.clock()
+
+		for index = #World.Boards, 1, -1 do
+			local Board = World.Boards[index]
+			local Gone = Board.Leaving and (Clocked - Board.Leaving) / 0.9 or 0
+
+			if Board.Born and not Board.Leaving and Clocked - Board.Born > 6 then
+				Board.Leaving = Clocked
+			end
+
+			if Gone >= 1 then
+				DropBoard(Board)
+				table.remove(World.Boards, index)
+				continue
+			end
+
+			local InFront = Board.Frame:PointToObjectSpace(Eye).Z < 0
+
+			if Board.InFront ~= InFront then
+				Board.InFront = InFront
+
+				for _, plate in Board.Plates do
+					plate.Front.Enabled = InFront
+					plate.Back.Enabled = not InFront
+				end
+			end
+
+			if Board.Fades then
+				local Alpha = math.min(1, (Clocked - Board.Born) / 0.5) * (1 - Gone)
+
+				if Board.Alpha ~= Alpha then
+					Board.Alpha = Alpha
+
+					for _, fade in Board.Fades do
+						fade[1][fade[2]] = 1 - (1 - fade[3]) * Alpha
+					end
+				end
+
+				continue
+			end
+
+			local Bright = Accent()
+			local Edge = Bright:Lerp(Black, 0.72)
+
+			for number, word in Board.Line.Words do
+				-- starts a touch early: the word lands on the beat instead of leaving on it
+				local Age = now - word.Time + 0.06
+				local In = Board.Leaving and Board.Seen[number] and 1 or math.clamp(Age / 0.26, 0, 1)
+				local Glow = math.clamp(1 - Age / 0.9, 0, 1) * (1 - Gone)
+				local State = In + Gone * 10 + Glow * 100
+
+				if In <= 0 and not Board.Seen[number] or Board.Seen[number] == State then
+					continue
+				end
+
+				Board.Seen[number] = State
+
+				local Size = 1 + 0.55 * (1 - BackOut(In))
+				local Clear = 1 - math.min(1, In * 1.6) * (1 - Gone)
+
+				for _, copy in Board.Labels[number] do
+					copy.Label.Visible = In > 0
+					copy.Label.TextColor3 = copy.Lit and White:Lerp(Bright, Glow * 0.55) or Edge
+					copy.Label.TextTransparency = Clear
+					copy.Scale.Scale = Size
+				end
+			end
+		end
+	end
+
+	----------------------------------------------------------------------------------------------------------
+	-- Lyrics on the screen
+	----------------------------------------------------------------------------------------------------------
+
+	local Flat = New("ScreenGui", {
+		Name = "Screen",
+		DisplayOrder = 990,
+		Enabled = false,
+		IgnoreGuiInset = true,
+		ResetOnSpawn = false,
+		ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+	}, Root)
+	local FlatBox = New("Frame", {
+		AnchorPoint = Vector2.new(0.5, 1),
+		BackgroundTransparency = 1,
+		Position = UDim2.fromScale(0.5, 0.8),
+		Size = UDim2.new(0.8, 0, 0, 130),
+	}, Flat)
+
+	local FlatLine = function(y, height, size, clear)
+		local Label = New("TextLabel", {
+			BackgroundTransparency = 1,
+			FontFace = LyricFont,
+			Position = UDim2.fromOffset(0, y),
+			Size = UDim2.new(1, 0, 0, height),
+			Text = "",
+			TextColor3 = White,
+			TextSize = size,
+			TextTransparency = clear,
+			TextTruncate = Enum.TextTruncate.AtEnd,
+		}, FlatBox)
+
+		New("UIStroke", { Color = Black, Thickness = 1.5, Transparency = math.min(1, 0.35 + clear) }, Label)
+
+		return Label
+	end
+
+	local FlatBefore = FlatLine(0, 28, 20, 0.55)
+	local FlatNow = FlatLine(32, 56, 40, 0)
+	local FlatAfter = FlatLine(94, 28, 20, 0.55)
+	FlatNow.RichText = true
+	FlatNow.TextTruncate = Enum.TextTruncate.None
+	FlatNow.TextScaled = true
+	New("UITextSizeConstraint", { MaxTextSize = 40 }, FlatNow)
+
+	local FlatSung = nil
+
+	local PaintFlat = function(now)
+		local Current = Lines[Shown]
+		local Sung = 0
+
+		for index, word in Current and Current.Words or {} do
+			if word.Time <= now + 0.06 then
+				Sung = index
+			end
+		end
+
+		if FlatSung == Shown * 1000 + Sung then
+			return
+		end
+
+		FlatSung = Shown * 1000 + Sung
+		FlatBefore.Text = Lines[Shown - 1] and Lines[Shown - 1].Text or ""
+		FlatAfter.Text = Lines[Shown + 1] and Lines[Shown + 1].Text or ""
+
+		local Out, Waiting = "", false
+
+		for index, word in Current and Current.Words or {} do
+			if index > Sung and not Waiting then
+				Out ..= '<font transparency="0.6">'
+				Waiting = true
+			end
+
+			Out ..= string.gsub(word.Text, '[&<>"\']', { ["&"] = "&amp;", ["<"] = "&lt;", [">"] = "&gt;", ['"'] = "&quot;", ["'"] = "&apos;" })
+			Out ..= word.Space and " " or ""
+		end
+
+		FlatNow.Text = Out .. (Waiting and "</font>" or "")
+	end
+
+	----------------------------------------------------------------------------------------------------------
+	-- Songs and lyrics
+	----------------------------------------------------------------------------------------------------------
+
+	local Display = function()
+		return Setting("MusicDisplay", "3D")
+	end
+
+	local ApplyMemo = function(song)
+		local Entry = Memory[song.Name]
+		local Title, Artist = Core.SplitName(song.Name)
+
+		Entry = type(Entry) == "table" and Entry or {}
+		song.Title = type(Entry.Title) == "string" and Entry.Title or Title
+		song.Artist = type(Entry.Artist) == "string" and Entry.Artist or Artist
+		song.Offset = type(Entry.Offset) == "number" and Entry.Offset or 0
+		song.Cover = nil
+
+		if type(Entry.Cover) == "string" then
+			local Path = CoverFolder .. "/" .. song.Name .. "." .. Entry.Cover
+
+			pcall(function()
+				song.Cover = isfile(Path) and getcustomasset(Path) or nil
+			end)
+		end
+	end
+
+	local ScanFolder = function()
+		local Ok, Paths = pcall(listfiles, Folder)
+		local Playing = Song and Song.Name
+
+		table.clear(Songs)
+
+		for _, path in Ok and Paths or {} do
+			local File = string.match(path, "([^/\\]+)$")
+			local Name, Kind = string.match(File or "", "^(.+)%.(%w+)$")
+
+			if Name and Kinds[string.lower(Kind)] then
+				local Entry = { Name = Name, Path = Folder .. "/" .. File }
+
+				if Song and Playing == Name then
+					Entry = Song
+				else
+					ApplyMemo(Entry)
+				end
+
+				Songs[#Songs + 1] = Entry
+			end
+		end
+
+		table.sort(Songs, function(a, b)
+			return string.lower(a.Name) < string.lower(b.Name)
+		end)
+	end
+
+	local SetLyrics = function(lines, status)
+		Lines = lines
+		LyricStatus = status
+		Shown = 0
+		FlatSung = nil
+		Ui.FillLyrics()
+	end
+
+	local Ask = function(path, query)
+		local Request = request or http_request or (type(syn) == "table" and syn.request)
+
+		if type(Request) ~= "function" then
+			return nil
+		end
+
+		local Parts = {}
+
+		for key, value in query do
+			Parts[#Parts + 1] = key .. "=" .. HttpService:UrlEncode(tostring(value))
+		end
+
+		local Ok, Answer = pcall(Request, {
+			Url = "https://lrclib.net/api/" .. path .. "?" .. table.concat(Parts, "&"),
+			Method = "GET",
+			Headers = { ["User-Agent"] = "NativeInterface" },
+		})
+
+		if not Ok or type(Answer) ~= "table" then
+			return nil, "LRCLIB could not be reached."
+		end
+
+		if Answer.StatusCode ~= 200 then
+			return nil, Answer.StatusCode ~= 404 and "LRCLIB answered with an error." or nil
+		end
+
+		local DecodeOk, Data = pcall(HttpService.JSONDecode, HttpService, Answer.Body)
+
+		return DecodeOk and type(Data) == "table" and Data or nil
+	end
+
+	local HasSync = function(found)
+		return type(found) == "table" and type(found.syncedLyrics) == "string" and found.syncedLyrics ~= ""
+	end
+
+	-- Returns the LRCLIB record to use, or nil and why.
+	local Find = function(song, length)
+		local Found, Why = nil, nil
+
+		if song.Artist then
+			Found, Why = Ask("get", { track_name = song.Title, artist_name = song.Artist, duration = math.round(length) })
+
+			if HasSync(Found) or Found and Found.instrumental == true then
+				return Found
+			end
+		end
+
+		if Why then
+			return nil, Why
+		end
+
+		local List, ListWhy = Ask("search", { q = song.Artist and song.Artist .. " " .. song.Title or song.Title })
+		local Best, BestGap = nil, 4 -- a version with another length is timed differently
+
+		for _, entry in List or {} do
+			if HasSync(entry) and type(entry.duration) == "number" then
+				local Gap = math.abs(entry.duration - length)
+
+				if Gap < BestGap then
+					Best, BestGap = entry, Gap
+				end
+			end
+		end
+
+		return Best, ListWhy
+	end
+
+	local LoadLyrics = function(song, ticket)
+		local Path = Folder .. "/" .. song.Name .. ".lrc"
+		local Found, Status = {}, nil
+
+		SetLyrics({}, "Looking for lyrics.")
+
+		if isfile(Path) then
+			local Ok, Text = pcall(readfile, Path)
+
+			Found = Ok and Core.ReadLrc(Text) or {}
+			Status = #Found == 0 and "The .lrc file of this song has no timed lines." or nil
+		else
+			local Record, Why = Find(song, Sound.TimeLength)
+
+			if ticket ~= Ticket then
+				return
+			end
+
+			if HasSync(Record) then
+				Found = type(Record.lyricsfile) == "string" and Core.ReadLyricsFile(Record.lyricsfile) or Core.ReadLrc(Record.syncedLyrics)
+				pcall(writefile, Path, Core.WriteLrc(Found, song.Title, song.Artist))
+			elseif Record then
+				Status = "This song has no words."
+			else
+				Status = Why or "No synced lyrics found. To add them, put a .lrc file with the song's name in the Music folder."
+			end
+		end
+
+		for _, line in Found do
+			LayOut(line)
+
+			if ticket ~= Ticket then
+				return
+			end
+		end
+
+		SetLyrics(Found, Status)
+	end
+
+	-- the song's own tags, once: they are remembered in library.json
+	local LearnTags = function(song)
+		local Entry = Memo(song)
+
+		if Entry.Read then
+			return
+		end
+
+		Entry.Read = true
+
+		local Ok, Tags = pcall(function()
+			return Core.ReadTags(readfile(song.Path))
+		end)
+
+		if Ok then
+			Entry.Title, Entry.Artist = Tags.Title, Tags.Artist
+
+			if Tags.Cover and #Tags.Cover < 3000000 and pcall(writefile, CoverFolder .. "/" .. song.Name .. "." .. Tags.CoverType, Tags.Cover) then
+				Entry.Cover = Tags.CoverType
+			end
+		end
+
+		WriteMemory()
+		ApplyMemo(song)
+	end
+
+	local DropSound = function()
+		if Sound then
+			Sound:Stop()
+			Sound:Destroy()
+			Sound = nil
+		end
+	end
+
+	local Step -- plays the song after or before this one
+
+	local Play = function(song)
+		Ticket += 1
+
+		local Mine = Ticket
+
+		DropSound()
+		World.Clear()
+		Song = song
+		Clock = 0
+
+		local Ok, Asset = pcall(getcustomasset, song.Path)
+		local Player = New("Sound", {
+			Name = "Song",
+			SoundId = Ok and Asset or "",
+			Volume = Setting("MusicVolume", 50) / 100,
+		}, Root)
+
+		Sound = Player
+		SetLyrics({}, "Loading.")
+		Ui.PaintSong()
+
+		task.spawn(function()
+			local Started = os.clock()
+
+			while Mine == Ticket and not Player.IsLoaded and Ok and os.clock() - Started < 10 do
+				task.wait()
+			end
+
+			if Mine ~= Ticket then
+				return
+			end
+
+			if not Player.IsLoaded then
+				DropSound()
+				SetLyrics({}, "This file could not be played. Try another MP3, OGG or WAV.")
+				Ui.PaintSong()
+
+				return
+			end
+
+			Player.Ended:Connect(function()
+				if Mine == Ticket then
+					Step(1, true)
+				end
+			end)
+
+			LearnTags(song)
+
+			if Mine ~= Ticket then
+				return
+			end
+
+			Player:Play()
+			Ui.PaintSong()
+			Ui.PaintRow(song)
+
+			if Display() == "3D" then
+				World.ShowTitle(song.Title, song.Artist)
+			end
+
+			LoadLyrics(song, Mine)
+		end)
+	end
+
+	Step = function(way, ended)
+		if #Songs == 0 then
+			return
+		end
+
+		if ended and Setting("MusicRepeat", false) and Song then
+			Play(Song)
+			return
+		end
+
+		local At = Song and table.find(Songs, Song) or 0
+
+		if Setting("MusicShuffle", false) and #Songs > 1 then
+			local Pick = math.random(1, #Songs - 1)
+
+			Play(Songs[Pick >= At and At > 0 and Pick + 1 or Pick])
+			return
+		end
+
+		Play(Songs[(math.max(At, way > 0 and 0 or 1) - 1 + way) % #Songs + 1])
+	end
+
+	local Toggle = function()
+		if not Song then
+			Step(1)
+		elseif not Sound then
+			Play(Song)
+		elseif Sound.IsPlaying then
+			Sound:Pause()
+		else
+			Sound:Resume()
+		end
+
+		Ui.PaintSong()
+	end
+
+	local Seek = function(time)
+		if not Sound or not Sound.IsLoaded then
+			return
+		end
+
+		Clock = math.clamp(time, 0, math.max(0, Sound.TimeLength - 0.2))
+		Sound.TimePosition = Clock
+		Shown = 0
+		World.Clear()
+	end
+
+	----------------------------------------------------------------------------------------------------------
+	-- Page
+	----------------------------------------------------------------------------------------------------------
+
+	local Host = Kit.Host
+	local Pad, Gap = 14, 8
+	local IconCells = { play = 0, pause = 1, back = 2, next = 3, shuffle = 4, ["repeat"] = 5, volume = 6, refresh = 7 }
+
+	local SetIcon = function(image, name)
+		image.ImageRectOffset = Vector2.new(IconCells[name] * 48, 0)
+	end
+
+	local Icon = function(parent, name, size)
+		local Image = New("ImageLabel", {
+			AnchorPoint = Vector2.new(0.5, 0.5),
+			BackgroundTransparency = 1,
+			Image = Kit.Icons,
+			ImageRectSize = Vector2.new(48, 48),
+			Position = UDim2.fromScale(0.5, 0.5),
+			Size = UDim2.fromOffset(size, size),
+		}, parent)
+
+		Image:SetAttribute("ThemeFixed", true)
+		SetIcon(Image, name)
+
+		return Image
+	end
+
+	local Card = function(name, parent)
+		local Frame = New("Frame", { Name = name, BorderSizePixel = 0 }, parent)
+		local Edge = Stroke(Frame)
+
+		Corner(Frame, UDim.new(0, 14))
+		Painter(function()
+			local Palette = Theme.GetPalette()
+			local Glass = Theme.IsGlass()
+
+			Frame.BackgroundColor3 = Palette.Section
+			Frame.BackgroundTransparency = Theme.Transparency(Palette.SectionTransparency or 0)
+			Edge.Color = Glass and White or Palette.SectionStroke
+			Edge.Transparency = Glass and 0.92 or 0
+		end)
+
+		return Frame
+	end
+
+	local IconButton = function(parent, name, size, callback)
+		local Button = New("TextButton", {
+			Name = name,
+			AutoButtonColor = false,
+			BackgroundColor3 = White,
+			BackgroundTransparency = 1,
+			BorderSizePixel = 0,
+			Size = UDim2.fromOffset(32, 32),
+			Text = "",
+		}, parent)
+
+		Corner(Button, UDim.new(1, 0))
+		Button.MouseEnter:Connect(function()
+			Tween(Button, EaseFast, { BackgroundTransparency = 0.9 })
+		end)
+		Button.MouseLeave:Connect(function()
+			Tween(Button, EaseFast, { BackgroundTransparency = 1 })
+		end)
+		Button.MouseButton1Click:Connect(callback)
+
+		return Button, Icon(Button, name, size)
+	end
+
+	-- a round icon that starts and pauses, in the menu's gradient
+	local PlayButton = function(parent, size)
+		local Button = New("TextButton", {
+			Name = "Play",
+			AutoButtonColor = false,
+			BackgroundColor3 = White,
+			BorderSizePixel = 0,
+			Size = UDim2.fromOffset(size, size),
+			Text = "",
+		}, parent)
+		local Gradient = New("UIGradient", { Rotation = 20 }, Button)
+
+		Corner(Button, UDim.new(1, 0))
+		Button.MouseButton1Click:Connect(Toggle)
+		Painter(function()
+			Gradient.Color = Kit.AccentGradient()
+		end)
+
+		return Button, Icon(Button, "play", size * 0.46)
+	end
+
+	-- change(value, done): done is false while the knob is held
+	local Bar = function(parent, change)
+		local Hit = New("TextButton", {
+			Name = "Bar",
+			AutoButtonColor = false,
+			BackgroundTransparency = 1,
+			Text = "",
+		}, parent)
+		local Track = New("Frame", {
+			AnchorPoint = Vector2.new(0, 0.5),
+			BackgroundColor3 = White,
+			BackgroundTransparency = 0.9,
+			BorderSizePixel = 0,
+			Position = UDim2.fromScale(0, 0.5),
+			Size = UDim2.new(1, 0, 0, 6),
+		}, Hit)
+		local Fill = New("Frame", { BackgroundColor3 = White, BorderSizePixel = 0, Size = UDim2.fromScale(0, 1) }, Track)
+		local Gradient = New("UIGradient", {}, Fill)
+		local Knob = New("Frame", {
+			AnchorPoint = Vector2.new(0.5, 0.5),
+			BackgroundColor3 = White,
+			BorderSizePixel = 0,
+			Position = UDim2.fromScale(0, 0.5),
+			Size = UDim2.fromOffset(14, 14),
+			ZIndex = 2,
+		}, Track)
+		local Self = { Frame = Hit, Held = false, Value = 0 }
+
+		Knob:SetAttribute("ThemeFixed", true)
+		Corner(Track, UDim.new(1, 0))
+		Corner(Fill, UDim.new(1, 0))
+		Corner(Knob, UDim.new(1, 0))
+		Painter(function()
+			Gradient.Color = Kit.AccentGradient()
+		end)
+
+		Self.Set = function(value)
+			Self.Value = math.clamp(value, 0, 1)
+			Fill.Size = UDim2.fromScale(Self.Value, 1)
+			Knob.Position = UDim2.fromScale(Self.Value, 0.5)
+		end
+
+		local Drag = function(input, done)
+			Self.Set((input.Position.X - Track.AbsolutePosition.X) / math.max(1, Track.AbsoluteSize.X))
+			change(Self.Value, done)
+		end
+
+		local Press = function(input)
+			return input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch
+		end
+
+		Hit.InputBegan:Connect(function(input)
+			if Press(input) then
+				Self.Held = true
+				Drag(input, false)
+			end
+		end)
+		Link(UserInputService.InputChanged:Connect(function(input)
+			if Self.Held and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+				Drag(input, false)
+			end
+		end))
+		Link(UserInputService.InputEnded:Connect(function(input)
+			if Self.Held and Press(input) then
+				Drag(input, true)
+				Self.Held = false
+			end
+		end))
+
+		return Self
+	end
+
+	local Scroller = function(parent)
+		return New("ScrollingFrame", {
+			AutomaticCanvasSize = Enum.AutomaticSize.Y,
+			BackgroundTransparency = 1,
+			BorderSizePixel = 0,
+			CanvasSize = UDim2.new(),
+			ElasticBehavior = Enum.ElasticBehavior.Never,
+			ScrollBarImageColor3 = White,
+			ScrollBarImageTransparency = 0.8,
+			ScrollBarThickness = 3,
+			ScrollingDirection = Enum.ScrollingDirection.Y,
+		}, parent)
+	end
+
+	local Minutes = function(time)
+		time = math.max(0, math.floor(time))
+
+		return string.format("%d:%02d", time // 60, time % 60)
+	end
+
+	local Cover = function(parent, size, radius)
+		local Box = New("Frame", { Name = "Cover", BackgroundColor3 = White, BorderSizePixel = 0, Size = UDim2.fromOffset(size, size) }, parent)
+		local Gradient = New("UIGradient", { Rotation = 45 }, Box)
+		local Note = New("ImageLabel", {
+			AnchorPoint = Vector2.new(0.5, 0.5),
+			BackgroundTransparency = 1,
+			Image = Kit.Note,
+			Position = UDim2.fromScale(0.5, 0.5),
+			Size = UDim2.fromScale(0.42, 0.42),
+		}, Box)
+		local Picture = New("ImageLabel", {
+			BackgroundTransparency = 1,
+			ScaleType = Enum.ScaleType.Crop,
+			Size = UDim2.fromScale(1, 1),
+			ZIndex = 2,
+		}, Box)
+
+		Note:SetAttribute("ThemeFixed", true)
+		Picture:SetAttribute("ThemeFixed", true)
+		Corner(Box, UDim.new(0, radius))
+		Corner(Picture, UDim.new(0, radius))
+		Painter(function()
+			Gradient.Color = Kit.AccentGradient()
+		end)
+
+		return Box, function(song)
+			Picture.Image = song and song.Cover or ""
+			Note.Visible = not (song and song.Cover)
+		end
+	end
+
+	-- player card
+	local Now = Card("Now", Host)
+	local NowCover, SetCover = Cover(Now, 96, 12)
+	local NowTitle = Line(Now, "Title", Kit.TitleFont, 21, 26)
+	local NowArtist = Line(Now, "Artist", Kit.TextFont, 15, 20)
+	local NowTime = Line(Now, "Time", Kit.TextFont, 14, 18)
+	local NowLength = Line(Now, "Length", Kit.TextFont, 14, 18)
+	local Controls = New("Frame", { Name = "Controls", BackgroundTransparency = 1 }, Now)
+
+	NowCover.Position = UDim2.fromOffset(Pad, Pad)
+	NowTitle.Position = UDim2.fromOffset(124, 13)
+	NowTitle.Size = UDim2.new(1, -124 - Pad, 0, 26)
+	NowArtist.Position = UDim2.fromOffset(124, 38)
+	NowArtist.Size = UDim2.new(1, -124 - Pad, 0, 20)
+	NowTime.Position = UDim2.fromOffset(124, 60)
+	NowTime.Size = UDim2.fromOffset(40, 18)
+	NowLength.AnchorPoint = Vector2.new(1, 0)
+	NowLength.Position = UDim2.new(1, -Pad, 0, 60)
+	NowLength.Size = UDim2.fromOffset(40, 18)
+	NowLength.TextXAlignment = Enum.TextXAlignment.Right
+	Controls.Position = UDim2.fromOffset(118, 80)
+	Controls.Size = UDim2.new(1, -118 - Pad, 0, 36)
+	New("UIListLayout", {
+		FillDirection = Enum.FillDirection.Horizontal,
+		Padding = UDim.new(0, 4),
+		SortOrder = Enum.SortOrder.LayoutOrder,
+		VerticalAlignment = Enum.VerticalAlignment.Center,
+	}, Controls)
+
+	local SeekBar = Bar(Now, function(value, done)
+		if done and Sound then
+			Seek(value * Sound.TimeLength)
+		end
+	end)
+
+	SeekBar.Frame.Position = UDim2.fromOffset(166, 60)
+	SeekBar.Frame.Size = UDim2.new(1, -166 - Pad - 42, 0, 18)
+
+	local Switch = function(name, key, order)
+		local Button, Image = IconButton(Controls, name, 17, function() end)
+
+		Button.LayoutOrder = order
+
+		local Paint = function()
+			local On = Setting(key, false)
+
+			Image.ImageColor3 = On and Accent():Lerp(White, 0.3) or White
+			Image.ImageTransparency = On and 0 or 0.5
+		end
+
+		Button.MouseButton1Click:Connect(function()
+			Save:Set(key, not Setting(key, false))
+			Paint()
+		end)
+		Painter(Paint)
+	end
+
+	local BackButton = IconButton(Controls, "back", 17, function()
+		Step(-1)
+	end)
+	local MainButton, MainIcon = PlayButton(Controls, 36)
+	local NextButton = IconButton(Controls, "next", 17, function()
+		Step(1)
+	end)
+
+	BackButton.LayoutOrder, MainButton.LayoutOrder, NextButton.LayoutOrder = 1, 2, 3
+	Switch("shuffle", "MusicShuffle", 4)
+	Switch("repeat", "MusicRepeat", 5)
+
+	local VolumeBox = New("Frame", { BackgroundTransparency = 1, LayoutOrder = 6, Size = UDim2.fromOffset(130, 32) }, Controls)
+	local VolumeIcon = Icon(VolumeBox, "volume", 17)
+	local VolumeBar = Bar(VolumeBox, function(value, done)
+		if Sound then
+			Sound.Volume = value
+		end
+
+		if done then
+			Save:Set("MusicVolume", math.round(value * 100))
+		end
+	end)
+
+	VolumeIcon.Position = UDim2.new(0, 18, 0.5, 0)
+	VolumeIcon.ImageTransparency = 0.4
+	VolumeBar.Frame.Position = UDim2.fromOffset(38, 0)
+	VolumeBar.Frame.Size = UDim2.new(1, -46, 1, 0)
+	VolumeBar.Set(Setting("MusicVolume", 50) / 100)
+
+	-- song list
+	local ListCard = Card("Songs", Host)
+	local SearchBox = New("TextBox", {
+		Name = "Search",
+		BackgroundColor3 = White,
+		BackgroundTransparency = 0.94,
+		BorderSizePixel = 0,
+		ClearTextOnFocus = false,
+		FontFace = Kit.TextFont,
+		PlaceholderText = "Search songs",
+		Position = UDim2.fromOffset(10, 10),
+		Size = UDim2.new(1, -56, 0, 32),
+		Text = "",
+		TextSize = 15,
+		TextXAlignment = Enum.TextXAlignment.Left,
+	}, ListCard)
+	local RowList = Scroller(ListCard)
+	local ListHint = New("TextLabel", {
+		Name = "Hint",
+		BackgroundTransparency = 1,
+		FontFace = Kit.TextFont,
+		Position = UDim2.fromOffset(16, 54),
+		Size = UDim2.new(1, -32, 1, -70),
+		Text = "",
+		TextSize = 15,
+		TextWrapped = true,
+	}, ListCard)
+	local Rows = {}
+
+	Corner(SearchBox)
+	New("UIPadding", { PaddingLeft = UDim.new(0, 12), PaddingRight = UDim.new(0, 12) }, SearchBox)
+	RowList.Position = UDim2.fromOffset(6, 50)
+	RowList.Size = UDim2.new(1, -12, 1, -56)
+	New("UIListLayout", { Padding = UDim.new(0, 2), SortOrder = Enum.SortOrder.LayoutOrder }, RowList)
+
+	local Filter = function()
+		local Query = string.lower(SearchBox.Text)
+		local Any = false
+
+		for song, row in Rows do
+			local Text = string.lower(song.Title .. " " .. (song.Artist or "") .. " " .. song.Name)
+
+			row.Button.Visible = string.find(Text, Query, 1, true) ~= nil
+			Any = Any or row.Button.Visible
+		end
+
+		ListHint.Visible = not Any
+		ListHint.Text = #Songs == 0 and "Put MP3, OGG or WAV files in your executor's workspace folder, under " .. Folder .. ", then press refresh." or "No song matches."
+	end
+
+	Ui.PaintRow = function(song)
+		local Row = Rows[song]
+
+		if not Row then
+			return
+		end
+
+		local On = Song == song
+
+		Row.Title.Text = song.Title
+		Row.Artist.Text = song.Artist or "Unknown artist"
+		Row.Title.TextColor3 = On and White or Theme.GetPalette().Text
+		Row.Button.BackgroundColor3 = On and Accent() or White
+		Row.Button.BackgroundTransparency = On and 0.8 or 1
+		Row.Edge.Color = Accent()
+		Row.Edge.Transparency = On and 0.5 or 1
+		Row.SetCover(song)
+	end
+
+	local FillSongs = function()
+		for _, row in Rows do
+			row.Button:Destroy()
+		end
+
+		table.clear(Rows)
+
+		for index, song in Songs do
+			local Button = New("TextButton", {
+				Name = "Song",
+				AutoButtonColor = false,
+				BorderSizePixel = 0,
+				LayoutOrder = index,
+				Size = UDim2.new(1, -4, 0, 46),
+				Text = "",
+			}, RowList)
+			local Row = { Button = Button, Edge = Stroke(Button, 1) }
+			local Box
+
+			Corner(Button)
+			-- a list of plain notes, not Cover(): its painter would outlive the row
+			Box = New("ImageLabel", {
+				BackgroundColor3 = White,
+				BackgroundTransparency = 0.92,
+				BorderSizePixel = 0,
+				Position = UDim2.fromOffset(7, 6),
+				ScaleType = Enum.ScaleType.Crop,
+				Size = UDim2.fromOffset(34, 34),
+			}, Button)
+			Box:SetAttribute("ThemeFixed", true)
+			Corner(Box, UDim.new(0, 8))
+
+			local Note = New("ImageLabel", {
+				AnchorPoint = Vector2.new(0.5, 0.5),
+				BackgroundTransparency = 1,
+				Image = Kit.Note,
+				ImageTransparency = 0.45,
+				Position = UDim2.fromScale(0.5, 0.5),
+				Size = UDim2.fromOffset(16, 16),
+			}, Box)
+			Note:SetAttribute("ThemeFixed", true)
+
+			Row.SetCover = function(from)
+				Box.Image = from.Cover or ""
+				Note.Visible = not from.Cover
+			end
+			Row.Title = Line(Button, "Title", Kit.TitleFont, 15, 19)
+			Row.Artist = Line(Button, "Artist", Kit.TextFont, 13, 17)
+			Row.Title.Position = UDim2.fromOffset(50, 5)
+			Row.Title.Size = UDim2.new(1, -58, 0, 19)
+			Row.Artist.Position = UDim2.fromOffset(50, 23)
+			Row.Artist.Size = UDim2.new(1, -58, 0, 17)
+			Quiet(Row.Artist)
+			Rows[song] = Row
+			Button.MouseEnter:Connect(function()
+				if Song ~= song then
+					Tween(Button, EaseFast, { BackgroundTransparency = 0.95 })
+				end
+			end)
+			Button.MouseLeave:Connect(function()
+				if Song ~= song then
+					Tween(Button, EaseFast, { BackgroundTransparency = 1 })
+				end
+			end)
+			Button.MouseButton1Click:Connect(function()
+				if Song == song and Sound then
+					Toggle()
+				else
+					Play(song)
+				end
+			end)
+			Ui.PaintRow(song)
+		end
+
+		Filter()
+	end
+
+	local RefreshButton, RefreshIcon = IconButton(ListCard, "refresh", 16, function()
+		ScanFolder()
+		FillSongs()
+	end)
+
+	RefreshButton.AnchorPoint = Vector2.new(1, 0)
+	RefreshButton.Position = UDim2.new(1, -10, 0, 10)
+	RefreshIcon.ImageTransparency = 0.3
+	SearchBox:GetPropertyChangedSignal("Text"):Connect(Filter)
+
+	-- lyric list
+	local LyricCard = Card("Lyrics", Host)
+	local LyricList = Scroller(LyricCard)
+	local LyricHint = New("TextLabel", {
+		Name = "Hint",
+		BackgroundTransparency = 1,
+		FontFace = Kit.TextFont,
+		Position = UDim2.fromOffset(16, 0),
+		Size = UDim2.new(1, -32, 1, 0),
+		TextSize = 15,
+		TextWrapped = true,
+	}, LyricCard)
+	local LyricRows, LyricRow = {}, 0
+
+	LyricList.Position = UDim2.fromOffset(6, 8)
+	LyricList.Size = UDim2.new(1, -12, 1, -16)
+	New("UIListLayout", { Padding = UDim.new(0, 2), SortOrder = Enum.SortOrder.LayoutOrder }, LyricList)
+
+	local PaintLyricRow = function(index)
+		local Row = LyricRows[index]
+
+		if Row then
+			local On = index == LyricRow
+
+			Tween(Row, EaseSmooth, {
+				TextColor3 = On and Accent():Lerp(White, 0.4) or Color3.fromRGB(255, 240, 240),
+				TextTransparency = On and 0 or 0.5,
+			})
+		end
+	end
+
+	Ui.FillLyrics = function()
+		for _, row in LyricRows do
+			row:Destroy()
+		end
+
+		table.clear(LyricRows)
+		LyricRow = 0
+		LyricList.CanvasPosition = Vector2.zero
+		LyricHint.Text = LyricStatus or ""
+		LyricHint.Visible = #Lines == 0
+
+		for index, line in Lines do
+			if line.Text == "" then
+				continue
+			end
+
+			local Row = New("TextButton", {
+				Name = "Line",
+				AutoButtonColor = false,
+				AutomaticSize = Enum.AutomaticSize.Y,
+				BackgroundTransparency = 1,
+				FontFace = Kit.TitleFont,
+				LayoutOrder = index,
+				Size = UDim2.new(1, -6, 0, 26),
+				Text = line.Text,
+				TextColor3 = Color3.fromRGB(255, 240, 240),
+				TextSize = 16,
+				TextTransparency = 0.5,
+				TextWrapped = true,
+				TextXAlignment = Enum.TextXAlignment.Left,
+			}, LyricList)
+
+			New("UIPadding", { PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 6) }, Row)
+			Row:SetAttribute("ThemeFixed", true)
+			Row.MouseButton1Click:Connect(function()
+				Seek(line.Time + (Song and Song.Offset or 0))
+			end)
+			LyricRows[index] = Row
+		end
+	end
+
+	local FollowLyrics = function()
+		local Last = LyricRow
+
+		LyricRow = Shown
+		PaintLyricRow(Last)
+		PaintLyricRow(LyricRow)
+
+		local Row = LyricRows[LyricRow]
+
+		if Row and Kit.IsShown() then
+			local Scale = Kit.LayoutScale(LyricList)
+			local Y = LyricList.CanvasPosition.Y + (Row.AbsolutePosition.Y - LyricList.AbsolutePosition.Y)
+
+			-- CanvasPosition is in real pixels, as AbsolutePosition is
+			Tween(LyricList, EaseSmooth, {
+				CanvasPosition = Vector2.new(0, math.max(0, Y - LyricList.AbsoluteSize.Y * 0.4 + 13 * Scale)),
+			})
+		end
+	end
+
+	-- options
+	local Options = Card("Options", Host)
+	local OptionLabel = function(text, y)
+		local Label = Line(Options, "Label", Kit.TitleFont, 16, 32)
+
+		Label.Position = UDim2.fromOffset(Pad, y)
+		Label.Size = UDim2.new(0.42, -Pad, 0, 32)
+		Label.Text = text
+		Painter(function()
+			Label.TextColor3 = Theme.GetPalette().Text
+		end)
+	end
+
+	-- choices: { { shown text, value }, ... }
+	local Choice = function(text, y, key, default, choices, changed)
+		OptionLabel(text, y)
+
+		for index, choice in choices do
+			local Button = New("TextButton", {
+				AutoButtonColor = false,
+				BorderSizePixel = 0,
+				FontFace = Kit.TitleFont,
+				Position = UDim2.new(0.42 + 0.58 * (index - 1) / #choices, index > 1 and 3 or 0, 0, y + 1),
+				Size = UDim2.new(0.58 / #choices, index == #choices and -Pad - 3 or -3, 0, 30),
+				Text = choice[1],
+				TextSize = 15,
+			}, Options)
+			local Edge = Stroke(Button)
+
+			Corner(Button, UDim.new(1, 0))
+			Button:SetAttribute("ThemeFixed", true)
+			Edge:SetAttribute("ThemeFixed", true)
+			Painter(function()
+				local On = Setting(key, default) == choice[2]
+
+				Button.BackgroundColor3 = On and Accent() or White
+				Button.BackgroundTransparency = On and 0.75 or 0.95
+				Button.TextColor3 = White
+				Button.TextTransparency = On and 0 or 0.4
+				Edge.Color = On and Accent() or White
+				Edge.Transparency = On and 0.4 or 0.92
+			end)
+			Button.MouseButton1Click:Connect(function()
+				Save:Set(key, choice[2])
+				Ui.Repaint()
+				changed()
+			end)
+		end
+	end
+
+	local Slider = function(text, y, from, to, step, show, change)
+		OptionLabel(text, y)
+
+		local Value = Line(Options, "Value", Kit.TextFont, 15, 32)
+		local Rounded = function(share)
+			return math.round((from + (to - from) * share) / step) * step
+		end
+		local Self = Bar(Options, function(share, done)
+			Value.Text = show(Rounded(share))
+			change(Rounded(share), done)
+		end)
+
+		Self.Frame.Position = UDim2.new(0.42, 0, 0, y)
+		Self.Frame.Size = UDim2.new(0.58, -Pad - 66, 0, 32)
+		Value.AnchorPoint = Vector2.new(1, 0)
+		Value.Position = UDim2.new(1, -Pad, 0, y)
+		Value.Size = UDim2.fromOffset(60, 32)
+		Value.TextXAlignment = Enum.TextXAlignment.Right
+		Quiet(Value)
+
+		return function(value)
+			Self.Set((value - from) / (to - from))
+			Value.Text = show(value)
+		end
+	end
+
+	Choice("Lyrics", 10, "MusicDisplay", "3D", { { "3D", "3D" }, { "Screen", "Screen" }, { "Off", "Off" } }, function()
+		World.Clear()
+		Shown = 0
+	end)
+
+	local ShowSize = Slider("3D Text Size", 46, 50, 200, 5, function(value)
+		return value .. "%"
+	end, function(value, done)
+		if done then
+			Save:Set("MusicSize", value)
+			-- the line that is up comes back in the new size
+			World.Clear()
+			Shown = 0
+		end
+	end)
+
+	local ShowOffset = Slider("Lyric Delay", 82, -5, 5, 0.1, function(value)
+		return string.format("%+.1f s", value)
+	end, function(value, done)
+		if not Song then
+			return
+		end
+
+		Song.Offset = value
+
+		if done then
+			Memo(Song).Offset = value
+			WriteMemory()
+		end
+	end)
+
+	Choice("Mini Player", 118, "MusicMini", true, { { "On", true }, { "Off", false } }, function()
+		Ui.SyncMini()
+	end)
+	ShowSize(Setting("MusicSize", 100))
+	ShowOffset(0)
+
+	local Arrange = function()
+		local Width = Kit.LayoutOffset(Host, Host.AbsoluteSize.X)
+
+		if Width < 1 then
+			return
+		end
+
+		local Wide = Width >= 480
+		local Half = Wide and (Width - Gap) / 2 or Width
+		local ListHeight = 264
+
+		Now.Size = UDim2.new(1, 0, 0, 124)
+		ListCard.Position = UDim2.fromOffset(0, 124 + Gap)
+		ListCard.Size = UDim2.fromOffset(Half, ListHeight)
+		LyricCard.Position = UDim2.fromOffset(Wide and Half + Gap or 0, 124 + Gap + (Wide and 0 or ListHeight + Gap))
+		LyricCard.Size = UDim2.fromOffset(Half, ListHeight)
+
+		local Below = 124 + Gap + (ListHeight + Gap) * (Wide and 1 or 2)
+
+		Options.Position = UDim2.fromOffset(0, Below)
+		Options.Size = UDim2.new(1, 0, 0, 160)
+		-- a narrow page has no room for the volume beside the buttons
+		VolumeBox.Visible = Width >= 430
+		Kit.SetHeight(Below + 160)
+	end
+
+	----------------------------------------------------------------------------------------------------------
+	-- Mini player: shows while the menu is closed and a song is loaded. Drag it by any empty spot.
+	----------------------------------------------------------------------------------------------------------
+
+	local MiniGui = New("ScreenGui", {
+		Name = "Mini",
+		DisplayOrder = 995,
+		Enabled = false,
+		IgnoreGuiInset = true,
+		ResetOnSpawn = false,
+		ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+	}, Root)
+	local Mini = New("Frame", {
+		Name = "Card",
+		Active = true,
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		BorderSizePixel = 0,
+		Position = UDim2.fromScale(Setting("MusicMiniX", 0.12), Setting("MusicMiniY", 0.62)),
+		Size = UDim2.fromOffset(292, 66),
+	}, MiniGui)
+	local MiniEdge = Stroke(Mini)
+	local MiniCover, SetMiniCover = Cover(Mini, 46, 10)
+	local MiniTitle = Line(Mini, "Title", Kit.TitleFont, 15, 19)
+	local MiniArtist = Line(Mini, "Artist", Kit.TextFont, 13, 17)
+	local MiniTrack = New("Frame", {
+		BackgroundColor3 = White,
+		BackgroundTransparency = 0.88,
+		BorderSizePixel = 0,
+		Position = UDim2.fromOffset(66, 52),
+		Size = UDim2.new(1, -78, 0, 3),
+	}, Mini)
+	local MiniFill = New("Frame", { BackgroundColor3 = White, BorderSizePixel = 0, Size = UDim2.fromScale(0, 1) }, MiniTrack)
+	local MiniGradient = New("UIGradient", {}, MiniFill)
+	local MiniPlay, MiniIcon = PlayButton(Mini, 30)
+	local MiniNext = IconButton(Mini, "next", 14, function()
+		Step(1)
+	end)
+
+	Corner(Mini, UDim.new(0, 14))
+	Corner(MiniTrack, UDim.new(1, 0))
+	Corner(MiniFill, UDim.new(1, 0))
+	Theme.AttachScale(Mini)
+	MiniCover.Position = UDim2.fromOffset(10, 10)
+	MiniTitle.Position = UDim2.fromOffset(66, 9)
+	MiniTitle.Size = UDim2.new(1, -146, 0, 19)
+	MiniArtist.Position = UDim2.fromOffset(66, 28)
+	MiniArtist.Size = UDim2.new(1, -146, 0, 17)
+	MiniPlay.Position = UDim2.new(1, -74, 0, 12)
+	MiniNext.Position = UDim2.new(1, -40, 0, 11)
+	Painter(function()
+		local Palette = Theme.GetPalette()
+
+		Mini.BackgroundColor3 = Palette.Popover or Palette.Chip
+		Mini.BackgroundTransparency = Theme.Transparency(0.08)
+		MiniEdge.Color = Theme.IsGlass() and White or Palette.SectionStroke
+		MiniEdge.Transparency = Theme.IsGlass() and 0.9 or 0
+		MiniTitle.TextColor3 = Palette.Text
+		MiniGradient.Color = Kit.AccentGradient()
+		Quiet(MiniArtist)
+	end)
+
+	local Grab = nil
+
+	Mini.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			Grab = { At = input.Position, From = Mini.Position }
+		end
+	end)
+	Link(UserInputService.InputChanged:Connect(function(input)
+		if Grab and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+			local View = MiniGui.AbsoluteSize
+			local Moved = input.Position - Grab.At
+
+			Mini.Position = UDim2.fromScale(math.clamp(Grab.From.X.Scale + Moved.X / View.X, 0.03, 0.97), math.clamp(Grab.From.Y.Scale + Moved.Y / View.Y, 0.03, 0.97))
+		end
+	end))
+	Link(UserInputService.InputEnded:Connect(function(input)
+		if Grab and (input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch) then
+			Grab = nil
+			Save:Set("MusicMiniX", Mini.Position.X.Scale)
+			Save:Set("MusicMiniY", Mini.Position.Y.Scale)
+		end
+	end))
+
+	Ui.SyncMini = function()
+		MiniGui.Enabled = Setting("MusicMini", true) and Song ~= nil and not Kit.IsOpen()
+	end
+
+	----------------------------------------------------------------------------------------------------------
+
+	local Marked = nil
+
+	Ui.PaintSong = function()
+		local Palette = Theme.GetPalette()
+
+		NowTitle.Text = Song and Song.Title or "Nothing is playing"
+		NowArtist.Text = Song and (Song.Artist or "Unknown artist") or "Pick a song from your folder."
+		NowTitle.TextColor3 = Palette.Text
+		MiniTitle.Text = NowTitle.Text
+		MiniArtist.Text = NowArtist.Text
+		Quiet(NowArtist)
+		Quiet(NowTime)
+		Quiet(NowLength)
+		SetCover(Song)
+		SetMiniCover(Song)
+		ShowOffset(Song and Song.Offset or 0)
+
+		local Last = Marked
+
+		Marked = Song
+
+		if Last then
+			Ui.PaintRow(Last)
+		end
+
+		if Song then
+			Ui.PaintRow(Song)
+		end
+
+		Ui.SyncMini()
+	end
+
+	Ui.Repaint = function()
+		for _, paint in Painters do
+			paint()
+		end
+
+		for _, song in Songs do
+			Ui.PaintRow(song)
+		end
+
+		PaintLyricRow(LyricRow)
+		Ui.PaintSong()
+	end
+
+	Painter(function()
+		local Palette = Theme.GetPalette()
+
+		SearchBox.TextColor3 = Palette.Text
+		SearchBox.PlaceholderColor3 = Palette.Muted
+		Quiet(ListHint)
+		Quiet(LyricHint)
+	end)
+
+	local Playing, SecondShown = nil, nil
+
+	local Frame = function(delta)
+		local Loaded = Sound and Sound.IsLoaded
+		local Active = Loaded and Sound.IsPlaying or false
+
+		if Playing ~= Active then
+			Playing = Active
+			SetIcon(MainIcon, Active and "pause" or "play")
+			SetIcon(MiniIcon, Active and "pause" or "play")
+		end
+
+		if Loaded then
+			-- TimePosition moves in uneven jumps, so a clock runs beside it and is pulled to it
+			local At = Sound.TimePosition
+
+			if Active then
+				Clock += delta
+			end
+
+			local Off = At - Clock
+
+			Clock = (not Active or math.abs(Off) > 0.2) and At or Clock + Off * math.min(1, delta * 4)
+		else
+			Clock = 0
+		end
+
+		local Length = Loaded and Sound.TimeLength or 0
+		local Second = math.floor(Clock) + Length * 10000
+
+		if SecondShown ~= Second then
+			SecondShown = Second
+			NowTime.Text = Minutes(Clock)
+			NowLength.Text = Minutes(Length)
+			MiniFill.Size = UDim2.fromScale(Length > 0 and math.clamp(Clock / Length, 0, 1) or 0, 1)
+		end
+
+		if not SeekBar.Held and Kit.IsShown() then
+			SeekBar.Set(Length > 0 and Clock / Length or 0)
+		end
+
+		local Now_ = Clock - (Song and Song.Offset or 0)
+		local At = Core.LineAt(Lines, Now_ + 0.06)
+		local Mode = Display()
+
+		if At ~= Shown then
+			Shown = At
+
+			if Mode == "3D" then
+				local Current = Lines[At]
+
+				if Current then
+					World.ShowLine(Current)
+				else
+					World.Release()
+				end
+			end
+
+			FollowLyrics()
+		end
+
+		World.Step(Now_)
+		Flat.Enabled = Mode == "Screen" and #Lines > 0
+
+		if Flat.Enabled then
+			PaintFlat(Now_)
+		end
+	end
+
+	-- after the camera has moved, or the first frame of a line would sit where the view was
+	Link(RunService.RenderStepped:Connect(Frame))
+	Link(Host:GetPropertyChangedSignal("AbsoluteSize"):Connect(Arrange))
+	Link(Kit.Listen(Ui.Repaint))
+	Link(Kit.OnOpenChanged(Ui.SyncMini))
+
+	local Destroy = function()
+		if Closed then
+			return
+		end
+
+		Closed = true
+		Ticket += 1
+
+		for _, connection in Links do
+			connection:Disconnect()
+		end
+
+		DropSound()
+		World.Clear()
+		Root:Destroy()
+
+		if Genv.__NativeMusicStop == Ui.Destroy then
+			Genv.__NativeMusicStop = nil
+		end
+	end
+
+	Ui.Destroy = Destroy
+	Genv.__NativeMusicStop = Destroy
+
+	ScanFolder()
+	FillSongs()
+	Ui.FillLyrics()
+	Ui.PaintSong()
+	Arrange()
+
+	return Destroy
+end
+
+return { Core = Core, Start = Start }

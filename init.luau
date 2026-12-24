@@ -68,6 +68,7 @@ return LPH_JIT_MAX(function()
 		CreateWindow CreateTab CreateSection CreateSectionOption CreateLabel
 		CreateButton CreateToggle CreateSlider CreateInput CreateReadout CreateColorPicker CreateDropdown
 		CreateDropdownOption CreateMiniDropdown CreatePicker CreateGrid CreateMode CreateNotification CreateSeparator CreateParagraph
+		CreateMusic MUSIC player songs mp3 lyrics 3D lrc LRCLIB mini player
 		CreateHome HOME dashboard live cards stats switched on chips Refresh 3D dock avatar HideGameUi Flat
 		CreateKeySystem KEY SYSTEM key gate Check OnSuccess OnClose SetStatus Launch Linkvertise Lootlabs Discord Site Buy Mascot Nate
 		SetText SetState SetValue SetSelected SetVisible SetHeader SetDescription
@@ -177,6 +178,7 @@ return LPH_JIT_MAX(function()
 		      Tab.Sections[]
 
 		      Home    = Tab:CreateHome({ Cards })    live cards in place of rows (see HOME)
+		    Music = Window:CreateMusic()             the Music tab (see MUSIC)
 		      Section = Tab:CreateSection(...)
 		        Section.SectionOptions[]         page sub-tabs (Fishing | Zone …)
 		        (Section has no methods - container only)
@@ -361,7 +363,7 @@ return LPH_JIT_MAX(function()
 
 		CONFIG CreateWindow: Parent?, BrandText?, VersionText?, OnSettingsClick? / SettingsCallback?,
 		                     OnCloseClick?, InlineDescriptions?, WindowScaleAnimation?,
-		                     HoverCursor?, ForceCursor?, Acrylic? / Blur?, PageSlide?
+		                     HoverCursor?, ForceCursor?, Acrylic? / Blur?, PageSlide?, Music?
 		  OnCloseClick(window)  The X in the top bar calls this when it is a function.
 		                        Without it, X minimizes like the minimize button (the
 		                        restore chip brings the window back). Nothing is destroyed.
@@ -387,6 +389,8 @@ return LPH_JIT_MAX(function()
                         hide the cursor even when unlocked. The lock itself is never
                         changed. Closing the window gives back the game's icon setting.
                         Several windows share one lease. false leaves the cursor alone.
+		  Music                 Default false. true adds the Music tab under the script's own
+		                        tabs. Same as calling Window:CreateMusic(). See MUSIC.
 		  Acrylic / Blur        Default true. false: this window never blurs the world
 		                        behind it. Window:SetAcrylic(bool) changes it later.
 		                        The player's Settings > Acrylic switch (Library.SetAcrylic)
@@ -471,6 +475,33 @@ return LPH_JIT_MAX(function()
 		  Buttons  { { Text, Callback }, ... } along the bottom of the card.
 
 		METHOD home:Refresh() - read every card now
+
+		================================================================
+		MUSIC (CreateMusic return)
+		================================================================
+
+		A Music tab: the player's own songs, with lyrics in time with the music, on the page and in
+		the 3D world. Turn it on with CreateWindow{ Music = true }, or call Window:CreateMusic() once.
+		It returns the tab, which always sits under the script's own tabs.
+
+		Songs are the MP3, OGG and WAV files in Native/Interface/Music, one folder for every script.
+		Lyrics come from <song name>.lrc in that folder. Without one, LRCLIB is asked by title, artist
+		and length, and the answer is saved as that file. Title, artist and cover are read from the
+		song's own tags the first time it plays, and kept in library.json.
+
+		3D lyrics hang in the world where the player was looking when the line began. They do not
+		follow: walk around them, or read them from behind. Words appear as they are sung. A wall in
+		the way brings them closer. Everything is under CoreGui, nothing is put in workspace.
+
+		The page and the player are Utility/Lyrics.luau in this library's repo. It is downloaded the
+		first time the tab is opened, so a script whose player never opens it only pays for the tab.
+		Push that file and Assets/music.png and Assets/musicicons.png together with this one. The
+		page needs getcustomasset, listfiles and the other file functions, and says so without them.
+
+		One copy plays at a time: opening the page in another script stops the first one.
+		Settings are saved in settings.json: MusicDisplay ("3D", "Screen", "Off"), MusicSize (50-200),
+		MusicVolume (0-100), MusicShuffle, MusicRepeat, MusicMini, MusicMiniX, MusicMiniY. The lyric
+		delay is kept per song.
 
 		================================================================
 		KEY SYSTEM (CreateKeySystem return)
@@ -1289,6 +1320,7 @@ return LPH_JIT_MAX(function()
 
 		CHANGELOG (one line per UI change)
 		----------------------------------
+		2026-12-25 - Music: a tab that plays the songs in Native/Interface/Music, with synced lyrics on the page, on the screen and in the 3D world, and a mini player while the menu is closed. Off unless CreateWindow gets Music = true (see MUSIC).
 		2026-12-24 - CreateKeySystem: the Discord and link icons load with getcustomasset from the repo's Assets, or from Roblox without it.
 		2026-12-24 - CreateKeySystem: a good key turns the button green while the panes slide apart and everything fades together, in 0.2 seconds. The panel used to swing edge on, which squashed it.
 		2026-12-24 - CreateKeySystem: Buy is gold text with a soft light in place of a gold button. Its panes are more solid than the window, so the world does not show through the text on low graphics. A status without a kind goes away after 5 seconds.
@@ -1448,6 +1480,8 @@ return LPH_JIT_MAX(function()
 		["75871011309830"] = true, -- Discord
 		["124316681458847"] = true, -- link
 		["nate"] = true, -- only in the repo, there is no Roblox copy to fall back to
+		["music"] = true, -- same
+		["musicicons"] = true, -- same
 	}
 	local AssetCache = {}
 	local AssetRepo = "https://raw.githubusercontent.com/Hosvile/NativeInterface/main/Assets/"
@@ -1575,6 +1609,14 @@ return LPH_JIT_MAX(function()
 		WatermarkCorner = true,
 		WindowW = true,
 		WindowH = true,
+		MusicDisplay = true,
+		MusicSize = true,
+		MusicVolume = true,
+		MusicShuffle = true,
+		MusicRepeat = true,
+		MusicMini = true,
+		MusicMiniX = true,
+		MusicMiniY = true,
 	}
 
 	Persist.WriteSave = function()
@@ -13902,6 +13944,10 @@ end
 
 		task.defer(Look.PlayWindowOpen)
 
+		if config.Music == true then
+			Object:CreateMusic()
+		end
+
 		return Object 
 	end
 
@@ -14656,7 +14702,10 @@ end
 		local Object = setmetatable({config = config}, self)
 		Object.__index = Object
 	
-		table.insert(self.Tabs, Object)
+		-- Music stays last, also in Home's dock
+		local Last = self.Tabs[#self.Tabs]
+
+		table.insert(self.Tabs, Last and Last.IsMusic and #self.Tabs or #self.Tabs + 1, Object)
 	
 		local Parent = self.References["ScrollingFrame"]
 	
@@ -16471,7 +16520,7 @@ end
 				-- tabs the script made after Home opened
 				for index, Tab in Window.Tabs do
 					if not DockHas[Tab] then
-						local Entry = MakeDockButton(DockTabs, index, Tab.config.Asset or ResolveAsset("rbxassetid://102270248923721"), Tab.config.Text or "Tab", function()
+						local Entry = MakeDockButton(DockTabs, Tab.IsMusic and 1000 or index, Tab.config.Asset or ResolveAsset("rbxassetid://102270248923721"), Tab.config.Text or "Tab", function()
 							if Tab ~= self then
 								Window:SearchNavigateTo({ Tab = Tab })
 							end
@@ -16579,6 +16628,137 @@ end
 		Object.Sync()
 
 		return Object
+	end
+
+	-- Music (2026-12-25): the tab only. The player is Utility/Lyrics.luau. See MUSIC in the header.
+	Library.CreateMusic = function(self)
+		local Tab = self:CreateTab({
+			Text = "Music",
+			Asset = ResolveAsset("rbxassetid://music"),
+			IsSelected = false,
+		})
+		local Object = Tab:CreateSection()
+		local Frame = Object.References["SectionFrame"]
+		local Canvas = self.References["CanvasGroup"]
+		local Stop = nil
+		local Asked = false
+
+		-- the script's own tabs come later, and go above it
+		Tab.IsMusic = true
+		Tab.References["Tab"].LayoutOrder = 1000
+		self.References["UIListLayout"].SortOrder = Enum.SortOrder.LayoutOrder
+		Object.References["Options"].Visible = false
+		Object.References["Actions"].Visible = false
+
+		-- 2px narrower than the section, which clips: the card outlines sit outside the cards
+		local Host = Helpers.New("Frame", {
+			Name = "Music",
+			BackgroundTransparency = 1,
+			Size = UDim2.new(1, -2, 0, 60),
+		}, Frame)
+		local Status = Helpers.Line(Host, "Status", Rows.ActionRowDescriptionFont, 16, 60)
+
+		Status.TextWrapped = true
+		Status.TextTruncate = Enum.TextTruncate.None
+		Helpers.Quiet(Status)
+
+		local SetHeight = function(height)
+			Host.Size = UDim2.new(1, -2, 0, height)
+			Frame.Size = UDim2.new(Frame.Size.X.Scale, Frame.Size.X.Offset, 0, height + 6)
+		end
+
+		local Open = function()
+			for _, need in {
+				{ "getcustomasset", getcustomasset },
+				{ "listfiles", listfiles },
+				{ "readfile", readfile },
+				{ "writefile", writefile },
+				{ "isfile", isfile },
+				{ "isfolder", isfolder },
+				{ "makefolder", makefolder },
+			} do
+				if type(need[2]) ~= "function" then
+					Status.Text = "Music needs an executor with " .. need[1] .. "."
+					return
+				end
+			end
+
+			Status.Text = "Loading the player."
+
+			local Ok, Result = pcall(function()
+				local Source = game:HttpGet("https://raw.githubusercontent.com/Hosvile/NativeInterface/main/Utility/Lyrics.luau")
+
+				return assert(loadstring(Source, "NativeMusic"))()
+			end)
+
+			if rawget(Object, "__Destroyed") or not Frame.Parent then
+				return
+			end
+
+			if Ok then
+				Ok, Result = pcall(Result.Start, {
+					New = Helpers.New,
+					Corner = Helpers.Corner,
+					Stroke = Helpers.Stroke,
+					Line = Helpers.Line,
+					Quiet = Helpers.Quiet,
+					SmoothTween = SmoothTween,
+					EaseFast = EaseFast,
+					EaseSmooth = EaseSmooth,
+					AccentColor = AccentColor,
+					AccentGradient = AccentGradient,
+					LayoutScale = LayoutScale,
+					LayoutOffset = LayoutOffset,
+					TitleFont = Rows.ActionRowTitleFont,
+					TextFont = Rows.ActionRowDescriptionFont,
+					Theme = Theme,
+					Save = Save,
+					Note = ResolveAsset("rbxassetid://music"),
+					Icons = ResolveAsset("rbxassetid://musicicons"),
+					Host = Host,
+					SetHeight = SetHeight,
+					IsOpen = function()
+						return Canvas.Visible and not self.WindowClosing
+					end,
+					IsShown = function()
+						return Canvas.Visible and Frame.Visible
+					end,
+					Listen = function(callback)
+						return { Disconnect = Theme.Listen(callback) }
+					end,
+					OnOpenChanged = function(callback)
+						return Library.OnWindowVisibilityChanged:Connect(callback)
+					end,
+				})
+			end
+
+			if Ok then
+				Stop = Result
+				Status:Destroy()
+			else
+				Asked = false -- opening the tab again tries again
+				Status.Text = "The player could not load. Open this tab again to retry. " .. tostring(Result)
+			end
+		end
+
+		-- the page is drawn by hand, like Home: shown without sub-tabs, and told when its tab is picked
+		Object.IsHome = true
+		Object.Sync = function()
+			if Tab.config.IsSelected and not Asked then
+				Asked = true
+				task.spawn(Open)
+			end
+		end
+		Object.CleanUp = function()
+			if Stop then
+				Stop()
+				Stop = nil
+			end
+		end
+
+		SetHeight(60)
+
+		return Tab
 	end
 
 	-- Key screen (2026-12-24): Home's 3D stage with a key field. See KEY SYSTEM in the header.
