@@ -494,7 +494,8 @@ return LPH_JIT_MAX(function()
 		  OnSuccess   function(key)   after the screen is gone
 		  OnClose     function()      the X, gate:Close(), or a second run replacing this screen
 		  Buttons     { { Text, Callback, Icon?, Color? }, ... } the links. None = a narrow empty wing.
-		              Color fills the button (Discord: Color3.fromRGB(88, 101, 242)).
+		              Color fills the button (Discord: Color3.fromRGB(88, 101, 242)). An Icon in AssetIds
+		              loads with getcustomasset when the executor has it.
 		  Site?       { Text, Callback } a quiet link under the brand
 		  Buy?        { Text, Callback } gold text at the top right, for "Buy a key?"
 		  Mascot?     true puts Nate from getnative.cc on the panel's top edge. He panics at a wrong key and
@@ -1288,6 +1289,7 @@ return LPH_JIT_MAX(function()
 
 		CHANGELOG (one line per UI change)
 		----------------------------------
+		2026-12-24 - CreateKeySystem: the Discord and link icons load with getcustomasset from the repo's Assets, or from Roblox without it.
 		2026-12-24 - CreateKeySystem: a good key turns the button green while the panes slide apart and everything fades together, in 0.2 seconds. The panel used to swing edge on, which squashed it.
 		2026-12-24 - CreateKeySystem: Buy is gold text with a soft light in place of a gold button. Its panes are more solid than the window, so the world does not show through the text on low graphics. A status without a kind goes away after 5 seconds.
 		2026-12-24 - CreateKeySystem: the avatar is behind the panel, so a big one cannot cover text. Site, Buy and Mascot are new, all off unless the script asks.
@@ -1443,6 +1445,8 @@ return LPH_JIT_MAX(function()
 		["75115213722716"] = true,
 		["90114693712989"] = true,
 		["78369572108119"] = true,
+		["75871011309830"] = true, -- Discord
+		["124316681458847"] = true, -- link
 		["nate"] = true, -- only in the repo, there is no Roblox copy to fall back to
 	}
 	local AssetCache = {}
@@ -16923,10 +16927,14 @@ end
 				Link.Icon = New("ImageLabel", {
 					AnchorPoint = Vector2.new(0, 0.5),
 					BackgroundTransparency = 1,
-					Image = spec.Icon,
 					Position = UDim2.new(0, 16, 0.5, 0),
 					Size = UDim2.fromOffset(20, 20),
 				}, Link.Button)
+
+				-- the first time it downloads, and the screen should not wait for that
+				task.spawn(function()
+					Link.Icon.Image = ResolveAsset(spec.Icon)
+				end)
 			end
 
 			Link.Label = Line(Link.Button, "Label", Rows.ActionRowTitleFont, 16, LinkHeight)
