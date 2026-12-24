@@ -69,7 +69,7 @@ return LPH_JIT_MAX(function()
 		CreateButton CreateToggle CreateSlider CreateInput CreateReadout CreateColorPicker CreateDropdown
 		CreateDropdownOption CreateMiniDropdown CreatePicker CreateGrid CreateMode CreateNotification CreateSeparator CreateParagraph
 		CreateHome HOME dashboard live cards stats switched on chips Refresh 3D dock avatar HideGameUi Flat
-		CreateKeySystem KEY SYSTEM key gate Check OnSuccess OnClose SetStatus Launch Linkvertise Lootlabs Discord
+		CreateKeySystem KEY SYSTEM key gate Check OnSuccess OnClose SetStatus Launch Linkvertise Lootlabs Discord Site Buy Mascot Nate
 		SetText SetState SetValue SetSelected SetVisible SetHeader SetDescription
 		SetAcrylic GetAcrylic SetBlur Acrylic Blur ACRYLIC
 		OnWindowVisibilityChanged OnSettingsClick
@@ -476,10 +476,12 @@ return LPH_JIT_MAX(function()
 		KEY SYSTEM (CreateKeySystem return)
 		================================================================
 
-		One glass panel on Home's stage, facing the camera: the avatar and greeting, a key
-		field with a button, and the links. It needs no window, so call it before CreateWindow.
-		It follows the saved theme, Transparency and Acrylic. A screen too small for it, or
-		Flat = true, gets it flat near the top without the avatar.
+		Two panes of the window's glass on a hinge, on Home's stage: the wall has the key field, the
+		wing has the links, and the avatar stands beside them, behind the glass, with a name plate. The field and the
+		buttons are the window's flat controls, standing a little off the glass. A good key swings
+		the panes open. It needs no window, so call it before
+		CreateWindow. It follows the saved theme, Transparency and Acrylic. A screen too small for
+		it, or Flat = true, gets it flat near the top without the avatar.
 
 		The library only draws it. The script decides what a good key is, what the links do and
 		whether a key is saved. A check in a script the player can read can be skipped, so keep
@@ -491,8 +493,13 @@ return LPH_JIT_MAX(function()
 		              key has the spaces around it removed and is never empty.
 		  OnSuccess   function(key)   after the screen is gone
 		  OnClose     function()      the X, gate:Close(), or a second run replacing this screen
-		  Buttons     { { Text, Callback, Icon?, Color? }, ... } the links. None = no links side.
+		  Buttons     { { Text, Callback, Icon?, Color? }, ... } the links. None = a narrow empty wing.
 		              Color fills the button (Discord: Color3.fromRGB(88, 101, 242)).
+		  Site?       { Text, Callback } a quiet link under the brand
+		  Buy?        { Text, Callback } a small gold button at the top right, for "Buy a key?"
+		  Mascot?     true puts Nate from getnative.cc on the panel's top edge. He reacts to the key and
+		              can be clicked, dragged and thrown, and wears his hat in December. His picture is
+		              Assets/nate.png in the repo. Without it, or without getcustomasset, he stays away.
 		  Parent?, BrandText? (rich text), Title?, Description?, PlaceholderText?, ButtonText?
 		  ("Launch"), ButtonsTitle? ("Get a key"), Key? (fills the field), HideGameUi?, Flat?
 
@@ -1280,7 +1287,9 @@ return LPH_JIT_MAX(function()
 
 		CHANGELOG (one line per UI change)
 		----------------------------------
-		2026-12-24 - CreateKeySystem is one panel, centered and facing the camera, with a smaller avatar inside it. Link buttons stand out more and take a Color.
+		2026-12-24 - CreateKeySystem: the avatar is behind the panel, so a big one cannot cover text. Site, Buy and Mascot are new, all off unless the script asks.
+		2026-12-24 - Home and the key screen turn toward the mouse. They turned away from it.
+		2026-12-24 - CreateKeySystem is two panes of the window's glass at a slight angle, with the window's flat controls, and it swings open on a good key. Link buttons take a Color. Home's stage sits further from the camera, so its text no longer wobbles far from the map's origin.
 		2026-12-24 - CreateKeySystem: a key screen on Home's 3D stage, before any window. The script supplies Check and the links. Home's stage is now Helpers.CreateStage, shared by both.
 		2026-12-24 - CreateHome's 3D panels are the window's glass: no dark layer over the world, one accent glow across the cards, and the Acrylic blur behind them. Acrylic can blur behind a tilted SurfaceGui panel.
 		2026-12-24 - CreateHome HideGameUi uses Roblox's own UI switch. Turning each gui's Enabled off is now only the fallback.
@@ -1431,6 +1440,7 @@ return LPH_JIT_MAX(function()
 		["75115213722716"] = true,
 		["90114693712989"] = true,
 		["78369572108119"] = true,
+		["nate"] = true, -- only in the repo, there is no Roblox copy to fall back to
 	}
 	local AssetCache = {}
 	local AssetRepo = "https://raw.githubusercontent.com/Hosvile/NativeInterface/main/Assets/"
@@ -1441,7 +1451,7 @@ return LPH_JIT_MAX(function()
 			return url
 		end
 
-		local id = string.match(url, "^rbxassetid://(%d+)$")
+		local id = string.match(url, "^rbxassetid://(%w+)$")
 
 		if not id or not AssetIds[id] then
 			return url
@@ -15429,8 +15439,9 @@ end
 		local New, Line = Helpers.New, Helpers.Line
 		local Pad = 16
 		local Sharp = 2 -- canvas pixels per design pixel, so tilted text stays crisp
+		local Reach = 8 -- studs to the panels: right at the camera, text wobbles far from the map's origin
 		local BindName = "NativeHome_" .. HttpService:GenerateGUID(false)
-		local Stage = { Open = false, Planes = {}, Sway = 1 } -- Sway: how far the panels swing with the mouse
+		local Stage = { Open = false, Planes = {} } -- Pose(deltaTime), when set, moves the planes before each frame
 		local HiddenGuis = {}
 		local Lean = Vector2.zero
 		local Rise = 0
@@ -15462,10 +15473,10 @@ end
 			Glow.Size = UDim2.fromScale(1.06, 1.04)
 			panel.Destroying:Connect(Blur.Destroy)
 
-			return function()
+			return function(isHidden)
 				local Palette = Theme.GetPalette()
 				local Glass = Theme.IsGlass()
-				local Blurred = Stage.Open and blurWanted()
+				local Blurred = Stage.Open and not isHidden and blurWanted()
 
 				Blur.SetEnabled(Blurred, not Blurred)
 				Shine.Enabled = Stage.Open
@@ -15501,7 +15512,9 @@ end
 			return Part
 		end
 
-		-- left and right are the screen edges to land on; near is how close the nearer edge comes
+		-- Left and Right are the screen edges to land on, their depths how far away each one is. Turn swings the
+		-- plane around its left edge. With Wall it is part of that plane instead: X and Top are its spot on the
+		-- wall and Lift how far it stands out, all in design pixels. A wall is made before what is on it.
 		Stage.MakePlane = function(plane)
 			plane.Part = MakePart()
 			plane.Gui = New("SurfaceGui", {
@@ -15592,7 +15605,7 @@ end
 		Stage.Hello, Stage.Who, Stage.Avatar, Stage.Floor = Hello, Who, Avatar, Floor
 
 		Stage.PaintScene = function()
-			PaintGreeting()
+			PaintGreeting(Stage.GreetingHidden)
 			Helpers.Quiet(Hello)
 			Who.TextColor3 = Theme.GetPalette().Text
 			PaintFloor(AccentColor())
@@ -15665,7 +15678,7 @@ end
 			local Camera = workspace.CurrentCamera
 			local View = Camera.ViewportSize
 			local Scale = Stage.FitScale()
-			local Studs = 2 * math.tan(math.rad(Camera.FieldOfView) / 2) / View.Y * Scale -- per design pixel, one stud out
+			local Studs = 2 * math.tan(math.rad(Camera.FieldOfView) / 2) / View.Y * Scale -- per design pixel, at depth 1
 			local Mouse = UserInputService:GetMouseLocation() / View - Vector2.new(0.5, 0.5)
 
 			Mouse = Vector2.new(math.clamp(Mouse.X, -0.5, 0.5), math.clamp(Mouse.Y, -0.5, 0.5))
@@ -15674,27 +15687,51 @@ end
 			FlatScale.Scale = Scale
 
 			local Swing = Camera.CFrame
-				* CFrame.new(0, 0, -1)
-				* CFrame.Angles(-Lean.Y * 0.05 * Stage.Sway, (-Lean.X * 0.07 - (1 - Rise) * 0.45) * Stage.Sway, 0)
-				* CFrame.new(0, (Rise - 1) * 0.12, 1)
+				* CFrame.new(0, 0, -Reach)
+				* CFrame.Angles(Lean.Y * 0.05, Lean.X * 0.07 - (1 - Rise) * 0.45, 0) -- faces the mouse
+				* CFrame.new(0, (Rise - 1) * 0.12 * Reach, Reach)
+
+			if Stage.Pose then
+				Stage.Pose(deltaTime)
+			end
 
 			for _, Plane in Stage.Planes do
 				Attach(Plane, Camera)
+				Plane.Gui.Adornee = Plane.Part
+
+				local Wall = Plane.Wall
+				local Turn = CFrame.Angles(0, Plane.Turn or 0, 0)
+
+				if Wall then
+					local Unit = Wall.Unit
+					local Width, Height = (Plane.Right - Plane.Left) * Unit, Plane.Height * Unit
+					local Corner = Vector3.new((Plane.X - (Wall.Right - Wall.Left) / 2) * Unit, (Wall.Height / 2 - Plane.Top) * Unit - Height / 2, (Plane.Lift or 0) * Unit)
+
+					Plane.Unit = Unit
+					Plane.Part.Size = Vector3.new(Width, Height, 0.001)
+					Plane.Part.CFrame = Wall.Part.CFrame * CFrame.new(Corner) * Turn * CFrame.new(Width / 2, 0, 0)
+					continue
+				end
 
 				-- each edge sits on the ray through its spot on screen, so the tilt fits any field of view
-				local Left = Vector3.new(Plane.Left * Studs * Plane.LeftDepth, 0, -Plane.LeftDepth)
-				local Right = Vector3.new(Plane.Right * Studs * Plane.RightDepth, 0, -Plane.RightDepth)
+				local Left = Vector3.new(Plane.Left * Studs * Plane.LeftDepth, 0, -Plane.LeftDepth) * Reach
+				local Right = Vector3.new(Plane.Right * Studs * Plane.RightDepth, 0, -Plane.RightDepth) * Reach
 				local Across = Right - Left
 				-- shortcut: tall decks shrink to fit, add scrolling when a script has more cards than read well
 				local Shrink = math.min(1, 570 / Plane.Height)
 				local Width = Across.Magnitude * Shrink
 
-				Plane.Gui.Adornee = Plane.Part
-				Plane.Part.Size = Vector3.new(Width, Width * Plane.Height / (Plane.Right - Plane.Left), 0.001)
-				Plane.Part.CFrame = Swing * CFrame.fromMatrix((Left + Right) / 2 + Vector3.new(0, Plane.Y * Studs, 0), Across.Unit, Vector3.yAxis)
+				Plane.Unit = Width / (Plane.Right - Plane.Left)
+				Plane.Part.Size = Vector3.new(Width, Plane.Height * Plane.Unit, 0.001)
+				Plane.Part.CFrame = Swing
+					* CFrame.fromMatrix((Left + Right) / 2 + Vector3.new(0, Plane.Y * Studs * Reach, 0), Across.Unit, Vector3.yAxis)
+					* CFrame.new(-Width / 2, 0, 0)
+					* Turn
+					* CFrame.new(Width / 2, 0, 0)
 			end
 
-			AvatarCamera.CFrame = AvatarMiddle * CFrame.Angles(0, math.pi - 0.3 + Lean.X * 0.7, 0) * CFrame.Angles(-0.06 - Lean.Y * 0.15, 0, 0) * CFrame.new(0, 0, AvatarDistance)
+			-- the avatar turns to the mouse too, from its own spot: 0.3 of the screen left of the middle
+			AvatarCamera.CFrame = AvatarMiddle * CFrame.Angles(0, math.pi - math.atan((Lean.X + 0.3) / 0.6), 0) * CFrame.Angles(-0.06 - Lean.Y * 0.15, 0, 0) * CFrame.new(0, 0, AvatarDistance)
 		end
 
 		-- Roblox's own switch for the game's ScreenGuis. It is a toggle, so read it first. Returns
@@ -16548,71 +16585,163 @@ end
 
 		local New, Line, Quiet = Helpers.New, Helpers.Line, Helpers.Quiet
 		local Buttons = config.Buttons or {}
-		local AvatarWidth, MainWidth, SideWidth, Pad = 200, 480, 270, 20
-		local FormWidth = MainWidth + (#Buttons > 0 and SideWidth or 0)
-		local Width = AvatarWidth + FormWidth
-		local Height = math.max(268, 50 + #Buttons * 52 + 12)
-		local LinkHeight = math.clamp((Height - 62) / math.max(1, #Buttons) - 8, 44, 60) -- fills the card
+		local FormWidth, Pad = 436, 20
+		local MainWidth = FormWidth + Pad * 2
+		local WingWidth = #Buttons > 0 and 250 or 110
+		local Height = math.max(284, 72 + #Buttons * 54)
+		local LinkHeight = math.clamp((Height - 72) / math.max(1, #Buttons) - 10, 44, 60) -- fills the wing
+		local White = Color3.new(1, 1, 1)
 		local Object = { config = config, Closed = false }
 		local Stage = Helpers.CreateStage(config.Parent or Players.LocalPlayer:WaitForChild("PlayerGui"), Theme.GetBlur)
-		local Deck = Stage.MakePlane({ Left = -Width / 2, Right = Width / 2, LeftDepth = 1, RightDepth = 1, Y = 0, Height = Height })
 		local Busy = false
 		local StatusKind = nil
-		local Links = {}
+		local Links, Slabs = {}, {}
 		local StopTheme
+		local Nate
+
+		-- Two panes of the window's glass on a hinge: the wall with the form runs away from the player, and the
+		-- wing with the links comes back out of it.
+		local Deck = Stage.MakePlane({ Left = -294, Right = -294 + MainWidth, LeftDepth = 0.97, RightDepth = 1.03, Y = 8, Height = Height, Turn = 0.4, FlatX = 0 })
+		local Wing = Stage.MakePlane({ Wall = Deck, X = MainWidth, Top = 0, Left = 0, Right = WingWidth, Height = Height, Turn = -0.9, FlatX = MainWidth })
+		local Door, Fold = 0, -0.3 -- the turns they settle at
+
+		local Person = Stage.MakePlane({ Left = -518, Right = -266, LeftDepth = 0.95, RightDepth = 0.95, Y = 8, Height = 315 })
+
+		Stage.Avatar.Position = UDim2.new()
+		Stage.Avatar.Size = UDim2.fromScale(1, 1)
+		Stage.Avatar.Parent = Person.Root
+		Stage.Floor:Destroy()
+
+		-- the greeting is a name plate at the avatar's feet
+		Stage.Greeting.Left, Stage.Greeting.Right = -487, -297
+		Stage.Greeting.LeftDepth, Stage.Greeting.RightDepth = 0.95, 0.95
+		Stage.Greeting.Y = -190
+		Stage.Greeting.Resize(74)
+
+		-- the avatar is at the back: a big one goes behind the text, not over it
+		for index, Plane in { Person, Wing, Deck, Stage.Greeting } do
+			Plane.Gui.ZOffset = index
+		end
+
+		-- a control standing a little off a wall, so it moves against it as the mouse leans the view
+		local MakeSlab = function(wall, x, top, width, height)
+			local Slab = { Lift = 0, Rest = 10 }
+
+			Slab.Face = Stage.MakePlane({ Wall = wall, X = x, Top = top, Left = 0, Right = width, Height = height })
+			Slab.Face.FlatX = wall == Wing and MainWidth + x or x
+			Slab.Face.Gui.ZOffset = 20
+			Slabs[#Slabs + 1] = Slab
+
+			return Slab
+		end
+
+		-- Roblox does not fire MouseLeave when the mouse goes from one SurfaceGui to another, so hover is worked
+		-- out here: where the mouse's ray meets the plane.
+		local Hovers = {}
+		local Holder
+
+		local SpotOn = function(plane, ray)
+			local Face, Size, Canvas = plane.Part.CFrame, plane.Part.Size, plane.Gui.CanvasSize
+			local From, Way = Face:PointToObjectSpace(ray.Origin), Face:VectorToObjectSpace(ray.Direction)
+			local Hit = From - Way * (From.Z / Way.Z)
+
+			return Vector2.new((Hit.X / Size.X + 0.5) * Canvas.X, (0.5 - Hit.Y / Size.Y) * Canvas.Y)
+		end
+
+		local IsOver = function(plane, button, ray)
+			local Spot = SpotOn(plane, ray) - button.AbsolutePosition
+
+			return Spot.X >= 0 and Spot.Y >= 0 and Spot.X <= button.AbsoluteSize.X and Spot.Y <= button.AbsoluteSize.Y
+		end
+
+		local OnHover = function(plane, button, set)
+			Hovers[#Hovers + 1] = { Plane = plane, Button = button, Set = set, On = false }
+		end
+
+		-- a slab's button comes closer under the mouse and sinks in when pressed
+		local Press = function(slab, button)
+			OnHover(slab.Face, button, function(on)
+				slab.Rest = on and 16 or 10
+			end)
+
+			button.MouseButton1Down:Connect(function()
+				slab.Rest = 2
+			end)
+
+			button.MouseButton1Up:Connect(function()
+				slab.Rest = 10
+			end)
+		end
+
+		Stage.Pose = function(deltaTime)
+			local Near = 1 - math.exp(-deltaTime * 7)
+
+			Deck.Turn += (Door - Deck.Turn) * Near
+			Wing.Turn += (Fold - Wing.Turn) * Near
+
+			if not Holder.Visible then
+				local Mouse = UserInputService:GetMouseLocation()
+				local Ray = workspace.CurrentCamera:ViewportPointToRay(Mouse.X, Mouse.Y)
+
+				for _, Hover in Hovers do
+					local On = IsOver(Hover.Plane, Hover.Button, Ray)
+
+					if On ~= Hover.On then
+						Hover.On = On
+						Hover.Set(On)
+					end
+				end
+			end
+
+			for _, Slab in Slabs do
+				Slab.Lift += (Slab.Rest - Slab.Lift) * (1 - math.exp(-deltaTime * 11))
+
+				Slab.Face.Lift = Slab.Lift
+			end
+
+			if Nate then
+				Nate.Step(deltaTime)
+			end
+		end
 
 		local Card = New("Frame", {
-			Name = "KeyCard",
+			Name = "KeyWall",
 			BorderSizePixel = 0,
 			Size = UDim2.fromScale(1, 1),
 		}, Deck.Root)
 		local PaintCard, Glow = Stage.MakePanel(Card, 16)
 
-		Glow.Size = UDim2.fromOffset(820, 500) -- as on Home
+		Glow.Size = UDim2.fromOffset(560, 340)
 
-		-- everything but the avatar and greeting
-		local Form = New("Frame", {
-			Name = "Form",
+		local Main = New("Frame", {
+			Name = "Body",
 			AnchorPoint = Vector2.new(1, 0),
 			BackgroundTransparency = 1,
-			Position = UDim2.fromScale(1, 0),
+			Position = UDim2.new(1, -Pad, 0, 0),
 			Size = UDim2.new(0, FormWidth, 1, 0),
 		}, Card)
 
-		local MakeColumn = function(x, width)
-			return New("Frame", {
-				Name = "Body",
-				BackgroundTransparency = 1,
-				Position = UDim2.fromOffset(x + Pad, 0),
-				Size = UDim2.new(0, width - Pad * 2, 1, 0),
-			}, Form)
+		local WingCard = New("Frame", { Name = "Wing", BorderSizePixel = 0, Size = UDim2.fromScale(1, 1) }, Wing.Root)
+		local PaintWing, WingGlow = Stage.MakePanel(WingCard, 16)
+
+		WingGlow.Size = UDim2.new() -- the wall has the one glow
+
+		-- square where the panes meet
+		for Pane, Side in { [Card] = "Right", [WingCard] = "Left" } do
+			for _, Item in { Pane, Pane.GlowClip } do
+				local Corner = Item:FindFirstChildWhichIsA("UICorner")
+
+				Corner["Top" .. Side .. "Radius"] = UDim.new()
+				Corner["Bottom" .. Side .. "Radius"] = UDim.new()
+			end
 		end
-
-		local Main = MakeColumn(0, MainWidth)
-
-		-- the avatar stands in the card over the greeting: nothing else floats, and it sways less than Home
-		Stage.Sway = 0.25
-		Stage.Floor:Destroy()
-		Stage.Avatar.Position = UDim2.fromOffset(640 - Width / 2 + 10, 360 - Height / 2 - 24)
-		Stage.Avatar.Size = UDim2.fromOffset(AvatarWidth - 10, Height - 48)
-
-		for index, Label in { Stage.Hello, Stage.Who } do
-			Label.Parent = Card
-			Label.Position = UDim2.new(0, 10, 1, index == 1 and -66 or -46)
-			Label.Size = UDim2.fromOffset(AvatarWidth - 10, 26)
-			Label.TextXAlignment = Enum.TextXAlignment.Center
-		end
-
-		table.remove(Stage.Planes, table.find(Stage.Planes, Stage.Greeting))
-		Stage.Greeting.Gui:Destroy()
-		Stage.Greeting.Part:Destroy()
 
 		local Mark = New("Frame", {
 			Name = "Mark",
-			BackgroundColor3 = Color3.new(1, 1, 1),
+			BackgroundColor3 = White,
 			BorderSizePixel = 0,
-			Position = UDim2.fromOffset(0, 16),
-			Size = UDim2.fromOffset(32, 32),
+			Position = UDim2.fromOffset(0, 18),
+			Size = UDim2.fromOffset(30, 30),
 		}, Main)
 		Helpers.Corner(Mark)
 
@@ -16623,50 +16752,92 @@ end
 			BackgroundTransparency = 1,
 			Image = MenuIcons.Brand,
 			Position = UDim2.fromScale(0.5, 0.5),
-			Size = UDim2.fromOffset(18, 18),
+			Size = UDim2.fromOffset(17, 17),
 		}, Mark)
 
-		local Brand = Line(Main, "Brand", TitleFace, 18, 32)
-		Brand.Position = UDim2.fromOffset(42, 16)
-		Brand.Size = UDim2.new(1, -72, 0, 32)
+		local Brand = Line(Main, "Brand", TitleFace, 18, 30)
+		Brand.Position = UDim2.fromOffset(40, config.Site and 10 or 18)
+		Brand.Size = UDim2.new(1, -40, 0, 30)
 		Brand.RichText = true
 		Brand.Text = config.BrandText or "NATIVE"
+
+		local Site = config.Site and New("TextButton", {
+			Name = "Site",
+			AutoButtonColor = false,
+			AutomaticSize = Enum.AutomaticSize.X,
+			BackgroundTransparency = 1,
+			FontFace = Rows.ActionRowDescriptionFont,
+			Position = UDim2.fromOffset(40, 34),
+			Size = UDim2.fromOffset(0, 18),
+			Text = config.Site.Text,
+			TextSize = 15,
+		}, Main)
+
+		if Site then
+			Site.MouseButton1Click:Connect(config.Site.Callback)
+			OnHover(Deck, Site, function(on)
+				Quiet(Site)
+
+				if on then
+					Site.TextColor3 = Theme.GetPalette().Text
+					Site.TextTransparency = 0
+				end
+			end)
+		end
+
+		-- small, in the gold of the mascot's key, so it is the one thing here in that color
+		local Buy = config.Buy and MakeSlab(Deck, MainWidth - Pad - 6 - 112, 18, 112, 32)
+
+		if Buy then
+			local Pill = New("TextButton", {
+				Name = "Buy",
+				AutoButtonColor = false,
+				BackgroundColor3 = Color3.fromRGB(243, 192, 79),
+				BorderSizePixel = 0,
+				FontFace = Rows.ActionRowTitleFont,
+				Size = UDim2.fromScale(1, 1),
+				Text = config.Buy.Text,
+				TextColor3 = Color3.fromRGB(43, 31, 8),
+				TextSize = 16,
+			}, Buy.Face.Root)
+			Helpers.Corner(Pill, UDim.new(0, 8))
+
+			Press(Buy, Pill)
+			Pill.MouseButton1Click:Connect(config.Buy.Callback)
+		end
 
 		local Close = New("TextButton", {
 			Name = "Close",
 			AnchorPoint = Vector2.new(1, 0),
 			AutoButtonColor = false,
-			BackgroundColor3 = Color3.new(1, 1, 1),
+			BackgroundColor3 = White,
 			BackgroundTransparency = 1,
 			BorderSizePixel = 0,
 			FontFace = Rows.ActionRowTitleFont,
 			Position = UDim2.new(1, -12, 0, 12),
-			Size = UDim2.fromOffset(32, 32),
+			Size = UDim2.fromOffset(34, 34),
 			Text = "×",
 			TextSize = 26,
-		}, Form)
+		}, WingCard)
 		Helpers.Corner(Close)
 
-		local Title = Line(Main, "Title", Rows.ActionRowTitleFont, 25, 30)
-		Title.Position = UDim2.fromOffset(0, 58)
+		local Title = Line(Main, "Title", TitleFace, 26, 32)
+		Title.Position = UDim2.fromOffset(0, 62)
 		Title.Text = config.Title or "Enter your key"
 
-		local Description = Line(Main, "Description", Rows.ActionRowDescriptionFont, 15, 20)
-		Description.Position = UDim2.fromOffset(0, 88)
+		local Description = Line(Main, "Description", Rows.ActionRowDescriptionFont, 16, 20)
+		Description.Position = UDim2.fromOffset(0, 95)
 		Description.Text = config.Description or ""
 
 		-- the look of CreateInput
-		local Field = New("Frame", {
-			Name = "Field",
-			BackgroundColor3 = Color3.new(1, 1, 1),
-			BackgroundTransparency = 0.93,
-			BorderSizePixel = 0,
-			Position = UDim2.fromOffset(0, 118),
-			Size = UDim2.new(1, 0, 0, 44),
-		}, Main)
-		Helpers.Corner(Field)
-
+		local FieldSlab = MakeSlab(Deck, Pad + 6, 130, FormWidth - 12, 48)
+		local Field = New("Frame", { Name = "Field", BackgroundColor3 = White, BackgroundTransparency = 0.9, BorderSizePixel = 0, Size = UDim2.fromScale(1, 1) }, FieldSlab.Face.Root)
 		local FieldStroke = Helpers.Stroke(Field, 0.93)
+		Helpers.Corner(Field, UDim.new(0, 8))
+
+		-- the loader looks for the field's card by this name
+		FieldSlab.Face.Root.Name = "KeyCard"
+
 		local Box = New("TextBox", {
 			Name = "Key",
 			BackgroundTransparency = 1,
@@ -16677,80 +16848,227 @@ end
 			Position = UDim2.fromOffset(14, 0),
 			Size = UDim2.new(1, -28, 1, 0),
 			Text = type(config.Key) == "string" and config.Key or "",
-			TextSize = 17,
+			TextSize = 18,
 			TextXAlignment = Enum.TextXAlignment.Left,
 		}, Field)
 
-		local Status = Line(Main, "Status", Rows.ActionRowDescriptionFont, 15, 20)
-		Status.Position = UDim2.fromOffset(0, 169)
+		local Status = Line(Main, "Status", Rows.ActionRowDescriptionFont, 16, 20)
+		Status.Position = UDim2.fromOffset(0, 188)
 
-		local Launch, LaunchGradient, LaunchLabel = Helpers.GradientButton(Main, config.ButtonText or "Launch")
-		Launch.Position = UDim2.fromOffset(0, 206)
-		Launch.Size = UDim2.new(1, 0, 0, 42)
+		local LaunchSlab = MakeSlab(Deck, Pad + 6, Height - 66, FormWidth - 12, 46)
+		local Launch, LaunchGradient, LaunchLabel = Helpers.GradientButton(LaunchSlab.Face.Root, config.ButtonText or "Launch")
+		Launch.Size = UDim2.fromScale(1, 1)
+		Launch.UICorner.CornerRadius = UDim.new(0, 8)
 
-		local Side, SideTitle
+		Press(LaunchSlab, Launch)
+		OnHover(LaunchSlab.Face, Launch, function(on)
+			SmoothTween(Launch, EaseFast, { BackgroundColor3 = on and Color3.fromRGB(232, 232, 232) or White })
+		end)
+
+		-- a script that hides the field (a notice, not a gate) hides what goes with it
+		Field:GetPropertyChangedSignal("Visible"):Connect(function()
+			for _, Item in { LaunchSlab.Face.Root, Status, Buy and Buy.Face.Root } do
+				Item.Visible = Field.Visible
+			end
+		end)
+
+		local SideTitle
 
 		if #Buttons > 0 then
-			Side = MakeColumn(MainWidth, SideWidth)
-			SideTitle = Line(Side, "Title", Rows.ActionRowTitleFont, 16, 20)
-			SideTitle.Position = UDim2.fromOffset(0, 18)
-			SideTitle.Size = UDim2.new(1, -28, 0, 20)
+			SideTitle = Line(WingCard, "Title", Rows.ActionRowTitleFont, 18, 30)
+			SideTitle.Position = UDim2.fromOffset(20, 18)
+			SideTitle.Size = UDim2.new(1, -72, 0, 30)
 			SideTitle.Text = config.ButtonsTitle or "Get a key"
-
-			New("Frame", {
-				Name = "Divider",
-				BackgroundColor3 = Color3.new(1, 1, 1),
-				BackgroundTransparency = 0.88,
-				BorderSizePixel = 0,
-				Position = UDim2.fromOffset(MainWidth, 20),
-				Size = UDim2.new(0, 1, 1, -40),
-			}, Form)
 		end
 
 		for index, spec in Buttons do
 			local Link = { Color = spec.Color }
-			-- a brand color fills the button; the rest are a light wash that stands off the card
-			local Rest = spec.Color and { BackgroundColor3 = spec.Color } or { BackgroundTransparency = 0.82 }
-			local Hover = spec.Color and { BackgroundColor3 = spec.Color:Lerp(Color3.new(1, 1, 1), 0.14) } or { BackgroundTransparency = 0.72 }
+			local Slab = MakeSlab(Wing, 22, 62 + (index - 1) * (LinkHeight + 10), WingWidth - 44, LinkHeight)
 
 			Link.Button = New("TextButton", {
 				Name = "Link",
 				AutoButtonColor = false,
-				BackgroundColor3 = spec.Color or Color3.new(1, 1, 1),
-				BackgroundTransparency = spec.Color and 0 or 0.82,
+				BackgroundColor3 = spec.Color or White,
+				BackgroundTransparency = spec.Color and 0 or 0.88,
 				BorderSizePixel = 0,
-				Position = UDim2.fromOffset(0, 50 + (index - 1) * (LinkHeight + 8)),
-				Size = UDim2.new(1, 0, 0, LinkHeight),
+				Size = UDim2.fromScale(1, 1),
 				Text = "",
-			}, Side)
-			Helpers.Corner(Link.Button)
-			Helpers.Stroke(Link.Button, 0.8)
+			}, Slab.Face.Root)
+			Helpers.Corner(Link.Button, UDim.new(0, 8))
 
 			if spec.Icon then
 				Link.Icon = New("ImageLabel", {
 					AnchorPoint = Vector2.new(0, 0.5),
 					BackgroundTransparency = 1,
 					Image = spec.Icon,
-					Position = UDim2.new(0, 14, 0.5, 0),
+					Position = UDim2.new(0, 16, 0.5, 0),
 					Size = UDim2.fromOffset(20, 20),
 				}, Link.Button)
 			end
 
-			Link.Label = Line(Link.Button, "Label", Rows.ActionRowTitleFont, 16, 44)
-			Link.Label.Position = UDim2.fromOffset(spec.Icon and 44 or 14, 0)
-			Link.Label.Size = UDim2.new(1, spec.Icon and -58 or -28, 1, 0)
+			Link.Label = Line(Link.Button, "Label", Rows.ActionRowTitleFont, 16, LinkHeight)
+			Link.Label.Position = UDim2.fromOffset(spec.Icon and 48 or 16, 0)
+			Link.Label.Size = UDim2.new(1, spec.Icon and -62 or -36, 1, 0)
 			Link.Label.Text = spec.Text
 
-			Link.Button.MouseEnter:Connect(function()
-				SmoothTween(Link.Button, EaseFast, Hover)
-			end)
-
-			Link.Button.MouseLeave:Connect(function()
-				SmoothTween(Link.Button, EaseFast, Rest)
-			end)
-
+			Press(Slab, Link.Button)
 			Link.Button.MouseButton1Click:Connect(spec.Callback)
 			Links[index] = Link
+		end
+
+		-- Nate, the mascot of getnative.cc, on the wall's top edge. Click him, or pick him up and throw him.
+		-- The sheet has 66 x 42 frames, 8 to a row, with his feet always at x 29. His winter set is 9 rows down.
+		if config.Mascot then
+			local Pixel, Stand = 3, -42 * 3
+			local Clips = {
+				Key = { Row = 0, Frames = 28, Pace = 0.1 },
+				Held = { Row = 0, Frames = 1, Pace = 1 },
+				Error = { Row = 4, Frames = 6, Pace = 0.16 },
+				Dance = { Row = 5, Frames = 16, Pace = 0.11 },
+				Wave = { Row = 7, Frames = 16, Pace = 0.1 },
+			}
+			local Today = os.date("*t")
+			local Winter = Today.month == 12 or Today.month == 1 and Today.day <= 6 -- the site's dates
+			local Lines = Winter and { "Hi!", "Ho ho ho!", "Merry Christmas!", "Brr!", "Nice hat!" } or { "Hi!", "GG!", "On it!", "Easy.", "Grind time!" }
+			local ThrownLines = { "Wheee!", "Handle with care!", "Again!" }
+			local At, Speed = Vector2.new(MainWidth - Pad - 6 - 56 - 29 * Pixel, Stand), Vector2.zero -- over Buy
+			local Clip, Clock, Until, QuietAt = Clips.Key, 0, 0, 0
+			local Held, Grab, Dragged, Thrown
+			local Face = Stage.MakePlane({ Wall = Deck, X = At.X, Top = At.Y, Left = 0, Right = 66 * Pixel, Height = 42 * Pixel, FlatX = At.X })
+
+			Face.Gui.ZOffset = 30
+			Face.Root.Visible = false
+
+			local Sprite = New("ImageLabel", {
+				Name = "Nate",
+				BackgroundTransparency = 1,
+				ImageRectSize = Vector2.new(66, 42),
+				ResampleMode = Enum.ResamplerMode.Pixelated,
+				Size = UDim2.fromScale(1, 1),
+			}, Face.Root)
+
+			local Body = New("TextButton", {
+				Name = "Body",
+				AnchorPoint = Vector2.new(0.5, 1),
+				BackgroundTransparency = 1,
+				Position = UDim2.new(0, 29 * Pixel, 1, 0),
+				Size = UDim2.fromOffset(22 * Pixel, 24 * Pixel),
+				Text = "",
+			}, Face.Root)
+
+			local Bubble = New("TextLabel", {
+				Name = "Bubble",
+				AnchorPoint = Vector2.new(0.5, 0),
+				AutomaticSize = Enum.AutomaticSize.X,
+				BackgroundColor3 = White,
+				BorderSizePixel = 0,
+				FontFace = Rows.ActionRowTitleFont,
+				Position = UDim2.fromOffset(29 * Pixel, 22),
+				Size = UDim2.fromOffset(0, 26),
+				TextColor3 = Color3.fromRGB(30, 28, 36),
+				TextSize = 15,
+				Visible = false,
+			}, Face.Root)
+			Helpers.Corner(Bubble, UDim.new(0, 8))
+			New("UIPadding", { PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 10) }, Bubble)
+
+			-- the picture may have to download first. Without it he stays away.
+			task.spawn(function()
+				local Sheet = ResolveAsset("rbxassetid://nate")
+
+				Sprite.Image = Sheet
+				Face.Root.Visible = Sheet ~= "rbxassetid://nate"
+			end)
+
+			Nate = {}
+
+			Nate.Act = function(name, seconds, line)
+				Clip, Clock, Until = Clips[name], 0, os.clock() + seconds
+				Bubble.Visible = line ~= nil
+				Bubble.Text = line or ""
+				QuietAt = os.clock() + 1.6
+			end
+
+			Body.InputBegan:Connect(function(input)
+				if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+					Held, Grab, Dragged = input, nil, 0
+				end
+			end)
+
+			local Release = function()
+				Held = nil
+
+				if Dragged < 6 then
+					Speed = Vector2.new(0, -330)
+					Nate.Act("Wave", 1.6, Lines[math.random(#Lines)])
+					return
+				end
+
+				Speed = Vector2.new(math.clamp(Speed.X, -700, 700), math.clamp(Speed.Y, -900, 700))
+				Thrown = Speed.Magnitude > 250
+			end
+
+			Nate.Step = function(deltaTime)
+				local Now = os.clock()
+
+				if Held then
+					local Point = Held.UserInputType == Enum.UserInputType.Touch and Vector2.new(Held.Position.X, Held.Position.Y) or UserInputService:GetMouseLocation()
+					local Spot
+
+					if Holder.Visible then
+						Spot = (Point - Holder.AbsolutePosition) / Holder.HolderScale.Scale
+					else
+						Spot = SpotOn(Deck, workspace.CurrentCamera:ViewportPointToRay(Point.X, Point.Y)) / Deck.Sharp
+					end
+
+					Grab = Grab or At - Spot
+
+					local To = Spot + Grab
+
+					Dragged += (To - At).Magnitude
+					Speed = Speed:Lerp((To - At) / math.max(deltaTime, 0.001), 1 - math.exp(-deltaTime * 20))
+					At = To
+
+					if Dragged >= 6 then
+						Nate.Act("Held", 0)
+					end
+
+					if Held.UserInputState == Enum.UserInputState.End then
+						Release()
+					end
+				elseif At.Y < Stand or Speed.Y < 0 then
+					Speed += Vector2.new(0, 1900 * deltaTime)
+					At += Speed * deltaTime
+
+					if At.Y >= Stand then
+						Speed = Vector2.zero
+
+						if Thrown then
+							Thrown = false
+							Nate.Act("Wave", 1.6, ThrownLines[math.random(#ThrownLines)])
+						end
+					end
+				end
+
+				-- he stays over the wall and never goes down over the form
+				At = Vector2.new(math.clamp(At.X, -29 * Pixel + 30, MainWidth - 29 * Pixel - 30), math.min(At.Y, Stand))
+				Face.X, Face.Top = At.X, At.Y
+
+				if Holder.Visible then
+					Face.Root.Position = UDim2.fromOffset(At.X, At.Y)
+				end
+
+				if Clip ~= Clips.Key and Now > Until and At.Y == Stand then
+					Clip, Clock = Clips.Key, 0
+				end
+
+				Bubble.Visible = Bubble.Visible and Now < QuietAt
+				Clock += deltaTime
+
+				local Frame = math.floor(Clock / Clip.Pace) % Clip.Frames
+
+				Sprite.ImageRectOffset = Vector2.new(Frame % 8 * 66, (Clip.Row + math.floor(Frame / 8) + (Winter and 9 or 0)) * 42)
+			end
 		end
 
 		local PaintStatus = function()
@@ -16774,42 +17092,65 @@ end
 			Stage.PaintScene()
 			PaintCard()
 			MarkGradient.Color = AccentGradient()
-			LaunchGradient.Color = AccentGradient()
-			Brand.TextColor3 = Palette.Text
+			PaintWing()
+			LaunchGradient.Color = ColorSequence.new(AccentColor())
 			Title.TextColor3 = Palette.Text
+			Brand.TextColor3 = Palette.Text
 			Quiet(Description)
-			Quiet(Close)
+
+			if Site then
+				Quiet(Site)
+			end
+
 			Box.TextColor3 = Palette.Text
 			Box.PlaceholderColor3 = Palette.Muted
 
-			if Side then
+			Quiet(Close)
+
+			if SideTitle then
 				SideTitle.TextColor3 = Palette.Text
 			end
 
 			for _, Link in Links do
-				Link.Label.TextColor3 = Link.Color and Color3.new(1, 1, 1) or Palette.Text
+				Link.Label.TextColor3 = Link.Color and White or Palette.Text
 
 				if Link.Icon then
-					Link.Icon.ImageColor3 = Link.Color and Color3.new(1, 1, 1) or AccentColor():Lerp(Color3.new(1, 1, 1), 0.4)
+					Link.Icon.ImageColor3 = Link.Label.TextColor3
 				end
 			end
 
 			PaintStatus()
 		end
 
-		-- a screen too small for the panel gets it flat and without the avatar, near the top: a phone's
+		Holder = New("Frame", {
+			Name = "FlatKey",
+			AnchorPoint = Vector2.new(0.5, 0),
+			BackgroundTransparency = 1,
+			Position = UDim2.new(0.5, 0, 0, 90),
+			Size = UDim2.fromOffset(MainWidth + WingWidth, Height),
+		}, Stage.Gui)
+		local HolderScale = New("UIScale", { Name = "HolderScale" }, Holder)
+
+		-- a screen too small for the sign gets it flat and without the avatar, near the top: a phone's
 		-- keyboard covers the lower half
 		local Fit = function()
 			local View = Stage.Gui.AbsoluteSize
 			local Flat = config.Flat == true or Stage.FitScale() < 0.6
 
-			Deck.Root.Size = UDim2.fromOffset(Flat and FormWidth or Width, Height)
-			Deck.Root.AnchorPoint = Vector2.new(Flat and 0.5 or 0, 0)
-			Deck.Root.Position = Flat and UDim2.new(0.5, 0, 0, 64) or UDim2.new()
-			Deck.Root.InterfaceScale.Scale = Flat and math.min(1, (View.X - 32) / FormWidth, (View.Y - 80) / Height) or Deck.Sharp
-			Deck.Root.Parent = Flat and Stage.Gui or Deck.Gui
-			Stage.Flat.Visible = not Flat
-			Stage.Hello.Visible, Stage.Who.Visible = not Flat, not Flat
+			Stage.GreetingHidden = Flat -- or its blur would stay on screen
+			Stage.PaintScene()
+			HolderScale.Scale = math.min(1, (View.X - 32) / Holder.Size.X.Offset, (View.Y - 110) / Height)
+			Holder.Visible = Flat
+
+			for _, Plane in Stage.Planes do
+				local Lies = Flat and Plane.FlatX
+
+				Plane.Gui.Enabled = not Flat
+				Plane.Root.Parent = Lies and Holder or Plane.Gui
+				Plane.Root.Position = Lies and UDim2.fromOffset(Plane.FlatX, Plane.Top or 0) or UDim2.new()
+				Plane.Root.ZIndex = Plane.Gui.ZOffset
+				Plane.Root.InterfaceScale.Scale = Lies and 1 or Plane.Sharp
+			end
 		end
 
 		local Finish = function()
@@ -16830,6 +17171,10 @@ end
 			StatusKind = kind
 			Status.Text = text or ""
 			PaintStatus()
+
+			if Nate and kind == "Error" then
+				Nate.Act("Error", 1.9)
+			end
 		end
 
 		Object.Close = function()
@@ -16876,7 +17221,14 @@ end
 			end
 
 			Object:SetStatus(Message or "Key accepted.", "Success")
-			task.wait(0.6)
+
+			if Nate then
+				Nate.Act("Dance", 3, "Nice key!")
+			end
+
+			task.wait(0.35)
+			Door, Fold = 1.5, 0 -- unlocked: the sign unfolds and swings open
+			task.wait(0.55)
 
 			if Object.Closed then
 				return
@@ -16892,12 +17244,8 @@ end
 		Launch.MouseButton1Click:Connect(Submit)
 		Close.MouseButton1Click:Connect(Object.Close)
 
-		Close.MouseEnter:Connect(function()
-			SmoothTween(Close, EaseFast, { BackgroundTransparency = 0.92 })
-		end)
-
-		Close.MouseLeave:Connect(function()
-			SmoothTween(Close, EaseFast, { BackgroundTransparency = 1 })
+		OnHover(Wing, Close, function(on)
+			SmoothTween(Close, EaseFast, { BackgroundTransparency = on and 0.9 or 1 })
 		end)
 
 		Box.Focused:Connect(PaintStatus)
@@ -16916,7 +17264,11 @@ end
 		end)
 
 		Theme.GuardCursor(Stage.Gui)
-		Theme.GuardCursor(Deck.Gui)
+
+		for _, Plane in Stage.Planes do
+			Theme.GuardCursor(Plane.Gui)
+		end
+
 		Runtime.SharedEnv.__NativeKeySystemClose = Object.Close
 		StopTheme = Theme.Listen(Paint)
 		Theme.TakeCursorLease(Stage)
