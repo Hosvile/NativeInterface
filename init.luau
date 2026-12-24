@@ -476,10 +476,10 @@ return LPH_JIT_MAX(function()
 		KEY SYSTEM (CreateKeySystem return)
 		================================================================
 
-		A key screen on Home's 3D stage: the avatar and greeting on the left, a key field with
-		a button and a card of links on the right. It needs no window, so call it before
-		CreateWindow. It follows the saved theme, Transparency and Acrylic. A screen too small
-		for the panels, or Flat = true, gets the two cards flat near the top.
+		One glass panel on Home's stage, facing the camera: the avatar and greeting, a key
+		field with a button, and the links. It needs no window, so call it before CreateWindow.
+		It follows the saved theme, Transparency and Acrylic. A screen too small for it, or
+		Flat = true, gets it flat near the top without the avatar.
 
 		The library only draws it. The script decides what a good key is, what the links do and
 		whether a key is saved. A check in a script the player can read can be skipped, so keep
@@ -491,7 +491,8 @@ return LPH_JIT_MAX(function()
 		              key has the spaces around it removed and is never empty.
 		  OnSuccess   function(key)   after the screen is gone
 		  OnClose     function()      the X, gate:Close(), or a second run replacing this screen
-		  Buttons     { { Text, Callback, Icon? }, ... } the links card. None = no card.
+		  Buttons     { { Text, Callback, Icon?, Color? }, ... } the links. None = no links side.
+		              Color fills the button (Discord: Color3.fromRGB(88, 101, 242)).
 		  Parent?, BrandText? (rich text), Title?, Description?, PlaceholderText?, ButtonText?
 		  ("Launch"), ButtonsTitle? ("Get a key"), Key? (fills the field), HideGameUi?, Flat?
 
@@ -1279,6 +1280,7 @@ return LPH_JIT_MAX(function()
 
 		CHANGELOG (one line per UI change)
 		----------------------------------
+		2026-12-24 - CreateKeySystem is one panel, centered and facing the camera, with a smaller avatar inside it. Link buttons stand out more and take a Color.
 		2026-12-24 - CreateKeySystem: a key screen on Home's 3D stage, before any window. The script supplies Check and the links. Home's stage is now Helpers.CreateStage, shared by both.
 		2026-12-24 - CreateHome's 3D panels are the window's glass: no dark layer over the world, one accent glow across the cards, and the Acrylic blur behind them. Acrylic can blur behind a tilted SurfaceGui panel.
 		2026-12-24 - CreateHome HideGameUi uses Roblox's own UI switch. Turning each gui's Enabled off is now only the fallback.
@@ -15428,7 +15430,7 @@ end
 		local Pad = 16
 		local Sharp = 2 -- canvas pixels per design pixel, so tilted text stays crisp
 		local BindName = "NativeHome_" .. HttpService:GenerateGUID(false)
-		local Stage = { Open = false, Planes = {} }
+		local Stage = { Open = false, Planes = {}, Sway = 1 } -- Sway: how far the panels swing with the mouse
 		local HiddenGuis = {}
 		local Lean = Vector2.zero
 		local Rise = 0
@@ -15570,7 +15572,7 @@ end
 		}, Gui)
 		local FlatScale = New("UIScale", { Name = "InterfaceScale" }, Flat)
 
-		local PaintFloor = Helpers.CreateRadialGlow(Flat, UDim2.fromOffset(300, 556), 380, 110, AccentColor(), 0.5)
+		local PaintFloor, Floor = Helpers.CreateRadialGlow(Flat, UDim2.fromOffset(300, 556), 380, 110, AccentColor(), 0.5)
 		local Avatar = New("ViewportFrame", {
 			Name = "Avatar",
 			Ambient = Color3.fromRGB(150, 150, 160),
@@ -15587,6 +15589,7 @@ end
 		Avatar.CurrentCamera = AvatarCamera
 
 		Stage.Gui, Stage.Flat, Stage.Greeting = Gui, Flat, Greeting
+		Stage.Hello, Stage.Who, Stage.Avatar, Stage.Floor = Hello, Who, Avatar, Floor
 
 		Stage.PaintScene = function()
 			PaintGreeting()
@@ -15672,7 +15675,7 @@ end
 
 			local Swing = Camera.CFrame
 				* CFrame.new(0, 0, -1)
-				* CFrame.Angles(-Lean.Y * 0.05, -Lean.X * 0.07 - (1 - Rise) * 0.45, 0)
+				* CFrame.Angles(-Lean.Y * 0.05 * Stage.Sway, (-Lean.X * 0.07 - (1 - Rise) * 0.45) * Stage.Sway, 0)
 				* CFrame.new(0, (Rise - 1) * 0.12, 1)
 
 			for _, Plane in Stage.Planes do
@@ -16545,42 +16548,64 @@ end
 
 		local New, Line, Quiet = Helpers.New, Helpers.Line, Helpers.Quiet
 		local Buttons = config.Buttons or {}
-		local MainWidth, SideWidth, Gap, Pad = 500, 270, 8, 20
-		local Width = MainWidth + (#Buttons > 0 and Gap + SideWidth or 0)
+		local AvatarWidth, MainWidth, SideWidth, Pad = 200, 480, 270, 20
+		local FormWidth = MainWidth + (#Buttons > 0 and SideWidth or 0)
+		local Width = AvatarWidth + FormWidth
 		local Height = math.max(268, 50 + #Buttons * 52 + 12)
 		local LinkHeight = math.clamp((Height - 62) / math.max(1, #Buttons) - 8, 44, 60) -- fills the card
 		local Object = { config = config, Closed = false }
 		local Stage = Helpers.CreateStage(config.Parent or Players.LocalPlayer:WaitForChild("PlayerGui"), Theme.GetBlur)
-		local Deck = Stage.MakePlane({ Left = 604 - Width, Right = 604, LeftDepth = 1, RightDepth = 0.85, Y = 34, Height = Height })
+		local Deck = Stage.MakePlane({ Left = -Width / 2, Right = Width / 2, LeftDepth = 1, RightDepth = 1, Y = 0, Height = Height })
 		local Busy = false
 		local StatusKind = nil
 		local Links = {}
 		local StopTheme
 
-		local MakeCard = function(x, width)
-			local Card = New("Frame", {
-				Name = "KeyCard",
-				BorderSizePixel = 0,
-				Position = UDim2.fromOffset(x, 0),
-				Size = UDim2.fromOffset(width, Height),
-			}, Deck.Root)
-			local Paint, Glow = Stage.MakePanel(Card, 16)
+		local Card = New("Frame", {
+			Name = "KeyCard",
+			BorderSizePixel = 0,
+			Size = UDim2.fromScale(1, 1),
+		}, Deck.Root)
+		local PaintCard, Glow = Stage.MakePanel(Card, 16)
 
-			-- one glow across both, as on Home
-			Glow.Size = UDim2.fromOffset(820, 500)
-			Glow.Position = UDim2.fromOffset(-x, 0)
+		Glow.Size = UDim2.fromOffset(820, 500) -- as on Home
 
-			local Body = New("Frame", {
+		-- everything but the avatar and greeting
+		local Form = New("Frame", {
+			Name = "Form",
+			AnchorPoint = Vector2.new(1, 0),
+			BackgroundTransparency = 1,
+			Position = UDim2.fromScale(1, 0),
+			Size = UDim2.new(0, FormWidth, 1, 0),
+		}, Card)
+
+		local MakeColumn = function(x, width)
+			return New("Frame", {
 				Name = "Body",
 				BackgroundTransparency = 1,
-				Position = UDim2.fromOffset(Pad, 0),
-				Size = UDim2.new(1, -Pad * 2, 1, 0),
-			}, Card)
-
-			return Body, Paint
+				Position = UDim2.fromOffset(x + Pad, 0),
+				Size = UDim2.new(0, width - Pad * 2, 1, 0),
+			}, Form)
 		end
 
-		local Main, PaintMain = MakeCard(0, MainWidth)
+		local Main = MakeColumn(0, MainWidth)
+
+		-- the avatar stands in the card over the greeting: nothing else floats, and it sways less than Home
+		Stage.Sway = 0.25
+		Stage.Floor:Destroy()
+		Stage.Avatar.Position = UDim2.fromOffset(640 - Width / 2 + 10, 360 - Height / 2 - 24)
+		Stage.Avatar.Size = UDim2.fromOffset(AvatarWidth - 10, Height - 48)
+
+		for index, Label in { Stage.Hello, Stage.Who } do
+			Label.Parent = Card
+			Label.Position = UDim2.new(0, 10, 1, index == 1 and -66 or -46)
+			Label.Size = UDim2.fromOffset(AvatarWidth - 10, 26)
+			Label.TextXAlignment = Enum.TextXAlignment.Center
+		end
+
+		table.remove(Stage.Planes, table.find(Stage.Planes, Stage.Greeting))
+		Stage.Greeting.Gui:Destroy()
+		Stage.Greeting.Part:Destroy()
 
 		local Mark = New("Frame", {
 			Name = "Mark",
@@ -16603,7 +16628,7 @@ end
 
 		local Brand = Line(Main, "Brand", TitleFace, 18, 32)
 		Brand.Position = UDim2.fromOffset(42, 16)
-		Brand.Size = UDim2.new(1, -84, 0, 32)
+		Brand.Size = UDim2.new(1, -72, 0, 32)
 		Brand.RichText = true
 		Brand.Text = config.BrandText or "NATIVE"
 
@@ -16615,11 +16640,11 @@ end
 			BackgroundTransparency = 1,
 			BorderSizePixel = 0,
 			FontFace = Rows.ActionRowTitleFont,
-			Position = UDim2.new(1, 6, 0, 16),
+			Position = UDim2.new(1, -12, 0, 12),
 			Size = UDim2.fromOffset(32, 32),
 			Text = "×",
 			TextSize = 26,
-		}, Main)
+		}, Form)
 		Helpers.Corner(Close)
 
 		local Title = Line(Main, "Title", Rows.ActionRowTitleFont, 25, 30)
@@ -16663,30 +16688,43 @@ end
 		Launch.Position = UDim2.fromOffset(0, 206)
 		Launch.Size = UDim2.new(1, 0, 0, 42)
 
-		local Side, PaintSide, SideTitle
+		local Side, SideTitle
 
 		if #Buttons > 0 then
-			Side, PaintSide = MakeCard(MainWidth + Gap, SideWidth)
-			SideTitle = Line(Side, "Title", Rows.ActionRowDescriptionFont, 15, 20)
+			Side = MakeColumn(MainWidth, SideWidth)
+			SideTitle = Line(Side, "Title", Rows.ActionRowTitleFont, 16, 20)
 			SideTitle.Position = UDim2.fromOffset(0, 18)
+			SideTitle.Size = UDim2.new(1, -28, 0, 20)
 			SideTitle.Text = config.ButtonsTitle or "Get a key"
+
+			New("Frame", {
+				Name = "Divider",
+				BackgroundColor3 = Color3.new(1, 1, 1),
+				BackgroundTransparency = 0.88,
+				BorderSizePixel = 0,
+				Position = UDim2.fromOffset(MainWidth, 20),
+				Size = UDim2.new(0, 1, 1, -40),
+			}, Form)
 		end
 
 		for index, spec in Buttons do
-			local Link = {}
+			local Link = { Color = spec.Color }
+			-- a brand color fills the button; the rest are a light wash that stands off the card
+			local Rest = spec.Color and { BackgroundColor3 = spec.Color } or { BackgroundTransparency = 0.82 }
+			local Hover = spec.Color and { BackgroundColor3 = spec.Color:Lerp(Color3.new(1, 1, 1), 0.14) } or { BackgroundTransparency = 0.72 }
 
 			Link.Button = New("TextButton", {
 				Name = "Link",
 				AutoButtonColor = false,
-				BackgroundColor3 = Color3.new(1, 1, 1),
-				BackgroundTransparency = 0.93,
+				BackgroundColor3 = spec.Color or Color3.new(1, 1, 1),
+				BackgroundTransparency = spec.Color and 0 or 0.82,
 				BorderSizePixel = 0,
 				Position = UDim2.fromOffset(0, 50 + (index - 1) * (LinkHeight + 8)),
 				Size = UDim2.new(1, 0, 0, LinkHeight),
 				Text = "",
 			}, Side)
 			Helpers.Corner(Link.Button)
-			Helpers.Stroke(Link.Button, 0.93)
+			Helpers.Stroke(Link.Button, 0.8)
 
 			if spec.Icon then
 				Link.Icon = New("ImageLabel", {
@@ -16694,21 +16732,21 @@ end
 					BackgroundTransparency = 1,
 					Image = spec.Icon,
 					Position = UDim2.new(0, 14, 0.5, 0),
-					Size = UDim2.fromOffset(18, 18),
+					Size = UDim2.fromOffset(20, 20),
 				}, Link.Button)
 			end
 
 			Link.Label = Line(Link.Button, "Label", Rows.ActionRowTitleFont, 16, 44)
-			Link.Label.Position = UDim2.fromOffset(spec.Icon and 42 or 14, 0)
-			Link.Label.Size = UDim2.new(1, spec.Icon and -56 or -28, 1, 0)
+			Link.Label.Position = UDim2.fromOffset(spec.Icon and 44 or 14, 0)
+			Link.Label.Size = UDim2.new(1, spec.Icon and -58 or -28, 1, 0)
 			Link.Label.Text = spec.Text
 
 			Link.Button.MouseEnter:Connect(function()
-				SmoothTween(Link.Button, EaseFast, { BackgroundTransparency = 0.87 })
+				SmoothTween(Link.Button, EaseFast, Hover)
 			end)
 
 			Link.Button.MouseLeave:Connect(function()
-				SmoothTween(Link.Button, EaseFast, { BackgroundTransparency = 0.93 })
+				SmoothTween(Link.Button, EaseFast, Rest)
 			end)
 
 			Link.Button.MouseButton1Click:Connect(spec.Callback)
@@ -16734,7 +16772,7 @@ end
 			local Palette = Theme.GetPalette()
 
 			Stage.PaintScene()
-			PaintMain()
+			PaintCard()
 			MarkGradient.Color = AccentGradient()
 			LaunchGradient.Color = AccentGradient()
 			Brand.TextColor3 = Palette.Text
@@ -16745,33 +16783,33 @@ end
 			Box.PlaceholderColor3 = Palette.Muted
 
 			if Side then
-				PaintSide()
-				Quiet(SideTitle)
+				SideTitle.TextColor3 = Palette.Text
 			end
 
 			for _, Link in Links do
-				Link.Label.TextColor3 = Palette.Text
+				Link.Label.TextColor3 = Link.Color and Color3.new(1, 1, 1) or Palette.Text
 
 				if Link.Icon then
-					Link.Icon.ImageColor3 = AccentColor():Lerp(Color3.new(1, 1, 1), 0.4)
+					Link.Icon.ImageColor3 = Link.Color and Color3.new(1, 1, 1) or AccentColor():Lerp(Color3.new(1, 1, 1), 0.4)
 				end
 			end
 
 			PaintStatus()
 		end
 
-		-- a screen too small for the panels gets the two cards flat, near the top: a phone's keyboard
-		-- covers the lower half
+		-- a screen too small for the panel gets it flat and without the avatar, near the top: a phone's
+		-- keyboard covers the lower half
 		local Fit = function()
 			local View = Stage.Gui.AbsoluteSize
 			local Flat = config.Flat == true or Stage.FitScale() < 0.6
 
+			Deck.Root.Size = UDim2.fromOffset(Flat and FormWidth or Width, Height)
 			Deck.Root.AnchorPoint = Vector2.new(Flat and 0.5 or 0, 0)
 			Deck.Root.Position = Flat and UDim2.new(0.5, 0, 0, 64) or UDim2.new()
-			Deck.Root.InterfaceScale.Scale = Flat and math.min(1, (View.X - 32) / Width, (View.Y - 80) / Height) or Deck.Sharp
+			Deck.Root.InterfaceScale.Scale = Flat and math.min(1, (View.X - 32) / FormWidth, (View.Y - 80) / Height) or Deck.Sharp
 			Deck.Root.Parent = Flat and Stage.Gui or Deck.Gui
 			Stage.Flat.Visible = not Flat
-			Stage.Greeting.Gui.Enabled = not Flat
+			Stage.Hello.Visible, Stage.Who.Visible = not Flat, not Flat
 		end
 
 		local Finish = function()
