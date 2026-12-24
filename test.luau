@@ -2,7 +2,7 @@
 -- Bundle: darklua process interface/test.luau build/interface-test.luau -c ./builder/debug.json
 --
 -- Key       CreateKeySystem, before the window. The key is native-test. A wrong key, an empty field, the X and the
---           links can all be tried first. script_key = "native-test" above the loader skips it, as the real loader does.
+--           links can all be tried first. Click, drag or throw Nate, the mascot. script_key = "native-test" above the loader skips it, as the real loader does.
 -- Controls  one of each row, then Set* without rebuilding
 -- Looks     row descriptions, button text, switch and solid styles, color swatches, folded card and list
 -- Lists     State, suffixes, saved SelectedOption, UpdateOptions, multi-select, capped panel
@@ -86,10 +86,11 @@ elseif script_key ~= TestKey then
 	local Unlocked = nil
 	local Gate = nil
 
-	local CopyLink = function(name, icon, url)
+	local CopyLink = function(name, icon, url, color)
 		return {
 			Text = name,
 			Icon = icon,
+			Color = color,
 			Callback = function()
 				if type(setclipboard) ~= "function" then
 					Gate:SetStatus("This executor cannot copy: " .. url, "Error")
@@ -97,7 +98,7 @@ elseif script_key ~= TestKey then
 				end
 
 				setclipboard(url)
-				Gate:SetStatus(name .. " link copied. Open it in your browser.")
+				Gate:SetStatus("Link copied. Open it in your browser.")
 			end,
 		}
 	end
@@ -107,10 +108,13 @@ elseif script_key ~= TestKey then
 		BrandText = "Native",
 		Description = "Interface test. The key is " .. TestKey .. ".",
 		HideGameUi = true,
+		Mascot = true,
+		Site = CopyLink("getnative.cc", nil, "https://getnative.cc/"),
+		Buy = CopyLink("Buy a key?", nil, "https://getnative.cc/#key"),
 		Buttons = {
 			CopyLink("Linkvertise", "rbxassetid://124316681458847", "https://ads.luarmor.net/get_key?for=Native_Linkvertise-OlHmNGrpKcxc"),
 			CopyLink("Lootlabs", "rbxassetid://124316681458847", "https://ads.luarmor.net/get_key?for=Native_Lootlabs-hgTHxCASTxVE"),
-			CopyLink("Discord", "rbxassetid://116793177414727", "https://discord.gg/QyNghGRmH3"),
+			CopyLink("Discord", "rbxassetid://75871011309830", "https://discord.gg/QyNghGRmH3", Color3.fromRGB(88, 101, 242)),
 		},
 		Check = CheckKey,
 		OnSuccess = function()

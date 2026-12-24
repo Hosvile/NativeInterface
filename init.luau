@@ -478,8 +478,8 @@ return LPH_JIT_MAX(function()
 
 		Two panes of the window's glass on a hinge, on Home's stage: the wall has the key field, the
 		wing has the links, and the avatar stands beside them, behind the glass, with a name plate. The field and the
-		buttons are the window's flat controls, standing a little off the glass. A good key swings
-		the panes open. It needs no window, so call it before
+		buttons are the window's flat controls, standing a little off the glass. A good key turns
+		the button green and the panes slide apart and fade, in 0.2 seconds. It needs no window, so call it before
 		CreateWindow. It follows the saved theme, Transparency and Acrylic. A screen too small for
 		it, or Flat = true, gets it flat near the top without the avatar.
 
@@ -496,14 +496,15 @@ return LPH_JIT_MAX(function()
 		  Buttons     { { Text, Callback, Icon?, Color? }, ... } the links. None = a narrow empty wing.
 		              Color fills the button (Discord: Color3.fromRGB(88, 101, 242)).
 		  Site?       { Text, Callback } a quiet link under the brand
-		  Buy?        { Text, Callback } a small gold button at the top right, for "Buy a key?"
-		  Mascot?     true puts Nate from getnative.cc on the panel's top edge. He reacts to the key and
+		  Buy?        { Text, Callback } gold text at the top right, for "Buy a key?"
+		  Mascot?     true puts Nate from getnative.cc on the panel's top edge. He panics at a wrong key and
 		              can be clicked, dragged and thrown, and wears his hat in December. His picture is
 		              Assets/nate.png in the repo. Without it, or without getcustomasset, he stays away.
 		  Parent?, BrandText? (rich text), Title?, Description?, PlaceholderText?, ButtonText?
 		  ("Launch"), ButtonsTitle? ("Get a key"), Key? (fills the field), HideGameUi?, Flat?
 
 		METHOD gate:SetStatus(text, kind?) - the line under the field. kind "Error" | "Success"
+		  stays until the next one. Without a kind it goes away after 5 seconds.
 		METHOD gate:Close() - close it and call OnClose
 		FIELD gate.Closed - true once it is gone
 
@@ -1287,6 +1288,8 @@ return LPH_JIT_MAX(function()
 
 		CHANGELOG (one line per UI change)
 		----------------------------------
+		2026-12-24 - CreateKeySystem: a good key turns the button green while the panes slide apart and everything fades together, in 0.2 seconds. The panel used to swing edge on, which squashed it.
+		2026-12-24 - CreateKeySystem: Buy is gold text with a soft light in place of a gold button. Its panes are more solid than the window, so the world does not show through the text on low graphics. A status without a kind goes away after 5 seconds.
 		2026-12-24 - CreateKeySystem: the avatar is behind the panel, so a big one cannot cover text. Site, Buy and Mascot are new, all off unless the script asks.
 		2026-12-24 - Home and the key screen turn toward the mouse. They turned away from it.
 		2026-12-24 - CreateKeySystem is two panes of the window's glass at a slight angle, with the window's flat controls, and it swings open on a good key. Link buttons take a Color. Home's stage sits further from the camera, so its text no longer wobbles far from the map's origin.
@@ -15441,7 +15444,7 @@ end
 		local Sharp = 2 -- canvas pixels per design pixel, so tilted text stays crisp
 		local Reach = 8 -- studs to the panels: right at the camera, text wobbles far from the map's origin
 		local BindName = "NativeHome_" .. HttpService:GenerateGUID(false)
-		local Stage = { Open = false, Planes = {} } -- Pose(deltaTime), when set, moves the planes before each frame
+		local Stage = { Open = false, Planes = {}, Clear = 1, Near = 0 } -- Pose(deltaTime), when set, moves the planes before each frame
 		local HiddenGuis = {}
 		local Lean = Vector2.zero
 		local Rise = 0
@@ -15478,7 +15481,7 @@ end
 				local Glass = Theme.IsGlass()
 				local Blurred = Stage.Open and not isHidden and blurWanted()
 
-				Blur.SetEnabled(Blurred, not Blurred)
+				Blur.SetEnabled(Blurred, not Blurred and isHidden ~= "Fading")
 				Shine.Enabled = Stage.Open
 				Shine.Color = ColorSequence.new({
 					ColorSequenceKeypoint.new(0, Palette.Backdrop1 or Palette.Window),
@@ -15489,7 +15492,7 @@ end
 				Clip.Visible = Stage.Open
 				PaintGlow(AccentColor(), Glass, Palette.GlowAlpha)
 				panel.BackgroundColor3 = Stage.Open and Color3.new(1, 1, 1) or Palette.Section
-				panel.BackgroundTransparency = Theme.Transparency(Blurred and Palette.BlurTransparency or Stage.Open and Palette.WindowTransparency or Palette.SectionTransparency or 0)
+				panel.BackgroundTransparency = Theme.Transparency(Blurred and Palette.BlurTransparency or Stage.Open and Palette.WindowTransparency or Palette.SectionTransparency or 0) * Stage.Clear
 				Stroke.Color = Glass and Color3.new(1, 1, 1) or Palette.SectionStroke
 				Stroke.Transparency = Glass and (Stage.Open and 0.9 or 0.92) or 0
 			end, Glow
@@ -15689,7 +15692,7 @@ end
 			local Swing = Camera.CFrame
 				* CFrame.new(0, 0, -Reach)
 				* CFrame.Angles(Lean.Y * 0.05, Lean.X * 0.07 - (1 - Rise) * 0.45, 0) -- faces the mouse
-				* CFrame.new(0, (Rise - 1) * 0.12 * Reach, Reach)
+				* CFrame.new(0, (Rise - 1) * 0.12 * Reach, Reach + Stage.Near)
 
 			if Stage.Pose then
 				Stage.Pose(deltaTime)
@@ -16595,15 +16598,20 @@ end
 		local Stage = Helpers.CreateStage(config.Parent or Players.LocalPlayer:WaitForChild("PlayerGui"), Theme.GetBlur)
 		local Busy = false
 		local StatusKind = nil
+		local StatusCount = 0
 		local Links, Slabs = {}, {}
 		local StopTheme
 		local Nate
+
+		-- Low graphics draw no blur, and the world came through sharp behind the text.
+		Stage.Clear = 0.45
 
 		-- Two panes of the window's glass on a hinge: the wall with the form runs away from the player, and the
 		-- wing with the links comes back out of it.
 		local Deck = Stage.MakePlane({ Left = -294, Right = -294 + MainWidth, LeftDepth = 0.97, RightDepth = 1.03, Y = 8, Height = Height, Turn = 0.4, FlatX = 0 })
 		local Wing = Stage.MakePlane({ Wall = Deck, X = MainWidth, Top = 0, Left = 0, Right = WingWidth, Height = Height, Turn = -0.9, FlatX = MainWidth })
-		local Door, Fold = 0, -0.3 -- the turns they settle at
+		local LeaveTime = 0.2
+		local WonAt, Parted = nil, 0 -- when a good key was entered, and how far the panes have slid apart since
 
 		local Person = Stage.MakePlane({ Left = -518, Right = -266, LeftDepth = 0.95, RightDepth = 0.95, Y = 8, Height = 315 })
 
@@ -16613,10 +16621,14 @@ end
 		Stage.Floor:Destroy()
 
 		-- the greeting is a name plate at the avatar's feet
-		Stage.Greeting.Left, Stage.Greeting.Right = -487, -297
+		Stage.Greeting.Left, Stage.Greeting.Right = -472, -312
 		Stage.Greeting.LeftDepth, Stage.Greeting.RightDepth = 0.95, 0.95
-		Stage.Greeting.Y = -190
-		Stage.Greeting.Resize(74)
+		Stage.Greeting.Y = -186
+		Stage.Greeting.Resize(60)
+		Stage.Hello.Position, Stage.Who.Position = UDim2.fromOffset(16, 9), UDim2.fromOffset(16, 27)
+		Stage.Hello.TextXAlignment, Stage.Who.TextXAlignment = Enum.TextXAlignment.Center, Enum.TextXAlignment.Center
+		Stage.Who.TextSize = 18
+		Stage.Hello.Parent.GlowClip.RadialGlow.Size = UDim2.new() -- the wall has the one glow
 
 		-- the avatar is at the back: a big one goes behind the text, not over it
 		for index, Plane in { Person, Wing, Deck, Stage.Greeting } do
@@ -16634,6 +16646,8 @@ end
 
 			return Slab
 		end
+
+		local Part
 
 		-- Roblox does not fire MouseLeave when the mouse goes from one SurfaceGui to another, so hover is worked
 		-- out here: where the mouse's ray meets the plane.
@@ -16676,8 +16690,12 @@ end
 		Stage.Pose = function(deltaTime)
 			local Near = 1 - math.exp(-deltaTime * 7)
 
-			Deck.Turn += (Door - Deck.Turn) * Near
-			Wing.Turn += (Fold - Wing.Turn) * Near
+			Deck.Turn -= Deck.Turn * Near
+			Wing.Turn += (-0.3 - Wing.Turn) * Near
+
+			if WonAt then
+				Part(os.clock() - WonAt)
+			end
 
 			if not Holder.Visible then
 				local Mouse = UserInputService:GetMouseLocation()
@@ -16785,25 +16803,30 @@ end
 			end)
 		end
 
-		-- small, in the gold of the mascot's key, so it is the one thing here in that color
-		local Buy = config.Buy and MakeSlab(Deck, MainWidth - Pad - 6 - 112, 18, 112, 32)
+		-- text in the gold of the mascot's key, with a little of its light behind it
+		local Buy = config.Buy and New("TextButton", {
+			Name = "Buy",
+			AnchorPoint = Vector2.new(1, 0),
+			AutoButtonColor = false,
+			BackgroundTransparency = 1,
+			FontFace = TitleFace,
+			Position = UDim2.new(1, 6, 0, 18),
+			Size = UDim2.fromOffset(90, 32), -- not automatic: that would make room for the light too
+			Text = config.Buy.Text,
+			TextColor3 = Color3.fromRGB(255, 205, 96),
+			TextSize = 18,
+		}, Main)
 
 		if Buy then
-			local Pill = New("TextButton", {
-				Name = "Buy",
-				AutoButtonColor = false,
-				BackgroundColor3 = Color3.fromRGB(243, 192, 79),
-				BorderSizePixel = 0,
-				FontFace = Rows.ActionRowTitleFont,
-				Size = UDim2.fromScale(1, 1),
-				Text = config.Buy.Text,
-				TextColor3 = Color3.fromRGB(43, 31, 8),
-				TextSize = 16,
-			}, Buy.Face.Root)
-			Helpers.Corner(Pill, UDim.new(0, 8))
+			local _, Light = Helpers.CreateRadialGlow(Buy, UDim2.fromScale(0.5, 0.5), 0, 0, Color3.fromRGB(255, 190, 70), 0.24, nil, -1)
 
-			Press(Buy, Pill)
-			Pill.MouseButton1Click:Connect(config.Buy.Callback)
+			Light.Size = UDim2.new(1, 56, 1, 30)
+
+			Buy.MouseButton1Click:Connect(config.Buy.Callback)
+			OnHover(Deck, Buy, function(on)
+				SmoothTween(Buy, EaseFast, { TextColor3 = on and Color3.fromRGB(255, 226, 158) or Color3.fromRGB(255, 205, 96) })
+				SmoothTween(Light, EaseFast, { ImageTransparency = on and 0.55 or 0.76 })
+			end)
 		end
 
 		local Close = New("TextButton", {
@@ -16814,7 +16837,7 @@ end
 			BackgroundTransparency = 1,
 			BorderSizePixel = 0,
 			FontFace = Rows.ActionRowTitleFont,
-			Position = UDim2.new(1, -12, 0, 12),
+			Position = UDim2.new(1, -12, 0, 16),
 			Size = UDim2.fromOffset(34, 34),
 			Text = "×",
 			TextSize = 26,
@@ -16832,7 +16855,7 @@ end
 		-- the look of CreateInput
 		local FieldSlab = MakeSlab(Deck, Pad + 6, 130, FormWidth - 12, 48)
 		local Field = New("Frame", { Name = "Field", BackgroundColor3 = White, BackgroundTransparency = 0.9, BorderSizePixel = 0, Size = UDim2.fromScale(1, 1) }, FieldSlab.Face.Root)
-		local FieldStroke = Helpers.Stroke(Field, 0.93)
+		local FieldStroke = Helpers.Stroke(Field, 0.84)
 		Helpers.Corner(Field, UDim.new(0, 8))
 
 		-- the loader looks for the field's card by this name
@@ -16867,7 +16890,7 @@ end
 
 		-- a script that hides the field (a notice, not a gate) hides what goes with it
 		Field:GetPropertyChangedSignal("Visible"):Connect(function()
-			for _, Item in { LaunchSlab.Face.Root, Status, Buy and Buy.Face.Root } do
+			for _, Item in { LaunchSlab.Face.Root, Status, Buy } do
 				Item.Visible = Field.Visible
 			end
 		end)
@@ -16924,14 +16947,13 @@ end
 				Key = { Row = 0, Frames = 28, Pace = 0.1 },
 				Held = { Row = 0, Frames = 1, Pace = 1 },
 				Error = { Row = 4, Frames = 6, Pace = 0.16 },
-				Dance = { Row = 5, Frames = 16, Pace = 0.11 },
 				Wave = { Row = 7, Frames = 16, Pace = 0.1 },
 			}
 			local Today = os.date("*t")
 			local Winter = Today.month == 12 or Today.month == 1 and Today.day <= 6 -- the site's dates
 			local Lines = Winter and { "Hi!", "Ho ho ho!", "Merry Christmas!", "Brr!", "Nice hat!" } or { "Hi!", "GG!", "On it!", "Easy.", "Grind time!" }
 			local ThrownLines = { "Wheee!", "Handle with care!", "Again!" }
-			local At, Speed = Vector2.new(MainWidth - Pad - 6 - 56 - 29 * Pixel, Stand), Vector2.zero -- over Buy
+			local At, Speed = Vector2.new(MainWidth - Pad - 39 - 29 * Pixel, Stand), Vector2.zero -- over Buy
 			local Clip, Clock, Until, QuietAt = Clips.Key, 0, 0, 0
 			local Held, Grab, Dragged, Thrown
 			local Face = Stage.MakePlane({ Wall = Deck, X = At.X, Top = At.Y, Left = 0, Right = 66 * Pixel, Height = 42 * Pixel, FlatX = At.X })
@@ -17083,7 +17105,7 @@ end
 			end
 
 			FieldStroke.Color = Color or Box:IsFocused() and AccentColor() or Color3.new(1, 1, 1)
-			FieldStroke.Transparency = (Color or Box:IsFocused()) and 0.4 or 0.93
+			FieldStroke.Transparency = (Color or Box:IsFocused()) and 0.4 or 0.84
 		end
 
 		local Paint = function()
@@ -17153,6 +17175,44 @@ end
 			end
 		end
 
+		-- a good key: the panes part and pass the player on both sides
+		Part = function(seconds)
+			local Along = TweenService:GetValue(math.min(seconds / LeaveTime, 1), Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+			local Moved = (Along - Parted) * 90
+
+			Parted = Along
+			Stage.Near = Along * 1.4
+			Wing.X += Moved * 2
+
+			for _, Plane in { Deck, Person, Stage.Greeting } do
+				Plane.Left -= Moved
+				Plane.Right -= Moved
+			end
+		end
+
+		local FadeOut = function()
+			local Fade = function(gui, item)
+				local Group = New("CanvasGroup", { Name = "Fade", BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1) }, gui)
+
+				item.Parent = Group
+				SmoothTween(Group, TweenInfo.new(LeaveTime, Enum.EasingStyle.Quad, Enum.EasingDirection.In), { GroupTransparency = 1 })
+			end
+
+			Stage.GreetingHidden = Stage.GreetingHidden or "Fading"
+			Stage.PaintScene()
+			PaintCard("Fading")
+			PaintWing("Fading")
+
+			if Holder.Visible then
+				Fade(Stage.Gui, Holder)
+				return
+			end
+
+			for _, Plane in Stage.Planes do
+				Fade(Plane.Gui, Plane.Root)
+			end
+		end
+
 		local Finish = function()
 			Object.Closed = true
 			StopTheme()
@@ -17169,8 +17229,20 @@ end
 			end
 
 			StatusKind = kind
+			StatusCount += 1
 			Status.Text = text or ""
 			PaintStatus()
+
+			local Mine = StatusCount
+
+			-- "Link copied" is old news after a moment
+			if not kind and not Busy then
+				task.delay(5, function()
+					if Mine == StatusCount and not Object.Closed then
+						Status.Text = ""
+					end
+				end)
+			end
 
 			if Nate and kind == "Error" then
 				Nate.Act("Error", 1.9)
@@ -17222,13 +17294,13 @@ end
 
 			Object:SetStatus(Message or "Key accepted.", "Success")
 
-			if Nate then
-				Nate.Act("Dance", 3, "Nice key!")
-			end
-
-			task.wait(0.35)
-			Door, Fold = 1.5, 0 -- unlocked: the sign unfolds and swings open
-			task.wait(0.55)
+			LaunchGradient.Color = ColorSequence.new(Color3.fromRGB(46, 174, 98))
+			LaunchLabel.Text = "Unlocked"
+			Box.TextEditable = false
+			Box:ReleaseFocus()
+			WonAt = os.clock()
+			FadeOut()
+			task.wait(LeaveTime)
 
 			if Object.Closed then
 				return
