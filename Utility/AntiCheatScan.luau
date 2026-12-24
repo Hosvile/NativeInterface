@@ -2,21 +2,38 @@
 -- Finds likely anticheats in the current game by reading every client script's bytecode. Read-only: runs, hooks and changes nothing.
 --
 --   local AntiCheatScan = loadstring(game:HttpGet("https://raw.githubusercontent.com/Hosvile/NativeInterface/main/Utility/AntiCheatScan.luau"))()
+--
+--   -- Stop your script in games with an anticheat:
+--   local Stop, Reason = AntiCheatScan:ShouldStop({ Strictness = "Confirmed" })
+--   if Stop then
+--       return -- show Reason in your own interface: games can read warn and print
+--   end
+--
+--   -- Or look at everything it found:
 --   local Report = AntiCheatScan:Scan()
 --   for _, Finding in Report.Findings do ... end
 --
--- AntiCheatScan:Scan(Options) yields for a few seconds. It errors if the executor has no getscriptbytecode. Options, all optional:
---   Print  number  how many results to print. Default 0, because games can read the console through LogService.
---   File   string  file in the executor's workspace to write Report.Text to. Default: no file.
+-- AntiCheatScan:ShouldStop(Options) scans and returns Report.ShouldStop, Report.StopReason, Report. It stops nothing by itself.
+-- AntiCheatScan:Scan(Options) returns Report.
+-- Both wait for the game to load, then yield for a few seconds. They error if the executor has no getscriptbytecode.
+-- false means nothing was found: an anticheat that runs on the server cannot be seen from here.
+--
+-- Options, all optional:
+--   Strictness  "Confirmed" (default): stop for Dangerous and Anticheat findings.
+--               "Any": also stop for Weak findings and for remotes named like an anticheat's. Many games without an anticheat have those.
+--   Print       how many results to print. Default 0, because games can read the console through LogService.
+--   File        file name in the executor's workspace to write Report.Text to. Default: no file.
 --
 -- Report:
 --   Findings       array, most dangerous first:
 --     Level        "Dangerous" (obfuscated or encrypted code, whatever it is for), "Anticheat" (readable code),
---                  "Weak" (small checks and mentions of an anticheat) or "Info" (only uses debug, getfenv or setfenv, or sits next to an anticheat)
+--                  "Weak" (small checks, mentions of an anticheat, or kept next to one) or "Info" (only uses debug, getfenv or setfenv)
 --     Script, Path, Size, Copies, Active, Score
 --     Reasons      array of strings
 --     Obfuscation  array of strings
---   Dangerous, Anticheat         how many findings have that level
+--   Dangerous, Anticheat, Weak   how many findings have that level
+--   ShouldStop     boolean, by Strictness
+--   StopReason     string for the user, or nil
 --   Scripts, Scanned, Unreadable, Unparsed, Seconds
 --   Remotes        paths of remotes named like an anticheat's
 --   RandomRemotes  how many remotes have random hex names
@@ -596,11 +613,50 @@ end
 
 local LEVELS = { "Info", "Weak", "Anticheat", "Dangerous" }
 
+-- What each strictness stops for.
+local STRICTNESS = {
+	Confirmed = { Dangerous = true, Anticheat = true },
+	Any = { Dangerous = true, Anticheat = true, Weak = true },
+}
+
+local function decide(report, strictness)
+	local paths = {}
+	for _, finding in report.Findings do
+		if STRICTNESS[strictness][finding.Level] then
+			table.insert(paths, finding.Path)
+		end
+	end
+	if strictness == "Any" then
+		table.move(report.Remotes, 1, #report.Remotes, #paths + 1, paths)
+	end
+	if #paths == 0 then
+		return false, nil
+	end
+	local more = if #paths > 3 then ` and {#paths - 3} more` else ""
+	return true, `{if strictness == "Any" then "Possible anticheat" else "Anticheat"} found: {table.concat(paths, ", ", 1, math.min(#paths, 3))}{more}`
+end
+
+do -- Self-check.
+	local function report(level, remotes)
+		return { Findings = { { Level = level, Path = "A" } }, Remotes = remotes or {} }
+	end
+	assert(decide(report("Dangerous"), "Confirmed") and decide(report("Anticheat"), "Confirmed"))
+	assert(not decide(report("Weak"), "Confirmed") and decide(report("Weak"), "Any"))
+	assert(not decide(report("Info"), "Any"))
+	assert(not decide(report("Info", { "BAC" }), "Confirmed") and decide(report("Info", { "BAC" }), "Any"))
+	assert(select(2, decide(report("Weak", { "B", "C", "D" }), "Any")) == "Possible anticheat found: A, B, C and 1 more")
+end
+
 local AntiCheatScan = {}
 
 function AntiCheatScan:Scan(options)
 	options = options or {}
+	local strictness = options.Strictness or "Confirmed"
+	assert(STRICTNESS[strictness], 'AntiCheatScan: Strictness must be "Confirmed" or "Any"')
 	assert(getscriptbytecode, "AntiCheatScan needs an executor with getscriptbytecode")
+	if not game:IsLoaded() then
+		game.Loaded:Wait()
+	end
 
 	local startedAt = os.clock()
 	local sliceStart = startedAt
@@ -729,14 +785,17 @@ function AntiCheatScan:Scan(options)
 			local nearby = flaggedIn[parent] >= 2 and flaggedIn[parent] / uniqueIn[parent] >= 0.2
 			local location = string.lower(parent:GetFullName())
 			result.related = nearby or string.find(location, "anti[%s_%-]?cheat") ~= nil or string.find(location, "%c") ~= nil
-			if result.related and not table.find(findings, result) then
-				table.insert(findings, result)
+			if result.related then
+				table.insert(result.reasons, "kept next to or inside an anticheat")
+				if not table.find(findings, result) then
+					table.insert(findings, result)
+				end
 			end
 		end
 	end
 
 	for _, result in findings do
-		result.group = if result.dangerous then 4 elseif result.anticheat then 3 elseif result.small then 2 else 1
+		result.group = if result.dangerous then 4 elseif result.anticheat then 3 elseif result.small or result.related then 2 else 1
 	end
 	table.sort(findings, function(left, right)
 		if left.group ~= right.group then
@@ -752,6 +811,7 @@ function AntiCheatScan:Scan(options)
 		Findings = {},
 		Dangerous = 0,
 		Anticheat = 0,
+		Weak = 0,
 		Scripts = #scripts,
 		Scanned = scanned,
 		Unreadable = unreadable,
@@ -805,6 +865,8 @@ function AntiCheatScan:Scan(options)
 	end
 	report.Text = `{summary}\n\n{table.concat(entries, "\n\n")}`
 
+	report.ShouldStop, report.StopReason = decide(report, strictness)
+
 	if options.File then
 		writefile(options.File, report.Text)
 	end
@@ -812,6 +874,11 @@ function AntiCheatScan:Scan(options)
 		print(`[AntiCheatScan] {summary}\n{table.concat(entries, "\n", 1, math.min(#entries, options.Print))}`)
 	end
 	return report
+end
+
+function AntiCheatScan:ShouldStop(options)
+	local report = self:Scan(options)
+	return report.ShouldStop, report.StopReason, report
 end
 
 return AntiCheatScan
