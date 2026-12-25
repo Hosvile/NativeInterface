@@ -7,7 +7,8 @@
 	Songs    Native/Interface/Music/*.mp3|ogg|wav, added by the player.
 	         Searching the list also finds free ones on Audius and in the Internet Archive's music collections
 	         (net labels, live concerts, Jamendo), and saves them there. A link to a song file works too, and with
-	         CreateWindow's MusicServer (MusicServer.py, next to this file) a YouTube or Spotify link.
+	         CreateWindow's MusicToken (Apify, see Core.ReadActor) or MusicServer (MusicServer.py, next to this
+	         file) a YouTube or Spotify link.
 	Lyrics   <song name>.lrc next to the song. When there is none, LRCLIB is asked once and the answer is saved
 	         as that file, with a time on every word when LRCLIB has them.
 	Memory   library.json, same folder: title, artist, cover and timing of every song that was played.
@@ -289,6 +290,66 @@ Core.ReadLink = function(text)
 		Length = 0,
 		File = FileName(Artist or "", Title, Mark(text)),
 	}
+end
+
+-- A path from ReadRoute -> the Apify actor that makes its MP3, and its input
+Core.ReadActor = function(route)
+	local Site, Id = string.match(route, "^/(%a+)/(.+)$")
+
+	if Site == "spotify" then
+		return "easyapi~spotify-music-mp3-downloader", { links = { "https://open.spotify.com/track/" .. Id } }
+	end
+
+	return "johnvc~youtube-download-api",
+		{ videoUrls = { "https://www.youtube.com/watch?v=" .. Id }, format = "audio", audioFormat = "mp3", audioQuality = "high", maxMinutes = 10 }
+end
+
+-- The answer of either actor -> { Url, Title, Artist?, Cover? }, or nil and why
+Core.ReadConverted = function(rows)
+	local Row = type(rows) == "table" and rows[1]
+
+	if type(Row) ~= "table" then
+		return nil
+	end
+
+	if type(Row.fileUrl) == "string" then
+		local Title, Artist = Core.SplitName(First(Row.title) or "YouTube song")
+		local Channel = First(Row.channelName)
+
+		return {
+			Url = Row.fileUrl,
+			Title = Title,
+			Artist = Artist or Channel and string.gsub(Channel, " %- Topic$", "") or nil,
+			Cover = type(Row.videoId) == "string" and "https://i.ytimg.com/vi/" .. Row.videoId .. "/mqdefault.jpg" or nil,
+		}
+	end
+
+	local Result = type(Row.result) == "table" and Row.result or {}
+
+	for _, media in type(Result.medias) == "table" and Result.medias or {} do
+		if type(media) == "table" and media.extension == "mp3" and type(media.url) == "string" then
+			return { Url = media.url, Title = First(Result.title) or "Spotify song", Artist = First(Result.author), Cover = First(Result.thumbnail) }
+		end
+	end
+
+	return nil, First(Row.errorMessage)
+end
+
+-- The data in the page of Spotify's embedded player -> title, artist and cover
+Core.ReadSpotify = function(data)
+	for _, key in { "props", "pageProps", "state", "data", "entity" } do
+		data = type(data) == "table" and data[key] or nil
+	end
+
+	if type(data) ~= "table" then
+		return nil
+	end
+
+	local Artist = type(data.artists) == "table" and data.artists[1]
+	local Look = data.visualIdentity
+	local Image = type(Look) == "table" and type(Look.image) == "table" and Look.image[1]
+
+	return First(data.name), type(Artist) == "table" and First(Artist.name) or nil, type(Image) == "table" and First(Image.url) or nil
 end
 
 -- An Audius search answer -> the songs anyone may download, up to 10 minutes (about 25 MB).
@@ -742,6 +803,19 @@ local Start = function(Kit)
 		end
 
 		return Entry
+	end
+
+	-- The player's own Apify key goes before the script's. It has its own file and is not a settings.json key:
+	-- live sync uploads those.
+	local KeyPath = Folder .. "/apify-key.txt"
+	local OwnKey = ""
+
+	pcall(function()
+		OwnKey = isfile(KeyPath) and Trim(readfile(KeyPath)) or ""
+	end)
+
+	local Token = function()
+		return OwnKey ~= "" and OwnKey or Kit.MusicToken
 	end
 
 	local WriteMemory = function()
@@ -1476,7 +1550,8 @@ local Start = function(Kit)
 	end
 
 	-- The body of a page, or nil, why, and what the site said. A page that is not there gives no reason.
-	local Http = function(site, url, query)
+	-- With input, it is posted as JSON.
+	local Http = function(site, url, query, input)
 		local Request = request or http_request or (type(syn) == "table" and syn.request)
 
 		if type(Request) ~= "function" then
@@ -1489,21 +1564,35 @@ local Start = function(Kit)
 			Parts[#Parts + 1] = key .. "=" .. HttpService:UrlEncode(tostring(value))
 		end
 
+		local Headers = { ["User-Agent"] = "MusicPlayer", ["Content-Type"] = input and "application/json" or nil }
+
+		-- the token is for Apify only: the files of the Spotify actor are on other sites
+		if Token() and string.sub(url, 1, 22) == "https://api.apify.com/" then
+			Headers.Authorization = "Bearer " .. Token()
+		end
+
 		local Ok, Answer = pcall(Request, {
 			Url = url .. (Parts[1] and "?" .. table.concat(Parts, "&") or ""),
-			Method = "GET",
-			Headers = { ["User-Agent"] = "MusicPlayer" },
+			Method = input and "POST" or "GET",
+			Headers = Headers,
+			Body = input and HttpService:JSONEncode(input) or nil,
 		})
 
 		if not Ok or type(Answer) ~= "table" then
 			return nil, site .. " could not be reached."
 		end
 
-		if Answer.StatusCode ~= 200 then
+		if Answer.StatusCode ~= 200 and Answer.StatusCode ~= 201 then
 			return nil, Answer.StatusCode ~= 404 and site .. " answered with an error." or nil, Answer.Body
 		end
 
 		return Answer.Body
+	end
+
+	local Decode = function(text)
+		local Ok, Data = pcall(HttpService.JSONDecode, HttpService, text)
+
+		return Ok and type(Data) == "table" and Data or nil
 	end
 
 	local Ask = function(site, url, query)
@@ -1513,9 +1602,67 @@ local Start = function(Kit)
 			return nil, Why
 		end
 
-		local DecodeOk, Data = pcall(HttpService.JSONDecode, HttpService, Body)
+		return Decode(Body)
+	end
 
-		return DecodeOk and type(Data) == "table" and Data or nil
+	-- A YouTube or Spotify link through Apify: names the track, and returns its MP3 or nil and why.
+	local Convert = function(track)
+		local Actor, Input = Core.ReadActor(track.Route)
+		-- the price is the actor's to change, so a song may cost 5 cents at most
+		local Body, Why, Said = Http("The converter", "https://api.apify.com/v2/actors/" .. Actor .. "/runs", { maxTotalChargeUsd = 0.05, timeout = 240 }, Input)
+
+		if not Body then
+			local Trouble = Decode(Said or "")
+
+			Trouble = Trouble and Trouble.error
+
+			return nil, type(Trouble) == "table" and type(Trouble.message) == "string" and "Converter: " .. Trouble.message or Why
+		end
+
+		local Answer = Decode(Body)
+		local Run = Answer and Answer.data
+		local Started = os.clock()
+
+		-- a YouTube song takes over a minute, longer than some executors keep a request open: so many short ones
+		while type(Run) == "table" and (Run.status == "READY" or Run.status == "RUNNING") and os.clock() - Started < 260 and not Closed do
+			Answer = Decode(Http("The converter", "https://api.apify.com/v2/actor-runs/" .. Run.id, { waitForFinish = 15 }) or "")
+
+			if Answer and type(Answer.data) == "table" then
+				Run = Answer.data
+			else
+				task.wait(2)
+			end
+		end
+
+		if type(Run) ~= "table" or Run.status ~= "SUCCEEDED" then
+			return nil, "The converter could not finish this song. Try again."
+		end
+
+		Body, Why = Http("The converter", "https://api.apify.com/v2/datasets/" .. Run.defaultDatasetId .. "/items", {})
+
+		if not Body then
+			return nil, Why
+		end
+
+		local Found, Reason = Core.ReadConverted(Decode(Body))
+
+		if not Found then
+			return nil, Reason or "The converter did not find this song."
+		end
+
+		track.Title, track.Artist, track.Cover = Found.Title, Found.Artist, Found.Cover
+
+		-- lyrics are found by the first artist, which this page has on its own
+		if track.Site == "Spotify" then
+			local Page = Http("Spotify", "https://open.spotify.com/embed" .. string.gsub(track.Route, "^/spotify", "/track"), {})
+			local Title, Artist, Picture = Core.ReadSpotify(Decode(Page and string.match(Page, '<script id="__NEXT_DATA__"[^>]*>(.-)</script>') or ""))
+
+			track.Title, track.Artist, track.Cover = Title or track.Title, Artist or track.Artist, Picture or track.Cover
+		end
+
+		track.IsLink = nil -- it has its name and cover now, so the file's own tags are not read
+
+		return Http("The converter", Found.Url, {})
 	end
 
 	local HasSync = function(found)
@@ -2075,7 +2222,6 @@ local Start = function(Kit)
 		ClearTextOnFocus = false,
 		ClipsDescendants = true,
 		FontFace = Kit.TextFont,
-		PlaceholderText = Kit.MusicServer and "Paste a YouTube or Spotify link" or "Paste a link to an MP3, OGG or WAV file",
 		Position = UDim2.fromOffset(10, 10),
 		Size = UDim2.new(1, -126, 0, 32),
 		Text = "",
@@ -2372,15 +2518,21 @@ local Start = function(Kit)
 			return
 		end
 
-		if Track.Route and not Kit.MusicServer then
-			tell("This script is not set up for YouTube and Spotify links.")
+		if Track.Route and not Token() and not Kit.MusicServer then
+			tell("YouTube and Spotify links need an Apify key. Add yours in the options below.")
 			return
 		end
 
 		Online.Busy = true
-		tell(Track.Route and "Converting. This can take 20 seconds." or "Downloading.")
+		tell(Track.Route and "Converting. This can take 2 minutes." or "Downloading.")
 
-		local Body, Why, Said = Http(Track.Route and "The converter" or Track.Site, Track.Url or Kit.MusicServer .. Track.Route, {})
+		local Body, Why, Said
+
+		if Track.Route and Token() then
+			Body, Why = Convert(Track)
+		else
+			Body, Why, Said = Http(Track.Route and "The converter" or Track.Site, Track.Url or Kit.MusicServer .. Track.Route, {})
+		end
 
 		-- the converter's own words, but not the error page of a proxy in front of it
 		if Track.Route and type(Said) == "string" and Said ~= "" and #Said < 120 and not string.find(Said, "<", 1, true) then
@@ -2875,6 +3027,87 @@ local Start = function(Kit)
 	Choice("Mini Player", 190, "MusicMini", true, { { "On", true }, { "Off", false } }, function()
 		Ui.SyncMini()
 	end)
+
+	OptionLabel("Your Apify Key", 226)
+
+	local KeyBox = New("TextBox", {
+		Name = "Key",
+		BackgroundColor3 = White,
+		BackgroundTransparency = 0.94,
+		BorderSizePixel = 0,
+		ClearTextOnFocus = false,
+		ClipsDescendants = true,
+		FontFace = Kit.TextFont,
+		Position = UDim2.new(0.42, 0, 0, 226),
+		Size = UDim2.new(0.58, -Pad, 0, 32),
+		Text = "",
+		TextSize = 15,
+		TextXAlignment = Enum.TextXAlignment.Left,
+	}, Options)
+	local KeyRemove = New("TextButton", {
+		Name = "Remove",
+		AnchorPoint = Vector2.new(1, 0),
+		AutoButtonColor = false,
+		BackgroundTransparency = 1,
+		BorderSizePixel = 0,
+		FontFace = Kit.TitleFont,
+		Position = UDim2.new(1, -Pad, 0, 226),
+		Size = UDim2.fromOffset(32, 32),
+		Text = "\u{D7}",
+		TextColor3 = White,
+		TextSize = 20,
+		TextTransparency = 0.5,
+		ZIndex = 2,
+	}, Options)
+	local KeyNote = Line(Options, "KeyNote", Kit.TextFont, 13, 34)
+
+	Corner(KeyBox)
+	New("UIPadding", { PaddingLeft = UDim.new(0, 12), PaddingRight = UDim.new(0, 32) }, KeyBox)
+	KeyRemove:SetAttribute("ThemeFixed", true)
+	KeyNote.Position = UDim2.fromOffset(Pad, 262)
+	KeyNote.Size = UDim2.new(1, -Pad * 2, 0, 34)
+	KeyNote.TextWrapped = true
+	KeyNote.TextYAlignment = Enum.TextYAlignment.Top
+	Painter(function()
+		local Palette = Theme.GetPalette()
+
+		KeyBox.TextColor3 = Palette.Text
+		KeyBox.PlaceholderColor3 = Palette.Muted
+		Quiet(KeyNote)
+	end)
+
+	-- the key itself is never shown again
+	local ShowKey = function(note)
+		KeyBox.Text = ""
+		KeyBox.PlaceholderText = OwnKey ~= "" and "Saved, ends in " .. string.sub(OwnKey, -4) or "apify_api_..."
+		KeyRemove.Visible = OwnKey ~= ""
+		KeyNote.Text = note
+			or OwnKey ~= "" and "YouTube and Spotify links use your key and your Apify credit."
+			or "Optional, for YouTube and Spotify links on your own credit. Free at apify.com: Settings, then API & Integrations."
+		LinkBox.PlaceholderText = (Token() or Kit.MusicServer) and "Paste a YouTube or Spotify link" or "Paste a link to an MP3, OGG or WAV file"
+	end
+
+	KeyBox.FocusLost:Connect(function()
+		local Key = Trim(KeyBox.Text)
+
+		if Key == "" then
+			return
+		end
+
+		if not string.find(Key, "^apify_api_%w+$") then
+			KeyNote.Text = "That is not an Apify key. It starts with apify_api_"
+			return
+		end
+
+		OwnKey = Key
+		ShowKey(not pcall(writefile, KeyPath, Key) and "This key works until you leave the game. It could not be saved." or nil)
+	end)
+	KeyRemove.MouseButton1Click:Connect(function()
+		OwnKey = ""
+		pcall(writefile, KeyPath, "") -- not every executor can delete files
+		ShowKey()
+	end)
+	ShowKey()
 	ShowSize(Setting("MusicSize", 100))
 	ShowFollow(Setting("MusicFollow", 0.6))
 	ShowOffset(0)
@@ -2903,10 +3136,10 @@ local Start = function(Kit)
 		local Below = Top + (ListHeight + Gap) * (Wide and 1 or 2)
 
 		Options.Position = UDim2.fromOffset(0, Below)
-		Options.Size = UDim2.new(1, 0, 0, 232)
+		Options.Size = UDim2.new(1, 0, 0, 304)
 		-- a narrow page has no room for the volume beside the buttons
 		VolumeBox.Visible = Width >= 430
-		Kit.SetHeight(Below + 232)
+		Kit.SetHeight(Below + 304)
 	end
 
 	----------------------------------------------------------------------------------------------------------

@@ -13,8 +13,8 @@
 -- Grid      CreateGrid. Picture cards on the page: count, search, click a gun to open its skins, pick one to set it.
 -- Music     On by default. Your own songs from Native/Interface/Music or found online, with lyrics on the page, on the screen
 --           and in the 3D world. It is always the last tab, and it downloads its player when you open it.
---           The link box downloads YouTube and Spotify links while Utility/MusicServer.py runs on this PC:
---           python MusicServer.py. Without it, the box says that the converter could not be reached.
+--           The link box downloads YouTube and Spotify links with the library's Apify key, or with your own from
+--           the tab's options.
 -- Gates     lock on every row, keybind chips
 -- Layout    header and description, paragraph, pills that wrap and pills that scroll
 -- Readout   CreateReadout is a status line. UpdateInput replaces it. It is not a text box.
@@ -151,7 +151,6 @@ local Window = Root:CreateWindow({
 	BrandText = "Interface",
 	VersionText = VersionText,
 	Parent = ResolveParent(),
-	MusicServer = "http://127.0.0.1:8787",
 	OnSettingsClick = function()
 		Log("settings click")
 	end,
@@ -2043,7 +2042,7 @@ end
 if type(Library.CreateMusic) == "function" then
 	-- made with the window, before every tab above, and still the last one
 	Log("music tab is last", Window.Tabs[#Window.Tabs].config.Text == "Music")
-	Log("music links have a converter", Window.MusicServer == "http://127.0.0.1:8787")
+	Log("music links have a token", Window.MusicToken ~= nil)
 else
 	Log("library has no CreateMusic yet")
 end

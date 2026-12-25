@@ -68,7 +68,7 @@ return LPH_JIT_MAX(function()
 		CreateWindow CreateTab CreateSection CreateSectionOption CreateLabel
 		CreateButton CreateToggle CreateSlider CreateInput CreateReadout CreateColorPicker CreateDropdown
 		CreateDropdownOption CreateMiniDropdown CreatePicker CreateGrid CreateMode CreateNotification CreateSeparator CreateParagraph
-		CreateMusic MUSIC MusicServer player songs mp3 youtube spotify link lyrics 3D lrc LRCLIB mini player
+		CreateMusic MUSIC MusicToken MusicServer player songs mp3 youtube spotify link lyrics 3D lrc LRCLIB mini player
 		CreateHome HOME dashboard live cards stats switched on chips Refresh 3D dock avatar HideGameUi Flat
 		CreateKeySystem KEY SYSTEM key gate Check OnSuccess OnClose SetStatus Launch Linkvertise Lootlabs Discord Site Buy Mascot Nate
 		SetText SetState SetValue SetSelected SetVisible SetHeader SetDescription
@@ -364,7 +364,7 @@ return LPH_JIT_MAX(function()
 		CONFIG CreateWindow: Parent?, BrandText?, VersionText?, OnSettingsClick? / SettingsCallback?,
 		                     OnCloseClick?, InlineDescriptions?, WindowScaleAnimation?,
 		                     HoverCursor?, ForceCursor?, Acrylic? / Blur?, PageSlide?, Music?,
-		                     MusicServer?
+		                     MusicToken?, MusicServer?
 		  OnCloseClick(window)  The X in the top bar calls this when it is a function.
 		                        Without it, X minimizes like the minimize button (the
 		                        restore chip brings the window back). Nothing is destroyed.
@@ -392,9 +392,10 @@ return LPH_JIT_MAX(function()
                         Several windows share one lease. false leaves the cursor alone.
 		  Music                 Default true: the Music tab, under the script's own tabs.
 		                        false leaves it out. See MUSIC.
-		  MusicServer           Address of your own Utility/MusicServer.py, "https://music.example.com".
-		                        With it, the Music tab also downloads YouTube and Spotify links.
-		                        Without it, those links say that the script is not set up for them.
+		  MusicToken            Apify API token the Music tab downloads YouTube and Spotify links with. Default: the
+		                        library's own. All players share its monthly credit. It is never shown on the page, but
+		                        anyone can read it in this file or in the script's web traffic.
+		  MusicServer           Instead of a token: address of your own Utility/MusicServer.py, "https://music.example.com".
 		  Acrylic / Blur        Default true. false: this window never blurs the world
 		                        behind it. Window:SetAcrylic(bool) changes it later.
 		                        The player's Settings > Acrylic switch (Library.SetAcrylic)
@@ -494,8 +495,14 @@ return LPH_JIT_MAX(function()
 		collections: net labels, live concerts and Jamendo albums. A press saves a song here. A pasted link
 		to an MP3, OGG or WAV file is saved too, there or in the link box over the list. The cross on a song deletes it, on the second press, with
 		its cover and the lyrics that were downloaded for it. A .lrc file the player added stays.
-		A YouTube or Spotify link needs CreateWindow's MusicServer: the address of Utility/MusicServer.py,
-		run on your own server. It answers with an MP3 that has its title, artist and cover in it. Spotify's files
+		A YouTube or Spotify link is downloaded with the library's Apify token, or with CreateWindow's
+		MusicToken or MusicServer instead.
+		MusicToken: an Apify token. Apify makes the MP3 and bills your account, 5 cents a song at most.
+		Songs go through easyapi/spotify-music-mp3-downloader or johnvc/youtube-download-api. In the token's
+		settings, allow Run on those two and access to default run storages.
+		Players can add their own Apify key in the tab's options. It is used before MusicToken and MusicServer, kept in
+		Native/Interface/Music/apify-key.txt, and never sent to live sync.
+		MusicServer: the address of Utility/MusicServer.py, run on your own server. It answers with an MP3 that has its title, artist and cover in it. Spotify's files
 		are encrypted, so it finds the same song on YouTube by artist, title and length. One song up to
 		10 minutes at a time, no playlists. How to run it is at the top of that file.
 		Lyrics come from <song name>.lrc in that folder. Without one, LRCLIB is asked by title, artist
@@ -1337,6 +1344,8 @@ return LPH_JIT_MAX(function()
 
 		CHANGELOG (one line per UI change)
 		----------------------------------
+		2026-12-25 - Music: players can add their own Apify key in the tab's options. It is used before the script's.
+		2026-12-25 - Music: YouTube and Spotify links work in every script, through the library's Apify token. CreateWindow's MusicToken replaces it (see MUSIC).
 		2026-12-25 - Music: a link box over the song list. With CreateWindow's MusicServer it downloads YouTube and Spotify links as MP3s, with title, artist and cover (see MUSIC).
 		2026-12-25 - Music: Camera Lock lets go while shift lock or first person is on. It used to turn the character away from where the player aimed.
 		2026-12-25 - Music: songs can be deleted from the list. The search also finds albums in the Internet Archive's music collections, and downloads from a pasted link.
@@ -13972,6 +13981,10 @@ end
 
 		if config.Music ~= false then
 			Object.MusicServer = type(config.MusicServer) == "string" and string.match(config.MusicServer, "^(https?://.-)/*$") or nil
+			-- the default is the owner's key, and it is public on purpose: players can use their own in the tab's options
+			Object.MusicToken = type(config.MusicToken) == "string" and config.MusicToken ~= "" and config.MusicToken
+				or not Object.MusicServer and "apify_api_pJhbfrwTnlgUKByX6AGC4W2hxDB5fy05YbSm"
+				or nil
 			Object:CreateMusic()
 		end
 
@@ -16748,6 +16761,7 @@ end
 					Note = ResolveAsset("rbxassetid://music"),
 					Icons = ResolveAsset("rbxassetid://musicicons"),
 					MusicServer = self.MusicServer,
+					MusicToken = self.MusicToken,
 					Host = Host,
 					SetHeight = SetHeight,
 					IsOpen = function()
