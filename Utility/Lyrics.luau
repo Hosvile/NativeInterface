@@ -6,7 +6,8 @@
 
 	Songs    Native/Interface/Music/*.mp3|ogg|wav, added by the player.
 	         Searching the list also finds free ones on Audius and in the Internet Archive's music collections
-	         (net labels, live concerts, Jamendo), and saves them there. A link to a song file works too.
+	         (net labels, live concerts, Jamendo), and saves them there. A link to a song file works too, and with
+	         CreateWindow's MusicServer (MusicServer.py, next to this file) a YouTube or Spotify link.
 	Lyrics   <song name>.lrc next to the song. When there is none, LRCLIB is asked once and the answer is saved
 	         as that file, with a time on every word when LRCLIB has them.
 	Memory   library.json, same folder: title, artist, cover and timing of every song that was played.
@@ -230,8 +231,38 @@ Core.ReadAlbum = function(answer, album)
 	return Tracks
 end
 
--- A link to a song file -> the song, or nil when the text is no link
+-- A YouTube video or a Spotify track -> the converter's path for it, and its id
+local ReadRoute = function(text)
+	local Host, Path = string.match(string.gsub(text, "^https?://", ""), "^([^/%s]+)/(%S+)$")
+
+	if not Host then
+		return nil
+	end
+
+	Host = string.gsub(string.gsub(string.lower(Host), "^www%.", ""), "^mu?s?i?c?%.", "")
+
+	if Host == "open.spotify.com" then
+		local Id = string.match(Path, "^track/(%w+)") or string.match(Path, "^intl%-%a+/track/(%w+)")
+
+		return Id and #Id == 22 and "/spotify/" .. Id or nil, Id
+	end
+
+	local Id = Host == "youtu.be" and string.match(Path, "^[%w_%-]+")
+		or Host == "youtube.com" and (string.match(Path, "^watch%?v=([%w_%-]+)") or string.match(Path, "^watch%?.*&v=([%w_%-]+)") or string.match(Path, "^shorts/([%w_%-]+)"))
+
+	return Id and #Id == 11 and "/youtube/" .. Id or nil, Id
+end
+
+-- A link to a song -> the song, or nil when the text is no link. One with a Route needs the converter.
 Core.ReadLink = function(text)
+	local Route, Id = ReadRoute(text)
+
+	if Route then
+		local Site = string.find(Route, "^/spotify") and "Spotify" or "YouTube"
+
+		return { Site = Site, Route = Route, IsLink = true, Title = Site .. " song", Length = 0, File = FileName("", Site, Id) }
+	end
+
 	if not string.find(text, "^https?://[^/%s]+/%S+$") then
 		return nil
 	end
@@ -1444,7 +1475,7 @@ local Start = function(Kit)
 		Ui.FillLyrics()
 	end
 
-	-- The body of a page, or nil and why. A page that is not there gives no reason.
+	-- The body of a page, or nil, why, and what the site said. A page that is not there gives no reason.
 	local Http = function(site, url, query)
 		local Request = request or http_request or (type(syn) == "table" and syn.request)
 
@@ -1469,7 +1500,7 @@ local Start = function(Kit)
 		end
 
 		if Answer.StatusCode ~= 200 then
-			return nil, Answer.StatusCode ~= 404 and site .. " answered with an error." or nil
+			return nil, Answer.StatusCode ~= 404 and site .. " answered with an error." or nil, Answer.Body
 		end
 
 		return Answer.Body
@@ -2034,6 +2065,48 @@ local Start = function(Kit)
 	VolumeBar.Frame.Size = UDim2.new(1, -46, 1, 0)
 	VolumeBar.Set(Setting("MusicVolume", 50) / 100)
 
+	-- a song from a link
+	local LinkCard = Card("Link", Host)
+	local LinkBox = New("TextBox", {
+		Name = "Link",
+		BackgroundColor3 = White,
+		BackgroundTransparency = 0.94,
+		BorderSizePixel = 0,
+		ClearTextOnFocus = false,
+		ClipsDescendants = true,
+		FontFace = Kit.TextFont,
+		PlaceholderText = Kit.MusicServer and "Paste a YouTube or Spotify link" or "Paste a link to an MP3, OGG or WAV file",
+		Position = UDim2.fromOffset(10, 10),
+		Size = UDim2.new(1, -126, 0, 32),
+		Text = "",
+		TextSize = 15,
+		TextXAlignment = Enum.TextXAlignment.Left,
+	}, LinkCard)
+	local LinkButton = New("TextButton", {
+		Name = "Download",
+		AnchorPoint = Vector2.new(1, 0),
+		AutoButtonColor = false,
+		BackgroundTransparency = 0.75,
+		BorderSizePixel = 0,
+		FontFace = Kit.TitleFont,
+		Position = UDim2.new(1, -10, 0, 10),
+		Size = UDim2.fromOffset(98, 32),
+		Text = "Download",
+		TextColor3 = White,
+		TextSize = 15,
+	}, LinkCard)
+	local LinkEdge = Stroke(LinkButton)
+	local LinkStatus = Line(LinkCard, "Status", Kit.TextFont, 13, 18)
+
+	Corner(LinkBox)
+	New("UIPadding", { PaddingLeft = UDim.new(0, 12), PaddingRight = UDim.new(0, 12) }, LinkBox)
+	Corner(LinkButton)
+	LinkButton:SetAttribute("ThemeFixed", true)
+	LinkEdge:SetAttribute("ThemeFixed", true)
+	LinkStatus.Position = UDim2.fromOffset(16, 46)
+	LinkStatus.Size = UDim2.new(1, -32, 0, 18)
+	LinkStatus.Text = "The song is saved in your Music folder."
+
 	-- song list
 	local ListCard = Card("Songs", Host)
 	local SearchBox = New("TextBox", {
@@ -2067,7 +2140,7 @@ local Start = function(Kit)
 		FontFace = Kit.TextFont,
 		Position = UDim2.fromOffset(16, 48),
 		Size = UDim2.new(1, -32, 0, 52),
-		Text = "Add songs: put MP3, OGG or WAV files in workspace/" .. Folder .. " and press refresh. Or search above for free ones, or paste a link to a song file.",
+		Text = "Add songs: put MP3, OGG or WAV files in workspace/" .. Folder .. " and press refresh. Or search above for free ones, or paste a link in the box over this list.",
 		TextSize = 13,
 		TextWrapped = true,
 		TextXAlignment = Enum.TextXAlignment.Left,
@@ -2282,33 +2355,46 @@ local Start = function(Kit)
 		FindRow.Text = 'Press Enter or here to find "' .. Query .. '" online.'
 	end
 
-	local Install = function(row)
-		local Track = row.Track
-
+	-- the player's own copy of a song that was found online
+	local Owned = function(track)
 		for _, song in Songs do
-			if song.Name == Track.File then
-				Pick(song)
-				return
+			if song.Name == track.File then
+				return song
 			end
 		end
 
+		return nil
+	end
+
+	-- tell(text) shows how it goes
+	local Install = function(Track, tell)
 		if Online.Busy then
 			return
 		end
 
-		Online.Busy = true
-		row.Artist.Text = "Downloading."
+		if Track.Route and not Kit.MusicServer then
+			tell("This script is not set up for YouTube and Spotify links.")
+			return
+		end
 
-		local Body, Why = Http(Track.Site, Track.Url, {})
+		Online.Busy = true
+		tell(Track.Route and "Converting. This can take 20 seconds." or "Downloading.")
+
+		local Body, Why, Said = Http(Track.Route and "The converter" or Track.Site, Track.Url or Kit.MusicServer .. Track.Route, {})
+
+		-- the converter's own words, but not the error page of a proxy in front of it
+		if Track.Route and type(Said) == "string" and Said ~= "" and #Said < 120 and not string.find(Said, "<", 1, true) then
+			Why = Said
+		end
+
 		local Kind = Body and Core.Kind(Body)
 		local Saved = not Closed and Kind and pcall(writefile, Folder .. "/" .. Track.File .. "." .. Kind, Body)
 
 		if Track.IsLink and Body and not Kind then
-			Why = "That link is not an MP3, OGG or WAV file."
+			Why = "That link is not one song or a song file."
 		end
 
 		if Saved then
-			-- a linked file's own tags are read when it plays
 			local Entry = { Title = Track.Title, Artist = Track.Artist, Read = not Track.IsLink or nil }
 			local Picture = Track.Cover and Http(Track.Site, Track.Cover, {})
 
@@ -2317,7 +2403,12 @@ local Start = function(Kit)
 			end
 
 			Memory[Track.File] = Entry
-			WriteMemory()
+
+			if Track.IsLink then
+				LearnTags({ Name = Track.File, Path = Folder .. "/" .. Track.File .. "." .. Kind })
+			else
+				WriteMemory()
+			end
 		end
 
 		Online.Busy = false
@@ -2331,15 +2422,68 @@ local Start = function(Kit)
 			FillSongs()
 		end
 
-		row.Artist.Text = Saved and "Added. Press to play." or Why or "This song could not be downloaded."
+		tell(Saved and "Added. Press to play." or Why or "This song could not be downloaded.")
 	end
+
+	local Press = function(row)
+		local Have = Owned(row.Track)
+
+		if Have then
+			Pick(Have)
+			return
+		end
+
+		Install(row.Track, function(text)
+			row.Artist.Text = text
+		end)
+	end
+
+	local GetLink = function()
+		local Pasted = LinkBox.Text
+		local Track = Core.ReadLink(Trim(Pasted))
+
+		if not Track then
+			LinkStatus.Text = "Paste a link first. It starts with https://"
+			return
+		end
+
+		local Have = Owned(Track)
+
+		if Have then
+			LinkStatus.Text = "You already have " .. Have.Title .. "."
+			return
+		end
+
+		if Online.Busy then
+			LinkStatus.Text = "Another song is downloading. Try again when it is done."
+			return
+		end
+
+		Install(Track, function(text)
+			LinkStatus.Text = text
+		end)
+
+		Have = not Closed and Owned(Track)
+
+		if Have then
+			LinkStatus.Text = "Added " .. Have.Title .. "."
+			LinkBox.Text = LinkBox.Text == Pasted and "" or LinkBox.Text
+		end
+	end
+
+	LinkButton.MouseButton1Click:Connect(GetLink)
+	LinkBox.FocusLost:Connect(function(enter)
+		if enter then
+			GetLink()
+		end
+	end)
 
 	local AddTrack = function(track, order)
 		local Row
 		Row = MakeRow(100000 + order, function()
 			return false
 		end, function()
-			Install(Row)
+			Press(Row)
 		end)
 		Row.Track = track
 		Row.Info = (track.Length > 0 and Minutes(track.Length) .. "  " or "") .. (track.Artist or track.Site)
@@ -2385,7 +2529,7 @@ local Start = function(Kit)
 
 		if Linked then
 			FindRow.Text = "Song from a link:"
-			Install(AddTrack(Linked, 1))
+			Press(AddTrack(Linked, 1))
 			return
 		end
 
@@ -2745,14 +2889,18 @@ local Start = function(Kit)
 		local Wide = Width >= 480
 		local Half = Wide and (Width - Gap) / 2 or Width
 		local ListHeight = 310
+		local LinkHeight = 74
+		local Top = 124 + Gap + LinkHeight + Gap
 
 		Now.Size = UDim2.new(1, 0, 0, 124)
-		ListCard.Position = UDim2.fromOffset(0, 124 + Gap)
+		LinkCard.Position = UDim2.fromOffset(0, 124 + Gap)
+		LinkCard.Size = UDim2.new(1, 0, 0, LinkHeight)
+		ListCard.Position = UDim2.fromOffset(0, Top)
 		ListCard.Size = UDim2.fromOffset(Half, ListHeight)
-		LyricCard.Position = UDim2.fromOffset(Wide and Half + Gap or 0, 124 + Gap + (Wide and 0 or ListHeight + Gap))
+		LyricCard.Position = UDim2.fromOffset(Wide and Half + Gap or 0, Top + (Wide and 0 or ListHeight + Gap))
 		LyricCard.Size = UDim2.fromOffset(Half, ListHeight)
 
-		local Below = 124 + Gap + (ListHeight + Gap) * (Wide and 1 or 2)
+		local Below = Top + (ListHeight + Gap) * (Wide and 1 or 2)
 
 		Options.Position = UDim2.fromOffset(0, Below)
 		Options.Size = UDim2.new(1, 0, 0, 232)
@@ -2905,6 +3053,12 @@ local Start = function(Kit)
 
 		SearchBox.TextColor3 = Palette.Text
 		SearchBox.PlaceholderColor3 = Palette.Muted
+		LinkBox.TextColor3 = Palette.Text
+		LinkBox.PlaceholderColor3 = Palette.Muted
+		LinkButton.BackgroundColor3 = Accent()
+		LinkEdge.Color = Accent()
+		LinkEdge.Transparency = 0.4
+		Quiet(LinkStatus)
 		FindRow.TextColor3 = Accent():Lerp(White, 0.4)
 		Quiet(ListHint)
 		Quiet(ListHelp)

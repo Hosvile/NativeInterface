@@ -68,7 +68,7 @@ return LPH_JIT_MAX(function()
 		CreateWindow CreateTab CreateSection CreateSectionOption CreateLabel
 		CreateButton CreateToggle CreateSlider CreateInput CreateReadout CreateColorPicker CreateDropdown
 		CreateDropdownOption CreateMiniDropdown CreatePicker CreateGrid CreateMode CreateNotification CreateSeparator CreateParagraph
-		CreateMusic MUSIC player songs mp3 lyrics 3D lrc LRCLIB mini player
+		CreateMusic MUSIC MusicServer player songs mp3 youtube spotify link lyrics 3D lrc LRCLIB mini player
 		CreateHome HOME dashboard live cards stats switched on chips Refresh 3D dock avatar HideGameUi Flat
 		CreateKeySystem KEY SYSTEM key gate Check OnSuccess OnClose SetStatus Launch Linkvertise Lootlabs Discord Site Buy Mascot Nate
 		SetText SetState SetValue SetSelected SetVisible SetHeader SetDescription
@@ -363,7 +363,8 @@ return LPH_JIT_MAX(function()
 
 		CONFIG CreateWindow: Parent?, BrandText?, VersionText?, OnSettingsClick? / SettingsCallback?,
 		                     OnCloseClick?, InlineDescriptions?, WindowScaleAnimation?,
-		                     HoverCursor?, ForceCursor?, Acrylic? / Blur?, PageSlide?, Music?
+		                     HoverCursor?, ForceCursor?, Acrylic? / Blur?, PageSlide?, Music?,
+		                     MusicServer?
 		  OnCloseClick(window)  The X in the top bar calls this when it is a function.
 		                        Without it, X minimizes like the minimize button (the
 		                        restore chip brings the window back). Nothing is destroyed.
@@ -391,6 +392,9 @@ return LPH_JIT_MAX(function()
                         Several windows share one lease. false leaves the cursor alone.
 		  Music                 Default true: the Music tab, under the script's own tabs.
 		                        false leaves it out. See MUSIC.
+		  MusicServer           Address of your own Utility/MusicServer.py, "https://music.example.com".
+		                        With it, the Music tab also downloads YouTube and Spotify links.
+		                        Without it, those links say that the script is not set up for them.
 		  Acrylic / Blur        Default true. false: this window never blurs the world
 		                        behind it. Window:SetAcrylic(bool) changes it later.
 		                        The player's Settings > Acrylic switch (Library.SetAcrylic)
@@ -488,8 +492,12 @@ return LPH_JIT_MAX(function()
 		The list always says how to add them. A name typed in its search box can also be looked up on
 		Audius, only songs whose artist lets anyone download them, and in the Internet Archive's music
 		collections: net labels, live concerts and Jamendo albums. A press saves a song here. A pasted link
-		to an MP3, OGG or WAV file is saved too. The cross on a song deletes it, on the second press, with
+		to an MP3, OGG or WAV file is saved too, there or in the link box over the list. The cross on a song deletes it, on the second press, with
 		its cover and the lyrics that were downloaded for it. A .lrc file the player added stays.
+		A YouTube or Spotify link needs CreateWindow's MusicServer: the address of Utility/MusicServer.py,
+		run on your own server. It answers with an MP3 that has its title, artist and cover in it. Spotify's files
+		are encrypted, so it finds the same song on YouTube by artist, title and length. One song up to
+		10 minutes at a time, no playlists. How to run it is at the top of that file.
 		Lyrics come from <song name>.lrc in that folder. Without one, LRCLIB is asked by title, artist
 		and length, and the answer is saved as that file. Title, artist and cover are read from the
 		song's own tags the first time it plays, and kept in library.json.
@@ -1329,6 +1337,7 @@ return LPH_JIT_MAX(function()
 
 		CHANGELOG (one line per UI change)
 		----------------------------------
+		2026-12-25 - Music: a link box over the song list. With CreateWindow's MusicServer it downloads YouTube and Spotify links as MP3s, with title, artist and cover (see MUSIC).
 		2026-12-25 - Music: Camera Lock lets go while shift lock or first person is on. It used to turn the character away from where the player aimed.
 		2026-12-25 - Music: songs can be deleted from the list. The search also finds albums in the Internet Archive's music collections, and downloads from a pasted link.
 		2026-12-25 - Music: Follow Time, a slider for how long 3D lyrics move with the camera, 0 to 2.5 seconds, 0.6 at first.
@@ -13962,6 +13971,7 @@ end
 		task.defer(Look.PlayWindowOpen)
 
 		if config.Music ~= false then
+			Object.MusicServer = type(config.MusicServer) == "string" and string.match(config.MusicServer, "^(https?://.-)/*$") or nil
 			Object:CreateMusic()
 		end
 
@@ -16737,6 +16747,7 @@ end
 					Save = Save,
 					Note = ResolveAsset("rbxassetid://music"),
 					Icons = ResolveAsset("rbxassetid://musicicons"),
+					MusicServer = self.MusicServer,
 					Host = Host,
 					SetHeight = SetHeight,
 					IsOpen = function()
