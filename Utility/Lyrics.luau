@@ -109,6 +109,15 @@ local DecodeText = function(encoding, bytes)
 	end))
 end
 
+-- Moves a number or a Vector3 to its goal without overshoot, at any frame rate. Returns the value and its speed.
+Core.Settle = function(value, speed, goal, rate, delta)
+	local Off = value - goal
+	local Pull = (speed + Off * rate) * delta
+	local Fade = math.exp(-rate * delta)
+
+	return goal + (Off + Pull) * Fade, (speed - Pull * rate) * Fade
+end
+
 Core.IsMp3 = function(data)
 	local First, Second = string.byte(data, 1, 2)
 
@@ -592,8 +601,8 @@ local Start = function(Kit)
 	end)
 
 	----------------------------------------------------------------------------------------------------------
-	-- 3D lyrics. Each line gets a spot in the world, tilted a little and facing where the player stood when it
-	-- began. It stays there: walk around it, or read it from behind.
+	-- 3D lyrics. Each line gets a spot in the view, tilted a little, and moves with the camera for HoldTime. Then
+	-- it stays there in the world: walk around it, or read it from behind.
 	----------------------------------------------------------------------------------------------------------
 
 	local World = { Boards = {}, Spot = 0 }
@@ -603,6 +612,7 @@ local Start = function(Kit)
 	local Depth = 5 -- copies behind each other that make the letters thick
 	local MaxRow = 640
 	local Margin = 60 -- room for a word to pop past its place
+	local HoldTime = 0.3
 	local WordSizes = {}
 
 	-- where a line appears: part of the view sideways and up, then yaw and roll in degrees
@@ -681,15 +691,13 @@ local Start = function(Kit)
 
 	local Root3D = New("Folder", { Name = "World" }, Root)
 
-	local MakePlate = function(frame, width, height, layer, unit)
+	local MakePlate = function()
 		return New("Part", {
 			Anchored = true,
 			CanCollide = false,
 			CanQuery = false,
 			CanTouch = false,
 			CastShadow = false,
-			CFrame = frame * CFrame.new(0, 0, (layer - 1) * 0.1 * unit * PixelsPerStud),
-			Size = Vector3.new(width * unit, height * unit, 0.001),
 			Transparency = 1,
 		}, Root3D)
 	end
@@ -738,42 +746,114 @@ local Start = function(Kit)
 		return 1
 	end
 
-	-- A world CFrame in view, front to the player, and the studs one canvas pixel takes there.
+	-- the player's own view, also while the camera lock shows another one
+	local PlayerView = function()
+		return World.View or workspace.CurrentCamera.CFrame
+	end
+
+	-- How far a board has to move right and up to be whole on the screen, and whether it is small enough for that.
+	local Overhang = function(view, frame, width, height)
+		local Camera = workspace.CurrentCamera
+		local Tall = math.tan(math.rad(Camera.FieldOfView) / 2) * 0.94
+		local Wide = Tall * Camera.ViewportSize.X / Camera.ViewportSize.Y
+		local Left, Right, Down, Up = -math.huge, math.huge, -math.huge, math.huge
+
+		for _, corner in { { -0.5, -0.5 }, { 0.5, -0.5 }, { -0.5, 0.5 }, { 0.5, 0.5 } } do
+			local At = view:PointToObjectSpace((frame * CFrame.new(corner[1] * width, corner[2] * height, 0)).Position)
+			local Ahead = math.max(-At.Z, 0.1)
+
+			Left, Right = math.max(Left, -Ahead * Wide - At.X), math.min(Right, Ahead * Wide - At.X)
+			Down, Up = math.max(Down, -Ahead * Tall - At.Y), math.min(Up, Ahead * Tall - At.Y)
+		end
+
+		local Fits = Left <= Right and Down <= Up
+
+		return Left <= Right and math.clamp(0, Left, Right) or (Left + Right) / 2,
+			Down <= Up and math.clamp(0, Down, Up) or (Down + Up) / 2,
+			Fits
+	end
+
+	-- Where a board goes in the player's view, whole on the screen, and the studs one canvas pixel takes there.
 	local PickSpot = function(spot, width, height)
 		local Camera = workspace.CurrentCamera
-		local Eye = Camera.CFrame.Position
-		local Look = Camera.CFrame.LookVector
+		local View = PlayerView()
+		local Shown = World.Shown or View
+		local Eye = View.Position
 		local Character = Players.LocalPlayer.Character
 		local Body = Character and Character:FindFirstChild("HumanoidRootPart")
 		local Behind = Body and (Body.Position - Eye).Magnitude or 0
-		-- looking down at your feet should not bury the text in the ground
-		local Pitch = math.clamp(math.asin(math.clamp(Look.Y, -1, 1)), -0.08, 0.5)
-		local Yaw = math.atan2(-Look.X, -Look.Z)
-		local Facing = CFrame.new(Eye) * CFrame.Angles(0, Yaw, 0) * CFrame.Angles(Pitch, 0, 0)
 		local Reach = math.clamp(Behind, 0, 40) + 17
 		local ViewHeight = 2 * Reach * math.tan(math.rad(Camera.FieldOfView) / 2)
 		local ViewWidth = ViewHeight * math.min(Camera.ViewportSize.X / Camera.ViewportSize.Y, 1.8)
-		local Unit = Reach / 22 / PixelsPerStud * Setting("MusicSize", 100) / 100
+		local Unit, Frame
 
-		-- a long line on a narrow screen
-		Unit = math.min(Unit, ViewWidth * 0.8 / width)
+		-- The camera lock can show another view than the player's own. Turn towards it until the board is in it, and
+		-- use that view itself when turning is not enough. Not from far off: the camera has to come back to the player.
+		local Turns = (Shown.Position - Eye).Magnitude < 1.5 * Reach and 11 or 10
 
-		local Middle = Facing * CFrame.new(spot[1] * ViewWidth, spot[2] * ViewHeight, -Reach)
-		local Half = width * Unit / 2
+		for turn = 0, Turns do
+			local From = turn > 10 and Shown or View:Lerp(CFrame.new(Eye) * Shown.Rotation, turn / 10)
+			local Pitch = math.asin(math.clamp(From.LookVector.Y, -1, 1))
+			-- looking down at your feet should not put the text at your feet
+			local Rise = math.clamp((math.clamp(Pitch, -0.08, 0.5) - Pitch) * Reach, -0.1 * ViewHeight, 0.1 * ViewHeight)
+			local Middle = From * CFrame.new(spot[1] * ViewWidth, spot[2] * ViewHeight + Rise, -Reach)
+
+			Unit = Reach / 22 / PixelsPerStud * Setting("MusicSize", 100) / 100
+			Frame = CFrame.lookAt(Middle.Position, From.Position) * CFrame.Angles(0, math.rad(spot[3]), math.rad(spot[4]))
+
+			for _ = 1, 12 do
+				local X, Y, Fits = Overhang(From, Frame, width * Unit, height * Unit)
+
+				Frame += From.RightVector * X + From.UpVector * Y
+
+				if Fits then
+					break
+				end
+
+				Unit *= 0.85
+			end
+
+			local X, Y = Overhang(Shown, Frame, width * Unit, height * Unit)
+
+			if math.abs(X) + math.abs(Y) < 0.01 then
+				break
+			end
+		end
+
+		return View:ToObjectSpace(Frame), Unit
+	end
+
+	-- Puts a board where it belongs in the player's view right now, in front of any wall.
+	local Place = function(board)
+		local View = PlayerView()
+		local Eye = View.Position
+		local Frame, Unit = View * board.InView, board.Unit
 		local Share = 1
 
-		for _, side in { -1, 0, 1 } do
-			Share = math.min(Share, ClearShare(Eye, (Middle * CFrame.new(side * Half, 0, 0)).Position))
+		for _, side in { -0.5, 0, 0.5 } do
+			Share = math.min(Share, ClearShare(Eye, (Frame * CFrame.new(side * board.Width * Unit, 0, 0)).Position))
 		end
 
 		if Share < 1 then
 			-- closer and smaller by the same share: it looks as big, in front of the wall
 			Share = math.max(Share * 0.92, 0.25)
 			Unit *= Share
-			Middle = CFrame.new(Eye:Lerp(Middle.Position, Share))
+			Frame = CFrame.new(Eye:Lerp(Frame.Position, Share)) * Frame.Rotation
 		end
 
-		return CFrame.lookAt(Middle.Position, Eye) * CFrame.Angles(0, math.rad(spot[3]), math.rad(spot[4])), Unit
+		board.Frame = Frame
+		board.Reach = (Frame.Position - Eye).Magnitude
+
+		for layer, plate in board.Plates do
+			plate.Part.Size = Vector3.new(board.Width * Unit, board.Height * Unit, 0.001)
+			plate.Part.CFrame = Frame * CFrame.new(0, 0, (layer - 1) * 0.1 * Unit * PixelsPerStud)
+		end
+
+		-- where the camera lock looks at it from: nearly straight, so the letters keep their depth
+		local Side = (Frame * CFrame.new(0.14 * board.Reach, 0, -0.8 * board.Reach)).Position - Frame.Position
+
+		board.Eye = Eye
+		board.Seat = Side * math.max(0.3, ClearShare(Frame.Position, Frame.Position + Side) * 0.95)
 	end
 
 	local DropBoard = function(board)
@@ -808,11 +888,21 @@ local Start = function(Kit)
 
 		World.Spot = World.Spot % #Spots + 1
 
-		local Frame, Unit = PickSpot(Spots[World.Spot], line.Width, line.Height)
-		local Board = { Line = line, Frame = Frame, Unit = Unit, Plates = {}, Labels = {}, Seen = {} }
+		local InView, Unit = PickSpot(Spots[World.Spot], line.Width, line.Height)
+		local Board = {
+			Line = line,
+			InView = InView,
+			Unit = Unit,
+			Width = line.Width,
+			Height = line.Height,
+			Made = os.clock(),
+			Plates = {},
+			Labels = {},
+			Seen = {},
+		}
 
 		for Layer = 1, Depth do
-			local Part = MakePlate(Frame, line.Width, line.Height, Layer, Unit)
+			local Part = MakePlate()
 			local Plate = {
 				Part = Part,
 				Front = MakeSide(Part, Enum.NormalId.Front, line.Width, line.Height),
@@ -855,6 +945,7 @@ local Start = function(Kit)
 			end
 		end
 
+		Place(Board)
 		World.Boards[#World.Boards + 1] = Board
 	end
 
@@ -862,9 +953,17 @@ local Start = function(Kit)
 	World.ShowTitle = function(title, artist)
 		local Width = math.clamp(math.max(WordWidth(title) * 0.62, 520) + 120, 640, 1300)
 		local Height = 250
-		local Frame, Unit = PickSpot({ 0.17, 0.04, 20, 5 }, Width, Height)
-		local Part = MakePlate(Frame, Width, Height, 1, Unit)
-		local Board = { Plates = {}, Fades = {}, Frame = Frame, Unit = Unit, Born = os.clock() }
+		local InView, Unit = PickSpot({ 0.17, 0.04, 20, 5 }, Width, Height)
+		local Part = MakePlate()
+		local Board = {
+			InView = InView,
+			Unit = Unit,
+			Width = Width,
+			Height = Height,
+			Made = os.clock(),
+			Plates = {},
+			Fades = {},
+		}
 
 		Board.Plates[1] = {
 			Part = Part,
@@ -918,6 +1017,7 @@ local Start = function(Kit)
 			Text(artist or "", 162, 46, 38, White, 0.2)
 		end
 
+		Place(Board)
 		World.Boards[#World.Boards + 1] = Board
 	end
 
@@ -925,6 +1025,71 @@ local Start = function(Kit)
 		local y = x - 1
 
 		return 1 + 2.7 * y * y * y + 1.7 * y * y
+	end
+
+	-- The camera lock: glides from line to line. Only the camera's CFrame is written, after the game has set it, and
+	-- the game gets its own back before it moves the camera again (see Return). So its type and subject stay as they
+	-- are, and letting go leads back to where the player looks.
+	local Lock = { Share = 0 }
+
+	Lock.Return = function()
+		if Lock.Own then
+			workspace.CurrentCamera.CFrame = Lock.Own
+			Lock.Own = nil
+		end
+	end
+
+	Lock.Step = function(delta, playing)
+		local Camera = workspace.CurrentCamera
+		local View = PlayerView()
+		local Board = nil
+
+		for _, board in World.Boards do
+			Board = board.Line and board or Board
+		end
+
+		local On = Board ~= nil and playing and Setting("MusicCameraLock", false)
+
+		if Camera.CameraType == Enum.CameraType.Scriptable then
+			Lock.Share = 0 -- a cutscene
+			On = false
+		end
+
+		Lock.Share = math.clamp(Lock.Share + (On and delta or -delta) / 0.8, 0, 1)
+
+		if Lock.Share == 0 then
+			Lock.Eye = nil
+			World.Shown = nil
+			return
+		end
+
+		if not Lock.Eye then
+			Lock.Eye, Lock.EyeSpeed = View.Position, Vector3.zero
+			Lock.Aim, Lock.AimSpeed = View.Position + View.LookVector * 20, Vector3.zero
+			Lock.Up, Lock.UpSpeed = View.UpVector, Vector3.zero
+		end
+
+		if On then
+			local Near = 1.05 - 0.1 * math.min(1, (os.clock() - Board.Made) / 5) -- a slow push in
+
+			local Walked = View.Position - Board.Eye
+
+			-- it goes along with a walking player, but not so far that it passes the text
+			Walked *= math.min(1, 0.6 * Board.Reach / math.max(Walked.Magnitude, 0.01))
+			Lock.ToEye = Board.Frame.Position + Board.Seat * Near + Walked
+			Lock.ToAim = Board.Frame.Position
+			Lock.ToUp = Vector3.yAxis:Lerp(Board.Frame.UpVector, 0.7)
+		end
+
+		Lock.Eye, Lock.EyeSpeed = Core.Settle(Lock.Eye, Lock.EyeSpeed, Lock.ToEye, 5.5, delta)
+		Lock.Aim, Lock.AimSpeed = Core.Settle(Lock.Aim, Lock.AimSpeed, Lock.ToAim, 6.5, delta)
+		Lock.Up, Lock.UpSpeed = Core.Settle(Lock.Up, Lock.UpSpeed, Lock.ToUp, 5.5, delta)
+		Lock.Own = View
+
+		local Share = Lock.Share * Lock.Share * (3 - 2 * Lock.Share)
+
+		World.Shown = View:Lerp(CFrame.lookAt(Lock.Eye, Lock.Aim, Lock.Up), Share)
+		Camera.CFrame = World.Shown
 	end
 
 	-- Draws every board for this moment of the song. Words follow the song's time, so pausing holds them.
@@ -936,7 +1101,7 @@ local Start = function(Kit)
 			local Board = World.Boards[index]
 			local Gone = Board.Leaving and (Clocked - Board.Leaving) / 0.9 or 0
 
-			if Board.Born and not Board.Leaving and Clocked - Board.Born > 6 then
+			if Board.Fades and not Board.Leaving and Clocked - Board.Made > 6 then
 				Board.Leaving = Clocked
 			end
 
@@ -958,7 +1123,7 @@ local Start = function(Kit)
 			end
 
 			if Board.Fades then
-				local Alpha = math.min(1, (Clocked - Board.Born) / 0.5) * (1 - Gone)
+				local Alpha = math.min(1, (Clocked - Board.Made) / 0.5) * (1 - Gone)
 
 				if Board.Alpha ~= Alpha then
 					Board.Alpha = Alpha
@@ -2216,7 +2381,9 @@ local Start = function(Kit)
 		end
 	end)
 
-	local ShowOffset = Slider("Lyric Delay", 82, -5, 5, 0.1, function(value)
+	Choice("Camera Lock", 82, "MusicCameraLock", false, { { "On", true }, { "Off", false } }, function() end)
+
+	local ShowOffset = Slider("Lyric Delay", 118, -5, 5, 0.1, function(value)
 		return string.format("%+.1f s", value)
 	end, function(value, done)
 		if not Song then
@@ -2231,7 +2398,7 @@ local Start = function(Kit)
 		end
 	end)
 
-	Choice("Mini Player", 118, "MusicMini", true, { { "On", true }, { "Off", false } }, function()
+	Choice("Mini Player", 154, "MusicMini", true, { { "On", true }, { "Off", false } }, function()
 		Ui.SyncMini()
 	end)
 	ShowSize(Setting("MusicSize", 100))
@@ -2257,10 +2424,10 @@ local Start = function(Kit)
 		local Below = 124 + Gap + (ListHeight + Gap) * (Wide and 1 or 2)
 
 		Options.Position = UDim2.fromOffset(0, Below)
-		Options.Size = UDim2.new(1, 0, 0, 160)
+		Options.Size = UDim2.new(1, 0, 0, 196)
 		-- a narrow page has no room for the volume beside the buttons
 		VolumeBox.Visible = Width >= 430
-		Kit.SetHeight(Below + 160)
+		Kit.SetHeight(Below + 196)
 	end
 
 	----------------------------------------------------------------------------------------------------------
@@ -2419,6 +2586,9 @@ local Start = function(Kit)
 		local Loaded = Sound and Sound.IsLoaded
 		local Active = Loaded and Sound.IsPlaying or false
 
+		Lock.Return() -- in case no camera step ran
+		World.View = workspace.CurrentCamera.CFrame
+
 		if Playing ~= Active then
 			Playing = Active
 			SetIcon(MainIcon, Active and "pause" or "play")
@@ -2474,6 +2644,13 @@ local Start = function(Kit)
 			FollowLyrics()
 		end
 
+		for _, board in World.Boards do
+			if os.clock() - board.Made < HoldTime then
+				Place(board)
+			end
+		end
+
+		Lock.Step(delta, Active)
 		World.Step(Now_)
 		Flat.Enabled = Mode == "Screen" and #Lines > 0
 
@@ -2484,6 +2661,8 @@ local Start = function(Kit)
 
 	-- after the camera has moved, or the first frame of a line would sit where the view was
 	Link(RunService.RenderStepped:Connect(Frame))
+	-- right before the game's camera moves, and after its controls: walking follows the view that is shown
+	RunService:BindToRenderStep("NativeMusicCamera", Enum.RenderPriority.Camera.Value - 1, Lock.Return)
 	Link(Host:GetPropertyChangedSignal("AbsoluteSize"):Connect(Arrange))
 	Link(Kit.Listen(Ui.Repaint))
 	Link(Kit.OnOpenChanged(Ui.SyncMini))
@@ -2500,6 +2679,8 @@ local Start = function(Kit)
 			connection:Disconnect()
 		end
 
+		RunService:UnbindFromRenderStep("NativeMusicCamera")
+		Lock.Return()
 		DropSound()
 		World.Clear()
 		Root:Destroy()

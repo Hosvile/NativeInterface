@@ -491,9 +491,11 @@ return LPH_JIT_MAX(function()
 		and length, and the answer is saved as that file. Title, artist and cover are read from the
 		song's own tags the first time it plays, and kept in library.json.
 
-		3D lyrics hang in the world where the player was looking when the line began. They do not
-		follow: walk around them, or read them from behind. Words appear as they are sung. A wall in
+		3D lyrics move with the camera for 0.3 seconds, then stay in the world where they are: walk
+		around them, or read them from behind. Words appear as they are sung. A wall in
 		the way brings them closer. Everything is under CoreGui, nothing is put in workspace.
+		Camera Lock (off at first) glides the camera from line to line while a song plays. It only writes
+		the camera's CFrame, never its type or subject, and leaves Scriptable cameras alone.
 
 		The page and the player are Utility/Lyrics.luau in this library's repo. It is downloaded the
 		first time the tab is opened, so a script whose player never opens it only pays for the tab.
@@ -501,7 +503,7 @@ return LPH_JIT_MAX(function()
 		page needs getcustomasset, listfiles and the other file functions, and says so without them.
 
 		One copy plays at a time: opening the page in another script stops the first one.
-		Settings are saved in settings.json: MusicDisplay ("3D", "Screen", "Off"), MusicSize (50-200),
+		Settings are saved in settings.json: MusicDisplay ("3D", "Screen", "Off"), MusicSize (50-200), MusicCameraLock,
 		MusicVolume (0-100), MusicShuffle, MusicRepeat, MusicMini, MusicMiniX, MusicMiniY. The lyric
 		delay is kept per song.
 
@@ -1322,6 +1324,7 @@ return LPH_JIT_MAX(function()
 
 		CHANGELOG (one line per UI change)
 		----------------------------------
+		2026-12-25 - Music: 3D lyrics move with the camera for 0.3 seconds before they stay in place. They always appear whole on the screen. Camera Lock, a new option, glides the camera from line to line.
 		2026-12-25 - Music: a song that does not load is tried 3 times, and a song that repeats is no longer loaded again.
 		2026-12-25 - Music: the song list always says how to add songs, and its search box finds free ones on Audius and downloads them.
 		2026-12-25 - Music: a tab that plays the songs in Native/Interface/Music, with synced lyrics on the page, on the screen and in the 3D world, and a mini player while the menu is closed. Every window has it, unless CreateWindow gets Music = false (see MUSIC).
@@ -1614,6 +1617,7 @@ return LPH_JIT_MAX(function()
 		WindowW = true,
 		WindowH = true,
 		MusicDisplay = true,
+		MusicCameraLock = true,
 		MusicSize = true,
 		MusicVolume = true,
 		MusicShuffle = true,
