@@ -601,7 +601,7 @@ local Start = function(Kit)
 	end)
 
 	----------------------------------------------------------------------------------------------------------
-	-- 3D lyrics. Each line gets a spot in the view, tilted a little, and moves with the camera for HoldTime. Then
+	-- 3D lyrics. Each line gets a spot in the view, tilted a little, and moves with the camera for the Follow Time. Then
 	-- it stays there in the world: walk around it, or read it from behind.
 	----------------------------------------------------------------------------------------------------------
 
@@ -612,7 +612,6 @@ local Start = function(Kit)
 	local Depth = 5 -- copies behind each other that make the letters thick
 	local MaxRow = 640
 	local Margin = 60 -- room for a word to pop past its place
-	local HoldTime = 0.3
 	local WordSizes = {}
 
 	-- where a line appears: part of the view sideways and up, then yaw and roll in degrees
@@ -2381,9 +2380,17 @@ local Start = function(Kit)
 		end
 	end)
 
-	Choice("Camera Lock", 82, "MusicCameraLock", false, { { "On", true }, { "Off", false } }, function() end)
+	local ShowFollow = Slider("Follow Time", 82, 0, 2.5, 0.1, function(value)
+		return string.format("%.1f s", value)
+	end, function(value, done)
+		if done then
+			Save:Set("MusicFollow", value)
+		end
+	end)
 
-	local ShowOffset = Slider("Lyric Delay", 118, -5, 5, 0.1, function(value)
+	Choice("Camera Lock", 118, "MusicCameraLock", false, { { "On", true }, { "Off", false } }, function() end)
+
+	local ShowOffset = Slider("Lyric Delay", 154, -5, 5, 0.1, function(value)
 		return string.format("%+.1f s", value)
 	end, function(value, done)
 		if not Song then
@@ -2398,10 +2405,11 @@ local Start = function(Kit)
 		end
 	end)
 
-	Choice("Mini Player", 154, "MusicMini", true, { { "On", true }, { "Off", false } }, function()
+	Choice("Mini Player", 190, "MusicMini", true, { { "On", true }, { "Off", false } }, function()
 		Ui.SyncMini()
 	end)
 	ShowSize(Setting("MusicSize", 100))
+	ShowFollow(Setting("MusicFollow", 0.3))
 	ShowOffset(0)
 
 	local Arrange = function()
@@ -2424,10 +2432,10 @@ local Start = function(Kit)
 		local Below = 124 + Gap + (ListHeight + Gap) * (Wide and 1 or 2)
 
 		Options.Position = UDim2.fromOffset(0, Below)
-		Options.Size = UDim2.new(1, 0, 0, 196)
+		Options.Size = UDim2.new(1, 0, 0, 232)
 		-- a narrow page has no room for the volume beside the buttons
 		VolumeBox.Visible = Width >= 430
-		Kit.SetHeight(Below + 196)
+		Kit.SetHeight(Below + 232)
 	end
 
 	----------------------------------------------------------------------------------------------------------
@@ -2645,7 +2653,7 @@ local Start = function(Kit)
 		end
 
 		for _, board in World.Boards do
-			if os.clock() - board.Made < HoldTime then
+			if os.clock() - board.Made < Setting("MusicFollow", 0.3) then
 				Place(board)
 			end
 		end

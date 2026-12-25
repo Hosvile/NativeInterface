@@ -491,7 +491,7 @@ return LPH_JIT_MAX(function()
 		and length, and the answer is saved as that file. Title, artist and cover are read from the
 		song's own tags the first time it plays, and kept in library.json.
 
-		3D lyrics move with the camera for 0.3 seconds, then stay in the world where they are: walk
+		3D lyrics move with the camera for the Follow Time (0.3 seconds, up to 2.5), then stay in the world: walk
 		around them, or read them from behind. Words appear as they are sung. A wall in
 		the way brings them closer. Everything is under CoreGui, nothing is put in workspace.
 		Camera Lock (off at first) glides the camera from line to line while a song plays. It only writes
@@ -504,6 +504,7 @@ return LPH_JIT_MAX(function()
 
 		One copy plays at a time: opening the page in another script stops the first one.
 		Settings are saved in settings.json: MusicDisplay ("3D", "Screen", "Off"), MusicSize (50-200), MusicCameraLock,
+		MusicFollow (0-2.5 seconds),
 		MusicVolume (0-100), MusicShuffle, MusicRepeat, MusicMini, MusicMiniX, MusicMiniY. The lyric
 		delay is kept per song.
 
@@ -1324,6 +1325,7 @@ return LPH_JIT_MAX(function()
 
 		CHANGELOG (one line per UI change)
 		----------------------------------
+		2026-12-25 - Music: Follow Time, a slider for how long 3D lyrics move with the camera, 0 to 2.5 seconds.
 		2026-12-25 - Music: 3D lyrics move with the camera for 0.3 seconds before they stay in place. They always appear whole on the screen. Camera Lock, a new option, glides the camera from line to line.
 		2026-12-25 - Music: a song that does not load is tried 3 times, and a song that repeats is no longer loaded again.
 		2026-12-25 - Music: the song list always says how to add songs, and its search box finds free ones on Audius and downloads them.
@@ -1618,6 +1620,7 @@ return LPH_JIT_MAX(function()
 		WindowH = true,
 		MusicDisplay = true,
 		MusicCameraLock = true,
+		MusicFollow = true,
 		MusicSize = true,
 		MusicVolume = true,
 		MusicShuffle = true,
