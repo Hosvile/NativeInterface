@@ -5,7 +5,8 @@
 	Start(Kit). Nothing here runs in a script that never opens the page.
 
 	Songs    Native/Interface/Music/*.mp3|ogg|wav, added by the player.
-	         Searching the list also finds free ones on Audius and saves them there.
+	         Searching the list also finds free ones on Audius and in the Internet Archive's music collections
+	         (net labels, live concerts, Jamendo), and saves them there. A link to a song file works too.
 	Lyrics   <song name>.lrc next to the song. When there is none, LRCLIB is asked once and the answer is saved
 	         as that file, with a time on every word when LRCLIB has them.
 	Memory   library.json, same folder: title, artist, cover and timing of every song that was played.
@@ -118,10 +119,145 @@ Core.Settle = function(value, speed, goal, rate, delta)
 	return goal + (Off + Pull) * Fade, (speed - Pull * rate) * Fade
 end
 
-Core.IsMp3 = function(data)
+-- "mp3", "ogg" or "wav" from the first bytes, nil for anything else, such as an error page
+Core.Kind = function(data)
 	local First, Second = string.byte(data, 1, 2)
+	local Head = string.sub(data, 1, 4)
 
-	return string.sub(data, 1, 3) == "ID3" or First == 255 and Second ~= nil and Second >= 224
+	if Head == "OggS" then
+		return "ogg"
+	elseif Head == "RIFF" then
+		return "wav"
+	elseif string.sub(data, 1, 3) == "ID3" or First == 255 and Second ~= nil and Second >= 224 then
+		return "mp3"
+	end
+
+	return nil
+end
+
+-- Plain letters only: it becomes a file name and an asset address. The list shows the real title. The id keeps two
+-- songs with one name apart.
+local FileName = function(artist, title, id)
+	local Name = string.gsub(string.gsub(artist .. " - " .. title, "[^%w %-]", ""), "%s+", " ")
+
+	Name = string.gsub(string.sub(Name, 1, 80), "^[%s%-]+", "")
+
+	return Trim(Name .. " (" .. id .. ")")
+end
+
+-- a short id for a song that has none
+local Mark = function(text)
+	local Sum = 5381
+
+	for index = 1, #text do
+		Sum = (Sum * 33 + string.byte(text, index)) % 4294967296
+	end
+
+	return string.format("%08x", Sum)
+end
+
+-- "174.08", "06:21" or "1:02:03" -> seconds
+local Seconds = function(text)
+	local Sum = 0
+
+	for part in string.gmatch(tostring(text or ""), "[%d%.]+") do
+		Sum = Sum * 60 + (tonumber(part) or 0)
+	end
+
+	return Sum
+end
+
+-- a text field of the Internet Archive: it can be a list
+local First = function(value)
+	value = type(value) == "table" and value[1] or value
+
+	return type(value) == "string" and Trim(value) ~= "" and Trim(value) or nil
+end
+
+-- Words for the Internet Archive's search, without the signs that mean something in it.
+Core.Words = function(text)
+	return Trim((string.gsub(string.lower(text), "[^%w\128-\255]+", " ")))
+end
+
+-- An Internet Archive search answer -> albums
+Core.ReadAlbums = function(answer)
+	local Albums = {}
+	local Response = type(answer) == "table" and answer.response
+
+	for _, entry in type(Response) == "table" and type(Response.docs) == "table" and Response.docs or {} do
+		local Id = type(entry) == "table" and entry.identifier
+
+		if type(Id) == "string" and string.find(Id, "^[%w%._%-]+$") then
+			Albums[#Albums + 1] = { Id = Id, Title = First(entry.title) or Id, Artist = First(entry.creator) }
+		end
+	end
+
+	return Albums
+end
+
+-- The files of an Internet Archive album -> its songs, up to 30 MB each
+Core.ReadAlbum = function(answer, album)
+	local Files = type(answer) == "table" and type(answer.result) == "table" and answer.result or {}
+	local Tracks, HasBest = {}, false
+
+	-- albums can hold every song in several qualities
+	for _, file in Files do
+		HasBest = HasBest or type(file) == "table" and file.format == "VBR MP3"
+	end
+
+	for _, file in Files do
+		local Name = type(file) == "table" and type(file.name) == "string" and file.name or ""
+		local Size = tonumber(type(file) == "table" and file.size) or 0
+
+		if string.find(string.lower(Name), "%.mp3$") and Size > 0 and Size <= 30000000 and (not HasBest or file.format == "VBR MP3") then
+			local Artist = First(file.artist) or First(file.creator) or album.Artist or "Unknown artist"
+			local Title = First(file.title) or string.match(Name, "([^/]+)%.%w+$") or Name
+
+			Tracks[#Tracks + 1] = {
+				Site = "The Internet Archive",
+				Url = "https://archive.org/download/" .. album.Id .. "/" .. string.gsub(Name, "[^%w%-%._~/]", function(letter)
+					return string.format("%%%02X", string.byte(letter))
+				end),
+				Title = Title,
+				Artist = Artist,
+				Length = Seconds(file.length),
+				Cover = "https://archive.org/services/img/" .. album.Id,
+				File = FileName(Artist, Title, Mark(album.Id .. "/" .. Name)),
+			}
+		end
+	end
+
+	return Tracks
+end
+
+-- A link to a song file -> the song, or nil when the text is no link
+Core.ReadLink = function(text)
+	if not string.find(text, "^https?://[^/%s]+/%S+$") then
+		return nil
+	end
+
+	local Name = string.match(string.gsub(text, "[%?#].*$", ""), "([^/]+)/*$") or "Song"
+
+	Name = string.gsub(Name, "%%(%x%x)", function(code)
+		return string.char(tonumber(code, 16))
+	end)
+	Name = string.gsub(Name, "%.%w%w%w%w?$", "")
+
+	if not utf8.len(Name) then
+		Name = "Song"
+	end
+
+	local Title, Artist = Core.SplitName(Name)
+
+	return {
+		Site = string.match(text, "^https?://([^/]+)"),
+		Url = text,
+		IsLink = true,
+		Title = Title,
+		Artist = Artist,
+		Length = 0,
+		File = FileName(Artist or "", Title, Mark(text)),
+	}
 end
 
 -- An Audius search answer -> the songs anyone may download, up to 10 minutes (about 25 MB).
@@ -146,18 +282,17 @@ Core.ReadTracks = function(answer)
 			and entry.duration <= 600
 		then
 			local Title, Artist = Trim(entry.title), Trim(entry.user.name)
-			-- plain letters only: it becomes a file name and an asset address. The list shows the real title.
-			local File = string.gsub(string.gsub(Artist .. " - " .. Title, "[^%w %-]", ""), "%s+", " ")
 			local Cover = type(entry.artwork) == "table" and entry.artwork["150x150"]
 
-			File = string.gsub(string.sub(File, 1, 80), "^[%s%-]+", "")
 			Tracks[#Tracks + 1] = {
-				Id = entry.id,
+				Site = "Audius",
+				-- /stream is an MP3. /download is whatever the artist uploaded, often a WAV of 100 MB.
+				Url = "https://api.audius.co/v1/tracks/" .. entry.id .. "/stream",
 				Title = Title,
 				Artist = Artist,
 				Length = entry.duration,
 				Cover = type(Cover) == "string" and string.find(Cover, "^https://") and Cover or nil,
-				File = Trim(File .. " (" .. entry.id .. ")"), -- two songs can share a name
+				File = FileName(Artist, Title, entry.id),
 			}
 		end
 	end
@@ -1047,14 +1182,16 @@ local Start = function(Kit)
 			Board = board.Line and board or Board
 		end
 
-		local On = Board ~= nil and playing and Setting("MusicCameraLock", false)
+		-- shift lock and first person: the mouse turns the view, and the character faces where the camera looks
+		local Aiming = UserInputService.MouseBehavior == Enum.MouseBehavior.LockCenter
+		local On = Board ~= nil and playing and not Aiming and Setting("MusicCameraLock", false)
 
 		if Camera.CameraType == Enum.CameraType.Scriptable then
 			Lock.Share = 0 -- a cutscene
 			On = false
 		end
 
-		Lock.Share = math.clamp(Lock.Share + (On and delta or -delta) / 0.8, 0, 1)
+		Lock.Share = math.clamp(Lock.Share + (On and delta or -delta) / (Aiming and 0.2 or 0.8), 0, 1)
 
 		if Lock.Share == 0 then
 			Lock.Eye = nil
@@ -1406,7 +1543,11 @@ local Start = function(Kit)
 
 			if HasSync(Record) then
 				Found = type(Record.lyricsfile) == "string" and Core.ReadLyricsFile(Record.lyricsfile) or Core.ReadLrc(Record.syncedLyrics)
-				pcall(writefile, Path, Core.WriteLrc(Found, song.Title, song.Artist))
+
+				if pcall(writefile, Path, Core.WriteLrc(Found, song.Title, song.Artist)) then
+					Memo(song).Lyrics = true -- not the player's own file, so it goes when the song is deleted
+					WriteMemory()
+				end
 			elseif Record then
 				Status = "This song has no words."
 			else
@@ -1926,7 +2067,7 @@ local Start = function(Kit)
 		FontFace = Kit.TextFont,
 		Position = UDim2.fromOffset(16, 48),
 		Size = UDim2.new(1, -32, 0, 52),
-		Text = "Add songs: put MP3, OGG or WAV files in workspace/" .. Folder .. " and press refresh, or search above for free ones.",
+		Text = "Add songs: put MP3, OGG or WAV files in workspace/" .. Folder .. " and press refresh. Or search above for free ones, or paste a link to a song file.",
 		TextSize = 13,
 		TextWrapped = true,
 		TextXAlignment = Enum.TextXAlignment.Left,
@@ -1971,7 +2112,8 @@ local Start = function(Kit)
 		Row.SetCover(song)
 	end
 
-	local MakeRow = function(order, isOn, click)
+	-- remove: adds a button that deletes, on its second press
+	local MakeRow = function(order, isOn, click, remove)
 		local Button = New("TextButton", {
 			Name = "Song",
 			AutoButtonColor = false,
@@ -2030,6 +2172,50 @@ local Start = function(Kit)
 		end)
 		Button.MouseButton1Click:Connect(click)
 
+		if not remove then
+			return Row
+		end
+
+		local Bin = New("TextButton", {
+			Name = "Delete",
+			AnchorPoint = Vector2.new(1, 0.5),
+			AutoButtonColor = false,
+			BackgroundTransparency = 1,
+			BorderSizePixel = 0,
+			FontFace = Kit.TitleFont,
+			Position = UDim2.new(1, -4, 0.5, 0),
+			TextColor3 = White,
+		}, Button)
+		local Armed = 0
+
+		local Arm = function(on)
+			Armed = on and os.clock() or 0
+			Bin.Size = UDim2.fromOffset(on and 60 or 28, 34)
+			Bin.Text = on and "Delete?" or "\u{D7}"
+			Bin.TextSize = on and 14 or 20
+			Bin.TextTransparency = on and 0 or 0.5
+			Row.Title.Size = UDim2.new(1, on and -118 or -86, 0, 19)
+			Row.Artist.Size = UDim2.new(1, on and -118 or -86, 0, 17)
+		end
+
+		Arm(false)
+		Bin.MouseButton1Click:Connect(function()
+			if Armed > 0 then
+				remove()
+				return
+			end
+
+			Arm(true)
+
+			local Pressed = Armed
+
+			task.delay(3, function()
+				if Armed == Pressed and Bin.Parent then
+					Arm(false)
+				end
+			end)
+		end)
+
 		return Row
 	end
 
@@ -2053,6 +2239,8 @@ local Start = function(Kit)
 				return Song == song
 			end, function()
 				Pick(song)
+			end, type(delfile) == "function" and function()
+				Ui.Remove(song)
 			end)
 			Ui.PaintRow(song)
 		end
@@ -2060,7 +2248,8 @@ local Start = function(Kit)
 		Filter()
 	end
 
-	-- Free songs from Audius, under the player's own. Only the ones their artist lets anyone download.
+	-- Free songs under the player's own: from Audius the ones their artist lets anyone download, and albums from
+	-- the Internet Archive's music collections. Its open uploads stay out: anyone can call a hit public domain there.
 	local Online = { Rows = {}, Ticket = 0, Busy = false }
 	local FindRow = New("TextButton", {
 		Name = "Find",
@@ -2110,13 +2299,18 @@ local Start = function(Kit)
 		Online.Busy = true
 		row.Artist.Text = "Downloading."
 
-		-- /stream is an MP3. /download is whatever the artist uploaded, often a WAV of 100 MB.
-		local Body, Why = Http("Audius", "https://api.audius.co/v1/tracks/" .. Track.Id .. "/stream", {})
-		local Saved = not Closed and Body and Core.IsMp3(Body) and pcall(writefile, Folder .. "/" .. Track.File .. ".mp3", Body)
+		local Body, Why = Http(Track.Site, Track.Url, {})
+		local Kind = Body and Core.Kind(Body)
+		local Saved = not Closed and Kind and pcall(writefile, Folder .. "/" .. Track.File .. "." .. Kind, Body)
+
+		if Track.IsLink and Body and not Kind then
+			Why = "That link is not an MP3, OGG or WAV file."
+		end
 
 		if Saved then
-			local Entry = { Title = Track.Title, Artist = Track.Artist, Read = true }
-			local Picture = Track.Cover and Http("Audius", Track.Cover, {})
+			-- a linked file's own tags are read when it plays
+			local Entry = { Title = Track.Title, Artist = Track.Artist, Read = not Track.IsLink or nil }
+			local Picture = Track.Cover and Http(Track.Site, Track.Cover, {})
 
 			if Picture and string.sub(Picture, 1, 3) == "\255\216\255" and pcall(writefile, CoverFolder .. "/" .. Track.File .. ".jpg", Picture) then
 				Entry.Cover = "jpg"
@@ -2140,6 +2334,44 @@ local Start = function(Kit)
 		row.Artist.Text = Saved and "Added. Press to play." or Why or "This song could not be downloaded."
 	end
 
+	local AddTrack = function(track, order)
+		local Row
+		Row = MakeRow(100000 + order, function()
+			return false
+		end, function()
+			Install(Row)
+		end)
+		Row.Track = track
+		Row.Info = (track.Length > 0 and Minutes(track.Length) .. "  " or "") .. (track.Artist or track.Site)
+		Row.Title.Text = track.Title
+		Row.Title.TextColor3 = Theme.GetPalette().Text
+		Row.Artist.Text = Row.Info
+		Online.Rows[#Online.Rows + 1] = Row
+
+		return Row
+	end
+
+	local OpenAlbum = function(album)
+		ClearOnline()
+		FindRow.Text = "Opening the album."
+
+		local Mine = Online.Ticket
+		local Data, Why = Ask("The Internet Archive", "https://archive.org/metadata/" .. album.Id .. "/files", {})
+
+		if Closed or Mine ~= Online.Ticket then
+			return
+		end
+
+		local Tracks = Core.ReadAlbum(Data, album)
+
+		FindRow.Text = (#Tracks > 0 and "Songs on this album: " .. #Tracks .. ". Press one to download it" or Why or "This album has no songs to download")
+			.. ", or here to go back."
+
+		for index, track in Tracks do
+			AddTrack(track, index)
+		end
+	end
+
 	local FindOnline = function()
 		local Query = Trim(SearchBox.Text)
 
@@ -2148,32 +2380,123 @@ local Start = function(Kit)
 		end
 
 		ClearOnline()
-		FindRow.Text = "Searching Audius."
 
-		local Mine = Online.Ticket
-		local Data, Why = Ask("Audius", "https://api.audius.co/v1/tracks/search", { query = Query, limit = 100, has_downloads = "true" })
+		local Linked = Core.ReadLink(Query)
 
-		if Closed or Mine ~= Online.Ticket then
+		if Linked then
+			FindRow.Text = "Song from a link:"
+			Install(AddTrack(Linked, 1))
 			return
 		end
 
-		local Tracks = Core.ReadTracks(Data)
+		local Mine = Online.Ticket
+		local Waiting, Songs_, Albums, Trouble = 2, 0, 0, nil
 
-		FindRow.Text = #Tracks > 0 and "Free songs on Audius: " .. #Tracks .. ". Press one to download it." or Why or "Nothing free to download on Audius. Try other words."
+		FindRow.Text = "Searching."
 
-		for index, track in Tracks do
-			local Row
-			Row = MakeRow(100000 + index, function()
-				return false
-			end, function()
-				Install(Row)
-			end)
-			Row.Track = track
-			Row.Title.Text = track.Title
-			Row.Title.TextColor3 = Theme.GetPalette().Text
-			Row.Artist.Text = Minutes(track.Length) .. "  " .. track.Artist
-			Online.Rows[index] = Row
+		local Answered = function(why)
+			Waiting -= 1
+			Trouble = Trouble or why
+
+			if Songs_ + Albums > 0 then
+				FindRow.Text = "Free songs: " .. Songs_ .. ", albums: " .. Albums .. ". Press a song to download it, or an album to see its songs."
+			elseif Waiting == 0 then
+				FindRow.Text = Trouble or "Nothing free to download. Try other words."
+			end
 		end
+
+		task.spawn(function()
+			local Data, Why = Ask("Audius", "https://api.audius.co/v1/tracks/search", { query = Query, limit = 100, has_downloads = "true" })
+
+			if Closed or Mine ~= Online.Ticket then
+				return
+			end
+
+			for index, track in Core.ReadTracks(Data) do
+				AddTrack(track, index)
+				Songs_ += 1
+			end
+
+			Answered(Why)
+		end)
+
+		task.spawn(function()
+			local Words = Core.Words(Query)
+			local Data, Why = nil, nil
+
+			if Words ~= "" then
+				Data, Why = Ask("The Internet Archive", "https://archive.org/advancedsearch.php", {
+					q = "(title:(" .. Words .. ") OR creator:(" .. Words .. ")) AND collection:(netlabels OR etree OR jamendo-albums) AND NOT collection:stream_only AND format:MP3",
+					["fl%5B%5D"] = "identifier,title,creator",
+					["sort%5B%5D"] = "downloads desc",
+					rows = 40,
+					output = "json",
+				})
+			end
+
+			if Closed or Mine ~= Online.Ticket then
+				return
+			end
+
+			for index, album in Core.ReadAlbums(Data) do
+				local Row = MakeRow(200000 + index, function()
+					return false
+				end, function()
+					OpenAlbum(album)
+				end)
+
+				Row.Title.Text = album.Title
+				Row.Title.TextColor3 = Theme.GetPalette().Text
+				Row.Artist.Text = "Album  " .. (album.Artist or "Various artists")
+				Online.Rows[#Online.Rows + 1] = Row
+				Albums += 1
+			end
+
+			Answered(Why)
+		end)
+	end
+
+	Ui.Remove = function(song)
+		if Song == song then
+			Ticket += 1
+			DropSound()
+			World.Clear()
+			Song = nil
+			SetLyrics({}, "Pick a song.")
+			Ui.PaintSong()
+		end
+
+		pcall(delfile, song.Path)
+
+		if isfile(song.Path) then
+			if Rows[song] then
+				Rows[song].Artist.Text = "This song could not be deleted."
+			end
+
+			return
+		end
+
+		local Entry = Memo(song)
+
+		if type(Entry.Cover) == "string" then
+			pcall(delfile, CoverFolder .. "/" .. song.Name .. "." .. Entry.Cover)
+		end
+
+		if Entry.Lyrics then
+			pcall(delfile, Folder .. "/" .. song.Name .. ".lrc")
+		end
+
+		Memory[song.Name] = nil
+		WriteMemory()
+
+		for _, row in Online.Rows do
+			if row.Track and row.Track.File == song.Name then
+				row.Artist.Text = row.Info
+			end
+		end
+
+		ScanFolder()
+		FillSongs()
 	end
 
 	FindRow.MouseButton1Click:Connect(FindOnline)
@@ -2409,7 +2732,7 @@ local Start = function(Kit)
 		Ui.SyncMini()
 	end)
 	ShowSize(Setting("MusicSize", 100))
-	ShowFollow(Setting("MusicFollow", 0.3))
+	ShowFollow(Setting("MusicFollow", 0.6))
 	ShowOffset(0)
 
 	local Arrange = function()
@@ -2653,7 +2976,7 @@ local Start = function(Kit)
 		end
 
 		for _, board in World.Boards do
-			if os.clock() - board.Made < Setting("MusicFollow", 0.3) then
+			if os.clock() - board.Made < Setting("MusicFollow", 0.6) then
 				Place(board)
 			end
 		end

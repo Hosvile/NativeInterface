@@ -486,16 +486,20 @@ return LPH_JIT_MAX(function()
 
 		Songs are the MP3, OGG and WAV files in Native/Interface/Music, one folder for every script.
 		The list always says how to add them. A name typed in its search box can also be looked up on
-		Audius: only songs whose artist lets anyone download them are shown, and a press saves one here.
+		Audius, only songs whose artist lets anyone download them, and in the Internet Archive's music
+		collections: net labels, live concerts and Jamendo albums. A press saves a song here. A pasted link
+		to an MP3, OGG or WAV file is saved too. The cross on a song deletes it, on the second press, with
+		its cover and the lyrics that were downloaded for it. A .lrc file the player added stays.
 		Lyrics come from <song name>.lrc in that folder. Without one, LRCLIB is asked by title, artist
 		and length, and the answer is saved as that file. Title, artist and cover are read from the
 		song's own tags the first time it plays, and kept in library.json.
 
-		3D lyrics move with the camera for the Follow Time (0.3 seconds, up to 2.5), then stay in the world: walk
+		3D lyrics move with the camera for the Follow Time (0.6 seconds, up to 2.5), then stay in the world: walk
 		around them, or read them from behind. Words appear as they are sung. A wall in
 		the way brings them closer. Everything is under CoreGui, nothing is put in workspace.
 		Camera Lock (off at first) glides the camera from line to line while a song plays. It only writes
-		the camera's CFrame, never its type or subject, and leaves Scriptable cameras alone.
+		the camera's CFrame, never its type or subject, and leaves Scriptable cameras alone. It lets go while
+		the mouse is locked to the middle: shift lock and first person.
 
 		The page and the player are Utility/Lyrics.luau in this library's repo. It is downloaded the
 		first time the tab is opened, so a script whose player never opens it only pays for the tab.
@@ -1325,7 +1329,9 @@ return LPH_JIT_MAX(function()
 
 		CHANGELOG (one line per UI change)
 		----------------------------------
-		2026-12-25 - Music: Follow Time, a slider for how long 3D lyrics move with the camera, 0 to 2.5 seconds.
+		2026-12-25 - Music: Camera Lock lets go while shift lock or first person is on. It used to turn the character away from where the player aimed.
+		2026-12-25 - Music: songs can be deleted from the list. The search also finds albums in the Internet Archive's music collections, and downloads from a pasted link.
+		2026-12-25 - Music: Follow Time, a slider for how long 3D lyrics move with the camera, 0 to 2.5 seconds, 0.6 at first.
 		2026-12-25 - Music: 3D lyrics move with the camera for 0.3 seconds before they stay in place. They always appear whole on the screen. Camera Lock, a new option, glides the camera from line to line.
 		2026-12-25 - Music: a song that does not load is tried 3 times, and a song that repeats is no longer loaded again.
 		2026-12-25 - Music: the song list always says how to add songs, and its search box finds free ones on Audius and downloads them.
