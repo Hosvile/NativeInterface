@@ -389,8 +389,8 @@ return LPH_JIT_MAX(function()
                         hide the cursor even when unlocked. The lock itself is never
                         changed. Closing the window gives back the game's icon setting.
                         Several windows share one lease. false leaves the cursor alone.
-		  Music                 Default false. true adds the Music tab under the script's own
-		                        tabs. Same as calling Window:CreateMusic(). See MUSIC.
+		  Music                 Default true: the Music tab, under the script's own tabs.
+		                        false leaves it out. See MUSIC.
 		  Acrylic / Blur        Default true. false: this window never blurs the world
 		                        behind it. Window:SetAcrylic(bool) changes it later.
 		                        The player's Settings > Acrylic switch (Library.SetAcrylic)
@@ -481,10 +481,12 @@ return LPH_JIT_MAX(function()
 		================================================================
 
 		A Music tab: the player's own songs, with lyrics in time with the music, on the page and in
-		the 3D world. Turn it on with CreateWindow{ Music = true }, or call Window:CreateMusic() once.
-		It returns the tab, which always sits under the script's own tabs.
+		the 3D world. Every window has it, unless CreateWindow gets Music = false.
+		Window:CreateMusic() returns the tab, which always sits under the script's own tabs.
 
 		Songs are the MP3, OGG and WAV files in Native/Interface/Music, one folder for every script.
+		The list always says how to add them. A name typed in its search box can also be looked up on
+		Audius: only songs whose artist lets anyone download them are shown, and a press saves one here.
 		Lyrics come from <song name>.lrc in that folder. Without one, LRCLIB is asked by title, artist
 		and length, and the answer is saved as that file. Title, artist and cover are read from the
 		song's own tags the first time it plays, and kept in library.json.
@@ -1320,7 +1322,9 @@ return LPH_JIT_MAX(function()
 
 		CHANGELOG (one line per UI change)
 		----------------------------------
-		2026-12-25 - Music: a tab that plays the songs in Native/Interface/Music, with synced lyrics on the page, on the screen and in the 3D world, and a mini player while the menu is closed. Off unless CreateWindow gets Music = true (see MUSIC).
+		2026-12-25 - Music: a song that does not load is tried 3 times, and a song that repeats is no longer loaded again.
+		2026-12-25 - Music: the song list always says how to add songs, and its search box finds free ones on Audius and downloads them.
+		2026-12-25 - Music: a tab that plays the songs in Native/Interface/Music, with synced lyrics on the page, on the screen and in the 3D world, and a mini player while the menu is closed. Every window has it, unless CreateWindow gets Music = false (see MUSIC).
 		2026-12-24 - CreateKeySystem: the Discord and link icons load with getcustomasset from the repo's Assets, or from Roblox without it.
 		2026-12-24 - CreateKeySystem: a good key turns the button green while the panes slide apart and everything fades together, in 0.2 seconds. The panel used to swing edge on, which squashed it.
 		2026-12-24 - CreateKeySystem: Buy is gold text with a soft light in place of a gold button. Its panes are more solid than the window, so the world does not show through the text on low graphics. A status without a kind goes away after 5 seconds.
@@ -13944,7 +13948,7 @@ end
 
 		task.defer(Look.PlayWindowOpen)
 
-		if config.Music == true then
+		if config.Music ~= false then
 			Object:CreateMusic()
 		end
 
@@ -16632,6 +16636,10 @@ end
 
 	-- Music (2026-12-25): the tab only. The player is Utility/Lyrics.luau. See MUSIC in the header.
 	Library.CreateMusic = function(self)
+		if self.MusicTab then
+			return self.MusicTab
+		end
+
 		local Tab = self:CreateTab({
 			Text = "Music",
 			Asset = ResolveAsset("rbxassetid://music"),
@@ -16645,6 +16653,7 @@ end
 
 		-- the script's own tabs come later, and go above it
 		Tab.IsMusic = true
+		self.MusicTab = Tab
 		Tab.References["Tab"].LayoutOrder = 1000
 		self.References["UIListLayout"].SortOrder = Enum.SortOrder.LayoutOrder
 		Object.References["Options"].Visible = false

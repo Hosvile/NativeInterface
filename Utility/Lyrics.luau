@@ -5,6 +5,7 @@
 	Start(Kit). Nothing here runs in a script that never opens the page.
 
 	Songs    Native/Interface/Music/*.mp3|ogg|wav, added by the player.
+	         Searching the list also finds free ones on Audius and saves them there.
 	Lyrics   <song name>.lrc next to the song. When there is none, LRCLIB is asked once and the answer is saved
 	         as that file, with a time on every word when LRCLIB has them.
 	Memory   library.json, same folder: title, artist, cover and timing of every song that was played.
@@ -106,6 +107,53 @@ local DecodeText = function(encoding, bytes)
 	return (string.gsub(bytes, "[\128-\255]", function(char)
 		return utf8.char(string.byte(char))
 	end))
+end
+
+Core.IsMp3 = function(data)
+	local First, Second = string.byte(data, 1, 2)
+
+	return string.sub(data, 1, 3) == "ID3" or First == 255 and Second ~= nil and Second >= 224
+end
+
+-- An Audius search answer -> the songs anyone may download, up to 10 minutes (about 25 MB).
+Core.ReadTracks = function(answer)
+	local Tracks = {}
+
+	for _, entry in type(answer) == "table" and type(answer.data) == "table" and answer.data or {} do
+		local Open = entry.is_downloadable == true
+			and entry.is_download_gated ~= true
+			and entry.is_stream_gated ~= true
+			and type(entry.access) == "table"
+			and entry.access.download == true
+
+		if
+			Open
+			and type(entry.id) == "string"
+			and string.find(entry.id, "^%w+$")
+			and type(entry.title) == "string"
+			and type(entry.user) == "table"
+			and type(entry.user.name) == "string"
+			and type(entry.duration) == "number"
+			and entry.duration <= 600
+		then
+			local Title, Artist = Trim(entry.title), Trim(entry.user.name)
+			-- plain letters only: it becomes a file name and an asset address. The list shows the real title.
+			local File = string.gsub(string.gsub(Artist .. " - " .. Title, "[^%w %-]", ""), "%s+", " ")
+			local Cover = type(entry.artwork) == "table" and entry.artwork["150x150"]
+
+			File = string.gsub(string.sub(File, 1, 80), "^[%s%-]+", "")
+			Tracks[#Tracks + 1] = {
+				Id = entry.id,
+				Title = Title,
+				Artist = Artist,
+				Length = entry.duration,
+				Cover = type(Cover) == "string" and string.find(Cover, "^https://") and Cover or nil,
+				File = Trim(File .. " (" .. entry.id .. ")"), -- two songs can share a name
+			}
+		end
+	end
+
+	return Tracks
 end
 
 -- Title, artist and cover from an ID3v2.3 or 2.4 tag. Returns {} when the file has none.
@@ -1095,11 +1143,12 @@ local Start = function(Kit)
 		Ui.FillLyrics()
 	end
 
-	local Ask = function(path, query)
+	-- The body of a page, or nil and why. A page that is not there gives no reason.
+	local Http = function(site, url, query)
 		local Request = request or http_request or (type(syn) == "table" and syn.request)
 
 		if type(Request) ~= "function" then
-			return nil
+			return nil, "This executor has no request function to go online with."
 		end
 
 		local Parts = {}
@@ -1109,20 +1158,30 @@ local Start = function(Kit)
 		end
 
 		local Ok, Answer = pcall(Request, {
-			Url = "https://lrclib.net/api/" .. path .. "?" .. table.concat(Parts, "&"),
+			Url = url .. (Parts[1] and "?" .. table.concat(Parts, "&") or ""),
 			Method = "GET",
-			Headers = { ["User-Agent"] = "NativeInterface" },
+			Headers = { ["User-Agent"] = "MusicPlayer" },
 		})
 
 		if not Ok or type(Answer) ~= "table" then
-			return nil, "LRCLIB could not be reached."
+			return nil, site .. " could not be reached."
 		end
 
 		if Answer.StatusCode ~= 200 then
-			return nil, Answer.StatusCode ~= 404 and "LRCLIB answered with an error." or nil
+			return nil, Answer.StatusCode ~= 404 and site .. " answered with an error." or nil
 		end
 
-		local DecodeOk, Data = pcall(HttpService.JSONDecode, HttpService, Answer.Body)
+		return Answer.Body
+	end
+
+	local Ask = function(site, url, query)
+		local Body, Why = Http(site, url, query)
+
+		if not Body then
+			return nil, Why
+		end
+
+		local DecodeOk, Data = pcall(HttpService.JSONDecode, HttpService, Body)
 
 		return DecodeOk and type(Data) == "table" and Data or nil
 	end
@@ -1136,7 +1195,7 @@ local Start = function(Kit)
 		local Found, Why = nil, nil
 
 		if song.Artist then
-			Found, Why = Ask("get", { track_name = song.Title, artist_name = song.Artist, duration = math.round(length) })
+			Found, Why = Ask("LRCLIB", "https://lrclib.net/api/get", { track_name = song.Title, artist_name = song.Artist, duration = math.round(length) })
 
 			if HasSync(Found) or Found and Found.instrumental == true then
 				return Found
@@ -1147,7 +1206,7 @@ local Start = function(Kit)
 			return nil, Why
 		end
 
-		local List, ListWhy = Ask("search", { q = song.Artist and song.Artist .. " " .. song.Title or song.Title })
+		local List, ListWhy = Ask("LRCLIB", "https://lrclib.net/api/search", { q = song.Artist and song.Artist .. " " .. song.Title or song.Title })
 		local Best, BestGap = nil, 4 -- a version with another length is timed differently
 
 		for _, entry in List or {} do
@@ -1239,6 +1298,16 @@ local Start = function(Kit)
 	local Step -- plays the song after or before this one
 
 	local Play = function(song)
+		-- the same song again: start it over, its sound and lyrics are still here
+		if song == Song and Sound and Sound.IsLoaded then
+			World.Clear()
+			Clock, Shown, FlatSung = 0, 0, nil
+			Sound.TimePosition = 0
+			Sound:Play()
+
+			return
+		end
+
 		Ticket += 1
 
 		local Mine = Ticket
@@ -1248,31 +1317,42 @@ local Start = function(Kit)
 		Song = song
 		Clock = 0
 
-		local Ok, Asset = pcall(getcustomasset, song.Path)
-		local Player = New("Sound", {
-			Name = "Song",
-			SoundId = Ok and Asset or "",
-			Volume = Setting("MusicVolume", 50) / 100,
-		}, Root)
-
-		Sound = Player
 		SetLyrics({}, "Loading.")
 		Ui.PaintSong()
 
 		task.spawn(function()
-			local Started = os.clock()
+			local Player
 
-			while Mine == Ticket and not Player.IsLoaded and Ok and os.clock() - Started < 10 do
-				task.wait()
-			end
+			-- a load can fail once and work the next time
+			for _ = 1, 3 do
+				DropSound()
 
-			if Mine ~= Ticket then
-				return
+				local Ok, Asset = pcall(getcustomasset, song.Path)
+				local Started = os.clock()
+
+				Player = New("Sound", {
+					Name = "Song",
+					SoundId = Ok and Asset or "",
+					Volume = Setting("MusicVolume", 50) / 100,
+				}, Root)
+				Sound = Player
+
+				while Mine == Ticket and not Player.IsLoaded and os.clock() - Started < (Ok and 6 or 0.5) do
+					task.wait()
+				end
+
+				if Mine ~= Ticket then
+					return
+				end
+
+				if Player.IsLoaded then
+					break
+				end
 			end
 
 			if not Player.IsLoaded then
 				DropSound()
-				SetLyrics({}, "This file could not be played. Try another MP3, OGG or WAV.")
+				SetLyrics({}, "This song did not load after 3 tries. Press play to try again. If no song plays, rejoin the game.")
 				Ui.PaintSong()
 
 				return
@@ -1658,7 +1738,7 @@ local Start = function(Kit)
 		BorderSizePixel = 0,
 		ClearTextOnFocus = false,
 		FontFace = Kit.TextFont,
-		PlaceholderText = "Search songs",
+		PlaceholderText = "Search or find new songs",
 		Position = UDim2.fromOffset(10, 10),
 		Size = UDim2.new(1, -56, 0, 32),
 		Text = "",
@@ -1670,33 +1750,42 @@ local Start = function(Kit)
 		Name = "Hint",
 		BackgroundTransparency = 1,
 		FontFace = Kit.TextFont,
-		Position = UDim2.fromOffset(16, 54),
-		Size = UDim2.new(1, -32, 1, -70),
-		Text = "",
+		Position = UDim2.fromOffset(16, 104),
+		Size = UDim2.new(1, -32, 1, -120),
+		Text = "No songs yet.",
 		TextSize = 15,
 		TextWrapped = true,
+	}, ListCard)
+	local ListHelp = New("TextLabel", {
+		Name = "HowTo",
+		BackgroundTransparency = 1,
+		FontFace = Kit.TextFont,
+		Position = UDim2.fromOffset(16, 48),
+		Size = UDim2.new(1, -32, 0, 52),
+		Text = "Add songs: put MP3, OGG or WAV files in workspace/" .. Folder .. " and press refresh, or search above for free ones.",
+		TextSize = 13,
+		TextWrapped = true,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		TextYAlignment = Enum.TextYAlignment.Top,
 	}, ListCard)
 	local Rows = {}
 
 	Corner(SearchBox)
 	New("UIPadding", { PaddingLeft = UDim.new(0, 12), PaddingRight = UDim.new(0, 12) }, SearchBox)
-	RowList.Position = UDim2.fromOffset(6, 50)
-	RowList.Size = UDim2.new(1, -12, 1, -56)
+	RowList.Position = UDim2.fromOffset(6, 98)
+	RowList.Size = UDim2.new(1, -12, 1, -104)
 	New("UIListLayout", { Padding = UDim.new(0, 2), SortOrder = Enum.SortOrder.LayoutOrder }, RowList)
 
 	local Filter = function()
-		local Query = string.lower(SearchBox.Text)
-		local Any = false
+		local Query = string.lower(Trim(SearchBox.Text))
 
 		for song, row in Rows do
 			local Text = string.lower(song.Title .. " " .. (song.Artist or "") .. " " .. song.Name)
 
 			row.Button.Visible = string.find(Text, Query, 1, true) ~= nil
-			Any = Any or row.Button.Visible
 		end
 
-		ListHint.Visible = not Any
-		ListHint.Text = #Songs == 0 and "Put MP3, OGG or WAV files in your executor's workspace folder, under " .. Folder .. ", then press refresh." or "No song matches."
+		ListHint.Visible = #Songs == 0 and Query == ""
 	end
 
 	Ui.PaintRow = function(song)
@@ -1718,6 +1807,76 @@ local Start = function(Kit)
 		Row.SetCover(song)
 	end
 
+	local MakeRow = function(order, isOn, click)
+		local Button = New("TextButton", {
+			Name = "Song",
+			AutoButtonColor = false,
+			BackgroundColor3 = White,
+			BackgroundTransparency = 1,
+			BorderSizePixel = 0,
+			LayoutOrder = order,
+			Size = UDim2.new(1, -4, 0, 46),
+			Text = "",
+		}, RowList)
+		local Row = { Button = Button, Edge = Stroke(Button, 1) }
+
+		Corner(Button)
+		-- a list of plain notes, not Cover(): its painter would outlive the row
+		local Box = New("ImageLabel", {
+			BackgroundColor3 = White,
+			BackgroundTransparency = 0.92,
+			BorderSizePixel = 0,
+			Position = UDim2.fromOffset(7, 6),
+			ScaleType = Enum.ScaleType.Crop,
+			Size = UDim2.fromOffset(34, 34),
+		}, Button)
+		Box:SetAttribute("ThemeFixed", true)
+		Corner(Box, UDim.new(0, 8))
+
+		local Note = New("ImageLabel", {
+			AnchorPoint = Vector2.new(0.5, 0.5),
+			BackgroundTransparency = 1,
+			Image = Kit.Note,
+			ImageTransparency = 0.45,
+			Position = UDim2.fromScale(0.5, 0.5),
+			Size = UDim2.fromOffset(16, 16),
+		}, Box)
+		Note:SetAttribute("ThemeFixed", true)
+
+		Row.SetCover = function(from)
+			Box.Image = from.Cover or ""
+			Note.Visible = not from.Cover
+		end
+		Row.Title = Line(Button, "Title", Kit.TitleFont, 15, 19)
+		Row.Artist = Line(Button, "Artist", Kit.TextFont, 13, 17)
+		Row.Title.Position = UDim2.fromOffset(50, 5)
+		Row.Title.Size = UDim2.new(1, -58, 0, 19)
+		Row.Artist.Position = UDim2.fromOffset(50, 23)
+		Row.Artist.Size = UDim2.new(1, -58, 0, 17)
+		Quiet(Row.Artist)
+		Button.MouseEnter:Connect(function()
+			if not isOn() then
+				Tween(Button, EaseFast, { BackgroundTransparency = 0.95 })
+			end
+		end)
+		Button.MouseLeave:Connect(function()
+			if not isOn() then
+				Tween(Button, EaseFast, { BackgroundTransparency = 1 })
+			end
+		end)
+		Button.MouseButton1Click:Connect(click)
+
+		return Row
+	end
+
+	local Pick = function(song)
+		if Song == song and Sound then
+			Toggle()
+		else
+			Play(song)
+		end
+	end
+
 	local FillSongs = function()
 		for _, row in Rows do
 			row.Button:Destroy()
@@ -1726,74 +1885,139 @@ local Start = function(Kit)
 		table.clear(Rows)
 
 		for index, song in Songs do
-			local Button = New("TextButton", {
-				Name = "Song",
-				AutoButtonColor = false,
-				BorderSizePixel = 0,
-				LayoutOrder = index,
-				Size = UDim2.new(1, -4, 0, 46),
-				Text = "",
-			}, RowList)
-			local Row = { Button = Button, Edge = Stroke(Button, 1) }
-			local Box
-
-			Corner(Button)
-			-- a list of plain notes, not Cover(): its painter would outlive the row
-			Box = New("ImageLabel", {
-				BackgroundColor3 = White,
-				BackgroundTransparency = 0.92,
-				BorderSizePixel = 0,
-				Position = UDim2.fromOffset(7, 6),
-				ScaleType = Enum.ScaleType.Crop,
-				Size = UDim2.fromOffset(34, 34),
-			}, Button)
-			Box:SetAttribute("ThemeFixed", true)
-			Corner(Box, UDim.new(0, 8))
-
-			local Note = New("ImageLabel", {
-				AnchorPoint = Vector2.new(0.5, 0.5),
-				BackgroundTransparency = 1,
-				Image = Kit.Note,
-				ImageTransparency = 0.45,
-				Position = UDim2.fromScale(0.5, 0.5),
-				Size = UDim2.fromOffset(16, 16),
-			}, Box)
-			Note:SetAttribute("ThemeFixed", true)
-
-			Row.SetCover = function(from)
-				Box.Image = from.Cover or ""
-				Note.Visible = not from.Cover
-			end
-			Row.Title = Line(Button, "Title", Kit.TitleFont, 15, 19)
-			Row.Artist = Line(Button, "Artist", Kit.TextFont, 13, 17)
-			Row.Title.Position = UDim2.fromOffset(50, 5)
-			Row.Title.Size = UDim2.new(1, -58, 0, 19)
-			Row.Artist.Position = UDim2.fromOffset(50, 23)
-			Row.Artist.Size = UDim2.new(1, -58, 0, 17)
-			Quiet(Row.Artist)
-			Rows[song] = Row
-			Button.MouseEnter:Connect(function()
-				if Song ~= song then
-					Tween(Button, EaseFast, { BackgroundTransparency = 0.95 })
-				end
-			end)
-			Button.MouseLeave:Connect(function()
-				if Song ~= song then
-					Tween(Button, EaseFast, { BackgroundTransparency = 1 })
-				end
-			end)
-			Button.MouseButton1Click:Connect(function()
-				if Song == song and Sound then
-					Toggle()
-				else
-					Play(song)
-				end
+			Rows[song] = MakeRow(index, function()
+				return Song == song
+			end, function()
+				Pick(song)
 			end)
 			Ui.PaintRow(song)
 		end
 
 		Filter()
 	end
+
+	-- Free songs from Audius, under the player's own. Only the ones their artist lets anyone download.
+	local Online = { Rows = {}, Ticket = 0, Busy = false }
+	local FindRow = New("TextButton", {
+		Name = "Find",
+		AutoButtonColor = false,
+		BackgroundTransparency = 1,
+		BorderSizePixel = 0,
+		FontFace = Kit.TitleFont,
+		LayoutOrder = 100000,
+		Size = UDim2.new(1, -4, 0, 44),
+		Text = "",
+		TextSize = 14,
+		TextWrapped = true,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		Visible = false,
+	}, RowList)
+
+	New("UIPadding", { PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 8) }, FindRow)
+
+	local ClearOnline = function()
+		local Query = Trim(SearchBox.Text)
+
+		Online.Ticket += 1
+
+		for _, row in Online.Rows do
+			row.Button:Destroy()
+		end
+
+		table.clear(Online.Rows)
+		FindRow.Visible = Query ~= ""
+		FindRow.Text = 'Press Enter or here to find "' .. Query .. '" online.'
+	end
+
+	local Install = function(row)
+		local Track = row.Track
+
+		for _, song in Songs do
+			if song.Name == Track.File then
+				Pick(song)
+				return
+			end
+		end
+
+		if Online.Busy then
+			return
+		end
+
+		Online.Busy = true
+		row.Artist.Text = "Downloading."
+
+		-- /stream is an MP3. /download is whatever the artist uploaded, often a WAV of 100 MB.
+		local Body, Why = Http("Audius", "https://api.audius.co/v1/tracks/" .. Track.Id .. "/stream", {})
+		local Saved = not Closed and Body and Core.IsMp3(Body) and pcall(writefile, Folder .. "/" .. Track.File .. ".mp3", Body)
+
+		if Saved then
+			local Entry = { Title = Track.Title, Artist = Track.Artist, Read = true }
+			local Picture = Track.Cover and Http("Audius", Track.Cover, {})
+
+			if Picture and string.sub(Picture, 1, 3) == "\255\216\255" and pcall(writefile, CoverFolder .. "/" .. Track.File .. ".jpg", Picture) then
+				Entry.Cover = "jpg"
+			end
+
+			Memory[Track.File] = Entry
+			WriteMemory()
+		end
+
+		Online.Busy = false
+
+		if Closed then
+			return
+		end
+
+		if Saved then
+			ScanFolder()
+			FillSongs()
+		end
+
+		row.Artist.Text = Saved and "Added. Press to play." or Why or "This song could not be downloaded."
+	end
+
+	local FindOnline = function()
+		local Query = Trim(SearchBox.Text)
+
+		if Query == "" then
+			return
+		end
+
+		ClearOnline()
+		FindRow.Text = "Searching Audius."
+
+		local Mine = Online.Ticket
+		local Data, Why = Ask("Audius", "https://api.audius.co/v1/tracks/search", { query = Query, limit = 100, has_downloads = "true" })
+
+		if Closed or Mine ~= Online.Ticket then
+			return
+		end
+
+		local Tracks = Core.ReadTracks(Data)
+
+		FindRow.Text = #Tracks > 0 and "Free songs on Audius: " .. #Tracks .. ". Press one to download it." or Why or "Nothing free to download on Audius. Try other words."
+
+		for index, track in Tracks do
+			local Row
+			Row = MakeRow(100000 + index, function()
+				return false
+			end, function()
+				Install(Row)
+			end)
+			Row.Track = track
+			Row.Title.Text = track.Title
+			Row.Title.TextColor3 = Theme.GetPalette().Text
+			Row.Artist.Text = Minutes(track.Length) .. "  " .. track.Artist
+			Online.Rows[index] = Row
+		end
+	end
+
+	FindRow.MouseButton1Click:Connect(FindOnline)
+	SearchBox.FocusLost:Connect(function(enter)
+		if enter then
+			FindOnline()
+		end
+	end)
 
 	local RefreshButton, RefreshIcon = IconButton(ListCard, "refresh", 16, function()
 		ScanFolder()
@@ -1803,7 +2027,10 @@ local Start = function(Kit)
 	RefreshButton.AnchorPoint = Vector2.new(1, 0)
 	RefreshButton.Position = UDim2.new(1, -10, 0, 10)
 	RefreshIcon.ImageTransparency = 0.3
-	SearchBox:GetPropertyChangedSignal("Text"):Connect(Filter)
+	SearchBox:GetPropertyChangedSignal("Text"):Connect(function()
+		ClearOnline()
+		Filter()
+	end)
 
 	-- lyric list
 	local LyricCard = Card("Lyrics", Host)
@@ -2019,7 +2246,7 @@ local Start = function(Kit)
 
 		local Wide = Width >= 480
 		local Half = Wide and (Width - Gap) / 2 or Width
-		local ListHeight = 264
+		local ListHeight = 310
 
 		Now.Size = UDim2.new(1, 0, 0, 124)
 		ListCard.Position = UDim2.fromOffset(0, 124 + Gap)
@@ -2167,6 +2394,10 @@ local Start = function(Kit)
 			Ui.PaintRow(song)
 		end
 
+		for _, row in Online.Rows do
+			row.Title.TextColor3 = Theme.GetPalette().Text
+		end
+
 		PaintLyricRow(LyricRow)
 		Ui.PaintSong()
 	end
@@ -2176,7 +2407,9 @@ local Start = function(Kit)
 
 		SearchBox.TextColor3 = Palette.Text
 		SearchBox.PlaceholderColor3 = Palette.Muted
+		FindRow.TextColor3 = Accent():Lerp(White, 0.4)
 		Quiet(ListHint)
+		Quiet(ListHelp)
 		Quiet(LyricHint)
 	end)
 

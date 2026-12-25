@@ -11,7 +11,7 @@
 -- Home      CreateHome. The window gives way to tilted 3D panels, the avatar and a dock. Live cards: value, progress,
 --           stats, buttons, and a chip per toggle that is on. Its two options are under Window > Visibility.
 -- Grid      CreateGrid. Picture cards on the page: count, search, click a gun to open its skins, pick one to set it.
--- Music     CreateWindow Music = true. Your own songs from Native/Interface/Music, with lyrics on the page, on the screen
+-- Music     On by default. Your own songs from Native/Interface/Music or found online, with lyrics on the page, on the screen
 --           and in the 3D world. It is always the last tab, and it downloads its player when you open it.
 -- Gates     lock on every row, keybind chips
 -- Layout    header and description, paragraph, pills that wrap and pills that scroll
@@ -149,7 +149,6 @@ local Window = Root:CreateWindow({
 	BrandText = "Interface",
 	VersionText = VersionText,
 	Parent = ResolveParent(),
-	Music = true,
 	OnSettingsClick = function()
 		Log("settings click")
 	end,
