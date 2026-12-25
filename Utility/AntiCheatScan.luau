@@ -1,49 +1,16 @@
 --!nocheck
--- Finds likely anticheats in the current game by reading every client script's bytecode. Read-only: runs, hooks and changes nothing.
---
---   local AntiCheatScan = loadstring(game:HttpGet("https://raw.githubusercontent.com/Hosvile/NativeInterface/main/Utility/AntiCheatScan.luau"))()
---
---   -- Stop your script in games with an anticheat:
---   local Stop, Reason = AntiCheatScan:ShouldStop({ Strictness = "Confirmed" })
---   if Stop then
---       return -- show Reason in your own interface: games can read warn and print
---   end
---
---   -- Or look at everything it found:
---   local Report = AntiCheatScan:Scan()
---   for _, Finding in Report.Findings do ... end
---
--- AntiCheatScan:ShouldStop(Options) scans and returns Report.ShouldStop, Report.StopReason, Report. It stops nothing by itself.
--- AntiCheatScan:Scan(Options) returns Report.
--- Both wait for the game to load, then yield for a few seconds. They error if the executor has no getscriptbytecode.
--- false means nothing was found: an anticheat that runs on the server cannot be seen from here.
---
--- Options, all optional:
---   Strictness  "Confirmed" (default): stop for Dangerous and Anticheat findings.
---               "Any": also stop for Weak findings and for remotes named like an anticheat's. Many games without an anticheat have those.
---   Print       how many results to print. Default 0, because games can read the console through LogService.
---   File        file name in the executor's workspace to write Report.Text to. Default: no file.
---
--- Report:
---   Findings       array, most dangerous first:
---     Level        "Dangerous" (obfuscated or encrypted code, whatever it is for), "Anticheat" (readable code),
---                  "Weak" (small checks, mentions of an anticheat, or kept next to one) or "Info" (only uses debug, getfenv or setfenv)
---     Script, Path, Size, Copies, Active, Score
---     Reasons      array of strings
---     Obfuscation  array of strings
---   Dangerous, Anticheat, Weak   how many findings have that level
---   ShouldStop     boolean, by Strictness
---   StopReason     string for the user, or nil
---   Scripts, Scanned, Unreadable, Unparsed, Seconds
---   Remotes        paths of remotes named like an anticheat's
---   RandomRemotes  how many remotes have random hex names
---   Text           all of it as readable text
+-- Read-only scan of every client script's bytecode for anticheat and obfuscator traits.
+-- Prints obfuscated scripts as dangerous anticheats, then readable anticheats, then small checks with weak evidence, writes every finding to AntiCheatScan.txt and returns them.
+-- The print is visible to the game through LogService: set PRINT_TOP to 0 to stay silent.
 
+local REPORT_FILE = "AntiCheatScan.txt"
 local ANTICHEAT_SCORE = 4
 local SPECIFIC_POINTS = 3 -- a script is only flagged if one signal alone is worth this much
 local OBFUSCATED_SCORE = 3
 local PACKED_WORDS = 900 -- instructions a one-line script needs before it counts as packed
-local FRAME_BUDGET = 0.004
+local FRAME_BUDGET = 0.1 -- long on purpose: a wait costs slow devices a whole frame, and nothing else of the script runs yet
+local TIME_LIMIT = 2 -- seconds until the scan stops reading scripts, which leaves room for the last script and the report
+local PRINT_TOP = 25
 
 -- Constants matched exactly, with the points each adds to the anticheat score.
 -- 1 or 2 points: ordinary games use it too. 3 or more: specific to anticheats.
@@ -76,6 +43,12 @@ local KEYWORDS = {
 	["%f[%a]ac[%s_]detect"] = 3, ["decoy[%s_]?script"] = 3,
 }
 
+-- The plain text each keyword ends with. Finding that is many times faster than running the pattern, and most scripts have none of it.
+local KEYWORD_ENDINGS = {}
+for keyword in KEYWORDS do
+	KEYWORD_ENDINGS[keyword] = string.match(keyword, "[%a ]+$")
+end
+
 -- Matched in the script's own lowercased name.
 local NAME_KEYWORDS = { "cheat", "exploit", "integrity", "detection", "security", "tamper", "antidecompil" }
 
@@ -95,6 +68,9 @@ local ACTIONS = {
 local MOVEMENT = { "WalkSpeed", "JumpPower", "JumpHeight", "HipHeight", "Gravity", "GetRealPhysicsFPS" }
 local PROBES = { "getfenv", "gcinfo", "LogService", "ScriptContext", "GetLogHistory", "MessageOut" }
 
+-- Every check in checkFunction except the freeze needs one of these.
+local CHECK_NAMES = { "[C]", "getfenv", "Kick", "FireServer", "InvokeServer" }
+
 -- A client that encrypts or signs its own remote traffic.
 local CRYPTO = { "Encrypt", "Decrypt", "Handshake", "Verify", "Sign", "PublicKey", "SHA256", "AES", "CSPRNG" }
 
@@ -113,10 +89,12 @@ local SIGNATURES = {
 -- Primitives a string decryptor or VM needs together.
 local VM_PRIMITIVES = { "byte", "char", "sub", "gsub", "concat", "unpack", "bxor", "rshift", "lshift", "getfenv", "setmetatable", "select" }
 
+local readByte = string.byte
+
 local function readVarint(bytecode, position)
 	local value, shift = 0, 0
 	repeat
-		local byte = string.byte(bytecode, position)
+		local byte = readByte(bytecode, position)
 		if not byte or shift > 28 then
 			return nil
 		end
@@ -150,8 +128,8 @@ local function readStrings(bytecode)
 	return strings, position
 end
 
--- Bytes each constant takes after its kind, for the kinds with a fixed size: nil, boolean, number, import, vectors.
-local CONSTANT_SIZES = { [0] = 0, [1] = 1, [2] = 8, [4] = 4, [7] = 16, [11] = 32 }
+-- Bytes each constant takes after its kind, for the kinds with a fixed size: nil, boolean, number, vectors.
+local CONSTANT_SIZES = { [0] = 0, [1] = 1, [2] = 8, [7] = 16, [11] = 32 }
 
 -- Points and reason when one function is an anticheat check by itself, from the names it uses and its instruction count.
 -- 4 points flags the script, 1 only lists it: ordinary games also kick on failed loading.
@@ -214,9 +192,20 @@ local function readCode(bytecode, position, strings)
 	end
 	-- "while true do end" is one jump to itself: opcode 24, which Roblox clients store as 72, then an offset of -1.
 	local FREEZE = "[\24\72]%z\255\255"
-	local freezeAt = string.find(bytecode, FREEZE, position) or math.huge
+	-- Two plain searches first: they are many times faster than the pattern, and nearly every script has neither.
+	local mayFreeze = string.find(bytecode, "\24\0\255\255", position, true) or string.find(bytecode, "\72\0\255\255", position, true)
+	local freezeAt = mayFreeze and string.find(bytecode, FREEZE, position) or math.huge
+	-- Without one of these names checkFunction finds nothing but a freeze, so what each function uses is not collected.
+	local collects = false
+	for _, name in CHECK_NAMES do
+		collects = collects or table.find(strings, name) ~= nil
+	end
 	local function varint()
-		local value
+		local value = readByte(bytecode, position)
+		if value and value < 128 then
+			position += 1
+			return value
+		end
 		value, position = readVarint(bytecode, position)
 		return value
 	end
@@ -231,6 +220,7 @@ local function readCode(bytecode, position, strings)
 		end
 	end
 	local words, names, lineWords = 0, 0, {}
+	local lineInfo = {} -- { instruction count, position of the line numbers } of every function that has them
 	local functions = varint()
 	local dataOnly = functions == 1
 	for _ = 1, functions do
@@ -251,21 +241,33 @@ local function readCode(bytecode, position, strings)
 		local uses = {}
 		local codeEnd = position
 		for constant = 0, varint() - 1 do
-			local kind = byte()
-			if kind == 3 or kind == 4 then
+			-- Read in place, not through byte and varint: this loop is most of the work.
+			local kind, first = readByte(bytecode, position, position + 1)
+			position += 1
+			if kind == 3 then
 				names += 1
-			end
-			dataOnly = dataOnly and kind ~= 4
-			if CONSTANT_SIZES[kind] then
-				position += CONSTANT_SIZES[kind]
-			elseif kind == 3 then
-				local name = strings[varint()] or ""
+				local index = first
+				if first and first < 128 then
+					position += 1
+				else
+					index = varint()
+				end
+				if not collects then
+					continue
+				end
+				local name = strings[index] or ""
 				uses[name] = true
 				if name == "Kick" then
 					uses[":Kick"] = hasInstruction(bytecode, codeStart, codeEnd, 20, constant) -- NAMECALL
 				elseif name == "script" then
 					uses["script="] = hasInstruction(bytecode, codeStart, codeEnd, 16, constant) -- SETTABLEKS
 				end
+			elseif kind == 4 then
+				names += 1
+				dataOnly = false
+				position += 4
+			elseif CONSTANT_SIZES[kind] then
+				position += CONSTANT_SIZES[kind]
 			elseif kind == 6 then
 				varint()
 			elseif kind == 5 or kind == 8 then
@@ -288,30 +290,52 @@ local function readCode(bytecode, position, strings)
 		end
 		varint() -- name
 		if byte() ~= 0 then
-			local interval = bit32.lshift(1, byte())
-			local stop = position + code -- One line delta per word, then one absolute line per interval.
-			local absoluteEnd = stop + 4 * ((code - 1) // interval + 1)
-			local line = string.unpack("<i4", bytecode, stop)
-			if (string.find(bytecode, "%Z", stop + 4) or math.huge) >= absoluteEnd then
-				while position < stop do
-					local change = math.min(string.find(bytecode, "%Z", position) or stop, stop)
-					lineWords[line] = (lineWords[line] or 0) + change - position
-					position = change
-					if change < stop then
-						line += byte() -- Deltas wrap at 256, which only splits a line's count.
-						lineWords[line] = (lineWords[line] or 0) + 1
-					end
+			table.insert(lineInfo, { code, position })
+		end
+		position = nextFunction
+	end
+
+	-- Reading line numbers is the slowest part, so only scripts that can still count as packed pay for it.
+	if words < PACKED_WORDS or names >= words * 0.09 then
+		return false, checks, dataOnly
+	end
+	for _, info in lineInfo do
+		local code = info[1]
+		position = info[2]
+		local interval = bit32.lshift(1, byte())
+		local stop = position + code -- One line delta per word, then one absolute line per interval.
+		local absoluteEnd = stop + 4 * ((code - 1) // interval + 1)
+		local line = string.unpack("<i4", bytecode, stop)
+		if (string.find(bytecode, "%Z", stop + 4) or math.huge) >= absoluteEnd then
+			while position < stop do
+				local change = math.min(string.find(bytecode, "%Z", position) or stop, stop)
+				lineWords[line] = (lineWords[line] or 0) + change - position
+				position = change
+				if change < stop then
+					line += byte() -- Deltas wrap at 256, which only splits a line's count.
+					lineWords[line] = (lineWords[line] or 0) + 1
 				end
 			end
 		end
-		position = nextFunction
 	end
 
 	local longest = 0
 	for _, count in lineWords do
 		longest = math.max(longest, count)
 	end
-	return words >= PACKED_WORDS and longest >= words * 0.9 and names < words * 0.09, checks, dataOnly
+	return longest >= words * 0.9, checks, dataOnly
+end
+
+local BINARY, MANGLED = 1, 2
+local textKinds = {} -- constant -> kind, or false. Scripts share most of their constants, so each is tested once.
+
+local function textKind(text)
+	if not utf8.len(text) or string.find(text, "[%z\1-\8\14-\31]") then
+		return BINARY
+	elseif string.find(text, "^_0x%x+$") or (#text >= 6 and string.find(text, "^[Il1_]+$") and string.find(text, "[Il]")) then
+		return MANGLED
+	end
+	return false
 end
 
 local function analyse(strings, size, name, hidden, path, packed, remotes, checks, dataOnly)
@@ -332,10 +356,14 @@ local function analyse(strings, size, name, hidden, path, packed, remotes, check
 	for _, text in strings do
 		present[text] = true
 
-		if not utf8.len(text) or string.find(text, "[%z\1-\8\14-\31]") then
-			binary += 1
+		local kind = textKinds[text]
+		if kind == nil then
+			kind = textKind(text)
+			textKinds[text] = kind
 		end
-		if string.find(text, "^_0x%x+$") or (#text >= 6 and string.find(text, "^[Il1_]+$") and string.find(text, "[Il]")) then
+		if kind == BINARY then
+			binary += 1
+		elseif kind == MANGLED then
 			mangled += 1
 		end
 		if #text > blob and #text >= 1500 and not string.find(text, "%s") then
@@ -381,7 +409,7 @@ local function analyse(strings, size, name, hidden, path, packed, remotes, check
 	local searchable = "\0" .. table.concat(short, "\0")
 	local lowered = string.lower(searchable)
 	for keyword, points in KEYWORDS do
-		local at = acts and string.find(lowered, keyword)
+		local at = acts and string.find(lowered, KEYWORD_ENDINGS[keyword], 1, true) and string.find(lowered, keyword)
 		if at then
 			-- Back up to the start of the constant that matched.
 			while string.byte(searchable, at - 1) ~= 0 do
@@ -433,7 +461,7 @@ local function analyse(strings, size, name, hidden, path, packed, remotes, check
 	end
 	for obfuscator, patterns in SIGNATURES do
 		for _, pattern in patterns do
-			if string.find(joined, "%z" .. pattern) then
+			if string.find(joined, "\0" .. string.match(pattern, "^[^%[%%]+"), 1, true) and string.find(joined, "%z" .. pattern) then
 				obfuscationScore += 3
 				table.insert(obfuscation, `{obfuscator} signature`)
 				break
@@ -603,282 +631,222 @@ end
 -- Roblox's own scripts: tens of thousands of modules, each blocking for over a second in getscriptbytecode.
 local CORE_CONTAINERS = { CoreGui = true, CorePackages = true, RobloxReplicatedStorage = true, ScriptContext = true }
 
+local coreParents = {}
 local function isCore(instance)
-	local root = instance
-	while root.Parent and root.Parent ~= game do
-		root = root.Parent
+	local parent = instance.Parent
+	if not parent or parent == game then
+		return CORE_CONTAINERS[instance.ClassName] == true
 	end
-	return CORE_CONTAINERS[root.ClassName] == true
+	if coreParents[parent] == nil then
+		coreParents[parent] = isCore(parent)
+	end
+	return coreParents[parent]
 end
 
-local LEVELS = { "Info", "Weak", "Anticheat", "Dangerous" }
-
--- What each strictness stops for.
-local STRICTNESS = {
-	Confirmed = { Dangerous = true, Anticheat = true },
-	Any = { Dangerous = true, Anticheat = true, Weak = true },
-}
-
-local function decide(report, strictness)
-	local paths = {}
-	for _, finding in report.Findings do
-		if STRICTNESS[strictness][finding.Level] then
-			table.insert(paths, finding.Path)
-		end
+local startedAt = os.clock()
+local sliceStart = startedAt
+local function breathe()
+	if os.clock() - sliceStart > FRAME_BUDGET then
+		task.wait()
+		sliceStart = os.clock()
 	end
-	if strictness == "Any" then
-		table.move(report.Remotes, 1, #report.Remotes, #paths + 1, paths)
-	end
-	if #paths == 0 then
-		return false, nil
-	end
-	local more = if #paths > 3 then ` and {#paths - 3} more` else ""
-	return true, `{if strictness == "Any" then "Possible anticheat" else "Anticheat"} found: {table.concat(paths, ", ", 1, math.min(#paths, 3))}{more}`
 end
 
-do -- Self-check.
-	local function report(level, remotes)
-		return { Findings = { { Level = level, Path = "A" } }, Remotes = remotes or {} }
+local seen, scripts = {}, {}
+local function collect(list)
+	for index, instance in list do
+		if index % 100 == 0 then
+			breathe()
+		end
+		if not seen[instance] and typeof(instance) == "Instance" and instance:IsA("LuaSourceContainer") and not isCore(instance) then
+			seen[instance] = true
+			table.insert(scripts, instance)
+		end
 	end
-	assert(decide(report("Dangerous"), "Confirmed") and decide(report("Anticheat"), "Confirmed"))
-	assert(not decide(report("Weak"), "Confirmed") and decide(report("Weak"), "Any"))
-	assert(not decide(report("Info"), "Any"))
-	assert(not decide(report("Info", { "BAC" }), "Confirmed") and decide(report("Info", { "BAC" }), "Any"))
-	assert(select(2, decide(report("Weak", { "B", "C", "D" }), "Any")) == "Possible anticheat found: A, B, C and 1 more")
+end
+-- Most suspicious first, in case the time runs out: running and hidden scripts, then modules in use, then the rest.
+local running = getrunningscripts()
+collect(running)
+collect(getnilinstances())
+-- Anticheat modules often destroy themselves after loading: only these lists still return them.
+local loaded = getloadedmodules()
+collect(loaded)
+collect(getscripts())
+local isRunning = {}
+for _, list in { loaded, running } do
+	for _, instance in list do
+		isRunning[instance] = true
+	end
 end
 
-local AntiCheatScan = {}
+local function isActive(instance)
+	-- A script can disable and destroy itself and keep running.
+	return isRunning[instance] == true or (not instance:IsA("ModuleScript") and instance.Enabled)
+end
 
-function AntiCheatScan:Scan(options)
-	options = options or {}
-	local strictness = options.Strictness or "Confirmed"
-	assert(STRICTNESS[strictness], 'AntiCheatScan: Strictness must be "Confirmed" or "Any"')
-	assert(getscriptbytecode, "AntiCheatScan needs an executor with getscriptbytecode")
-	if not game:IsLoaded() then
-		game.Loaded:Wait()
+local remotes = {} -- name -> path, for remotes named like an anticheat's
+local randomRemotes = 0
+for _, service in game:GetChildren() do
+	if isCore(service) then
+		continue
 	end
-
-	local startedAt = os.clock()
-	local sliceStart = startedAt
-	local function breathe()
-		if os.clock() - sliceStart > FRAME_BUDGET then
-			task.wait()
-			sliceStart = os.clock()
+	local descendants = service:QueryDescendants("LuaSourceContainer, BaseRemoteEvent, RemoteFunction")
+	collect(descendants)
+	for index, instance in descendants do
+		if index % 100 == 0 then
+			breathe()
 		end
-	end
-
-	local seen, scripts = {}, {}
-	local function collect(list)
-		for index, instance in list do
-			if index % 100 == 0 then
-				breathe()
+		if instance:IsA("BaseRemoteEvent") or instance:IsA("RemoteFunction") then
+			local name = string.lower(instance.Name)
+			if #name >= 16 and not string.find(name, "[^%x%-]") then
+				randomRemotes += 1
 			end
-			if not seen[instance] and typeof(instance) == "Instance" and instance:IsA("LuaSourceContainer") and not isCore(instance) then
-				seen[instance] = true
-				table.insert(scripts, instance)
-			end
-		end
-	end
-	-- Not every executor has all four lists.
-	collect(if getscripts then getscripts() else {})
-	collect(if getnilinstances then getnilinstances() else {})
-	-- Anticheat modules often destroy themselves after loading: only these lists still return them.
-	local loaded = if getloadedmodules then getloadedmodules() else {}
-	collect(loaded)
-	local running = if getrunningscripts then getrunningscripts() else {}
-	collect(running)
-	local isRunning = {}
-	for _, list in { loaded, running } do
-		for _, instance in list do
-			isRunning[instance] = true
-		end
-	end
-
-	local function isActive(instance)
-		-- A script can disable and destroy itself and keep running.
-		return isRunning[instance] == true or (not instance:IsA("ModuleScript") and instance.Enabled)
-	end
-
-	local remotes = {} -- name -> path, for remotes named like an anticheat's
-	local randomRemotes = 0
-	for _, service in game:GetChildren() do
-		if isCore(service) then
-			continue
-		end
-		local descendants = service:GetDescendants()
-		collect(descendants)
-		for index, instance in descendants do
-			if index % 100 == 0 then
-				breathe()
-			end
-			if instance:IsA("BaseRemoteEvent") or instance:IsA("RemoteFunction") then
-				local name = string.lower(instance.Name)
-				if #name >= 16 and not string.find(name, "[^%x%-]") then
-					randomRemotes += 1
-				end
-				for _, keyword in REMOTE_KEYWORDS do
-					if string.find(name, keyword) then
-						remotes[instance.Name] = instance:GetFullName()
-						break
-					end
+			for _, keyword in REMOTE_KEYWORDS do
+				if string.find(name, keyword) then
+					remotes[instance.Name] = instance:GetFullName()
+					break
 				end
 			end
 		end
 	end
+end
 
-	local findings, byBytecode = {}, {}
-	local scanned, unreadable, unparsed = 0, 0, 0
-	for _, instance in scripts do
-		breathe()
+local findings, byBytecode = {}, {}
+local scanned, unreadable, unparsed, skipped = 0, 0, 0, 0
+for index, instance in scripts do
+	if os.clock() - startedAt > TIME_LIMIT then
+		skipped = #scripts - index + 1
+		break
+	end
+	breathe()
 
-		-- Server scripts have no bytecode on the client, so they land in unreadable.
-		local ok, bytecode = pcall(getscriptbytecode, instance)
-		if not ok or type(bytecode) ~= "string" or bytecode == "" then
-			unreadable += 1
-			continue
-		end
+	-- Server scripts have no bytecode on the client, so they land in unreadable.
+	local ok, bytecode = pcall(getscriptbytecode, instance)
+	if not ok or type(bytecode) ~= "string" or bytecode == "" then
+		unreadable += 1
+		continue
+	end
 
-		local known = byBytecode[bytecode]
-		if known then
-			scanned += 1
-			known.copies += 1
-			-- Prefer the copy that runs over its template in StarterPlayerScripts.
-			if (isRunning[instance] and not isRunning[known.script]) or (not known.active and isActive(instance)) then
-				known.active, known.script, known.path = true, instance, instance:GetFullName()
-			end
-			continue
-		end
-
-		local strings, position = readStrings(bytecode)
-		if not strings then
-			unreadable += 1
-			continue
-		end
+	local known = byBytecode[bytecode]
+	if known then
 		scanned += 1
-
-		local parsed, packed, checks, dataOnly = pcall(readCode, bytecode, position, strings)
-		unparsed += if parsed then 0 else 1
-		local result = analyse(strings, #bytecode, instance.Name, instance.Parent == nil, instance:GetFullName(), parsed and packed, remotes, parsed and checks or nil, parsed and dataOnly)
-		result.script = instance
-		result.path = instance:GetFullName()
-		result.size = #bytecode
-		result.copies = 1
-		result.active = isActive(instance)
-		byBytecode[bytecode] = result
-		if result.anticheat or result.getfenv or result.setfenv or result.debug or result.small then
-			table.insert(findings, result)
+		known.copies += 1
+		-- Prefer the copy that runs over its template in StarterPlayerScripts.
+		if (isRunning[instance] and not isRunning[known.script]) or (not known.active and isActive(instance)) then
+			known.active, known.script, known.path = true, instance, instance:GetFullName()
 		end
+		continue
 	end
 
-	-- Unflagged scripts kept next to anticheat ones, or inside a container named after one.
-	local flaggedIn, uniqueIn = {}, {}
-	for _, result in byBytecode do
-		local parent = result.script.Parent
-		if parent then
-			uniqueIn[parent] = (uniqueIn[parent] or 0) + 1
-			flaggedIn[parent] = (flaggedIn[parent] or 0) + (if result.anticheat then 1 else 0)
-		end
+	local strings, position = readStrings(bytecode)
+	if not strings then
+		unreadable += 1
+		continue
 	end
-	for _, result in byBytecode do
-		local parent = result.script.Parent
-		if parent and not result.anticheat then
-			local nearby = flaggedIn[parent] >= 2 and flaggedIn[parent] / uniqueIn[parent] >= 0.2
-			local location = string.lower(parent:GetFullName())
-			result.related = nearby or string.find(location, "anti[%s_%-]?cheat") ~= nil or string.find(location, "%c") ~= nil
-			if result.related then
-				table.insert(result.reasons, "kept next to or inside an anticheat")
-				if not table.find(findings, result) then
-					table.insert(findings, result)
-				end
+	scanned += 1
+
+	local parsed, packed, checks, dataOnly = pcall(readCode, bytecode, position, strings)
+	unparsed += if parsed then 0 else 1
+	local result = analyse(strings, #bytecode, instance.Name, instance.Parent == nil, instance:GetFullName(), parsed and packed, remotes, parsed and checks or nil, parsed and dataOnly)
+	result.script = instance
+	result.path = instance:GetFullName()
+	result.size = #bytecode
+	result.copies = 1
+	result.active = isActive(instance)
+	byBytecode[bytecode] = result
+	if result.anticheat or result.getfenv or result.setfenv or result.debug or result.small then
+		table.insert(findings, result)
+	end
+end
+
+-- Unflagged scripts kept next to anticheat ones, or inside a container named after one.
+local flaggedIn, uniqueIn = {}, {}
+for _, result in byBytecode do
+	local parent = result.script.Parent
+	if parent then
+		uniqueIn[parent] = (uniqueIn[parent] or 0) + 1
+		flaggedIn[parent] = (flaggedIn[parent] or 0) + (if result.anticheat then 1 else 0)
+	end
+end
+for _, result in byBytecode do
+	local parent = result.script.Parent
+	if parent and not result.anticheat then
+		local nearby = flaggedIn[parent] >= 2 and flaggedIn[parent] / uniqueIn[parent] >= 0.2
+		local location = string.lower(parent:GetFullName())
+		result.related = nearby or string.find(location, "anti[%s_%-]?cheat") ~= nil or string.find(location, "%c") ~= nil
+		if result.related then
+			table.insert(result.reasons, "kept next to or inside an anticheat")
+			if not table.find(findings, result) then
+				table.insert(findings, result)
 			end
 		end
 	end
+end
 
+local HEADINGS = { "Weak evidence, small checks and mentions of an anticheat:\n", "Likely anticheat, readable code:\n", "DANGEROUS, obfuscated or encrypted code:\n" }
+for _, result in findings do
+	result.group = if result.dangerous then 3 elseif result.anticheat then 2 elseif result.small or result.related then 1 else 0
+end
+table.sort(findings, function(left, right)
+	if left.group ~= right.group then
+		return left.group > right.group
+	end
+	if left.active ~= right.active then
+		return left.active
+	end
+	return left.score + left.obfuscationScore > right.score + right.obfuscationScore
+end)
+
+local likely, dangerous = 0, 0
+for _, result in findings do
+	likely += if result.anticheat then 1 else 0
+	dangerous += if result.dangerous then 1 else 0
+end
+
+local lines = { `{#scripts} scripts, {scanned} scanned, {unreadable} unreadable, {likely} likely anticheat ({dangerous} dangerous), {math.round(os.clock() - startedAt)}s{if unparsed > 0 then `, {unparsed} with unknown code format` else ""}{if skipped > 0 then `, {skipped} not read because the time ran out` else ""}` }
+local remotePaths = {}
+for _, path in remotes do
+	table.insert(remotePaths, path)
+end
+table.sort(remotePaths)
+if #remotePaths > 0 then
+	-- Seen even when the anticheat itself runs on the server.
+	lines[1] ..= `\nRemotes named like an anticheat: {table.concat(remotePaths, ", ")}`
+end
+if randomRemotes >= 10 then
+	lines[1] ..= `\n{randomRemotes} remotes have random names, which hides what they do`
+end
+for _, result in findings do
+	local tags = {}
+	for _, tag in { "dangerous", "anticheat", "small", "related", "getfenv", "setfenv", "debug" } do
+		if result[tag] then
+			table.insert(tags, string.upper(tag))
+		end
+	end
+	table.insert(lines, `\n[{table.concat(tags, " ")}] {result.path} ({if result.active then "active" else "inactive"}, {result.script.ClassName}, {result.size} bytes, x{result.copies})`)
+	if #result.reasons > 0 then
+		table.insert(lines, `  anticheat {result.score}: {table.concat(result.reasons, ", ")}`)
+	end
+	if #result.obfuscation > 0 then
+		table.insert(lines, `  obfuscation {result.obfuscationScore}: {table.concat(result.obfuscation, ", ")}`)
+	end
+end
+writefile(REPORT_FILE, table.concat(lines, "\n"))
+
+if PRINT_TOP > 0 then
+	local top, group = {}, 0
 	for _, result in findings do
-		result.group = if result.dangerous then 4 elseif result.anticheat then 3 elseif result.small or result.related then 2 else 1
-	end
-	table.sort(findings, function(left, right)
-		if left.group ~= right.group then
-			return left.group > right.group
+		if result.group > 0 and #top < PRINT_TOP then
+			local evidence = table.concat(result.reasons, ", ")
+			if result.dangerous then
+				evidence ..= ` | obfuscated: {table.concat(result.obfuscation, ", ")}`
+			end
+			local heading = if result.group == group then "" else HEADINGS[result.group]
+			group = result.group
+			table.insert(top, `{heading}{#top + 1}. [{result.score + result.obfuscationScore}] {result.path} ({if result.active then "active" else "inactive"}, {result.size} bytes)\n     {evidence}`)
 		end
-		if left.active ~= right.active then
-			return left.active
-		end
-		return left.score + left.obfuscationScore > right.score + right.obfuscationScore
-	end)
-
-	local report = {
-		Findings = {},
-		Dangerous = 0,
-		Anticheat = 0,
-		Weak = 0,
-		Scripts = #scripts,
-		Scanned = scanned,
-		Unreadable = unreadable,
-		Unparsed = unparsed,
-		Seconds = os.clock() - startedAt,
-		Remotes = {},
-		RandomRemotes = randomRemotes,
-	}
-	for _, path in remotes do
-		table.insert(report.Remotes, path)
 	end
-	table.sort(report.Remotes)
-
-	local entries = {}
-	for index, result in findings do
-		local level = LEVELS[result.group]
-		if report[level] then
-			report[level] += 1
-		end
-		report.Findings[index] = {
-			Level = level,
-			Script = result.script,
-			Path = result.path,
-			Size = result.size,
-			Copies = result.copies,
-			Active = result.active,
-			Score = result.score + result.obfuscationScore,
-			Reasons = result.reasons,
-			Obfuscation = result.obfuscation,
-		}
-		local entry = `[{level}] {result.path} ({if result.active then "active" else "inactive"}, {result.script.ClassName}, {result.size} bytes, x{result.copies})`
-		if #result.reasons > 0 then
-			entry ..= `\n  anticheat {result.score}: {table.concat(result.reasons, ", ")}`
-		end
-		if #result.obfuscation > 0 then
-			entry ..= `\n  obfuscation {result.obfuscationScore}: {table.concat(result.obfuscation, ", ")}`
-		end
-		entries[index] = entry
-	end
-
-	local summary = `{#scripts} scripts, {scanned} scanned, {unreadable} unreadable, {report.Dangerous} dangerous, {report.Anticheat} likely anticheat, {math.round(report.Seconds)}s`
-	if unparsed > 0 then
-		summary ..= `, {unparsed} with unknown code format`
-	end
-	if #report.Remotes > 0 then
-		-- Seen even when the anticheat itself runs on the server.
-		summary ..= `\nRemotes named like an anticheat: {table.concat(report.Remotes, ", ")}`
-	end
-	if randomRemotes >= 10 then
-		summary ..= `\n{randomRemotes} remotes have random names, which hides what they do`
-	end
-	report.Text = `{summary}\n\n{table.concat(entries, "\n\n")}`
-
-	report.ShouldStop, report.StopReason = decide(report, strictness)
-
-	if options.File then
-		writefile(options.File, report.Text)
-	end
-	if options.Print and options.Print > 0 then
-		print(`[AntiCheatScan] {summary}\n{table.concat(entries, "\n", 1, math.min(#entries, options.Print))}`)
-	end
-	return report
+	print(`[AntiCheatScan] {if likely > 0 then "most likely anticheat" else "no likely anticheat"}, {lines[1]}\n{table.concat(top, "\n")}`)
 end
 
-function AntiCheatScan:ShouldStop(options)
-	local report = self:Scan(options)
-	return report.ShouldStop, report.StopReason, report
-end
-
-return AntiCheatScan
+return findings
