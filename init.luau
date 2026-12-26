@@ -256,7 +256,7 @@ return LPH_JIT_MAX(function()
 		  4. Destroy every Instance in node.References
 		  5. task.cancel threads in node.Threads (when coroutine status allows)
 		  6. Root only: disconnect the connections this copy of the library made,
-		     stop keybind input, clear GlobalInstances
+		     stop keybind input
 		  7. table.clear References, Signals, Threads
 
 		Notifications call Destroy after Duration or action button click.
@@ -1344,6 +1344,7 @@ return LPH_JIT_MAX(function()
 
 		CHANGELOG (one line per UI change)
 		----------------------------------
+		2026-12-27 - Long sessions: closed notifications and dropdown rows are let go of. The library kept every instance it ever made. Controls stop listening to the mouse once it leaves them, and CreateMiniDropdown drops the old rows' connections on each UpdateOptions.
 		2026-12-25 - Music: players can add their own Apify key in the tab's options. It is used before the script's.
 		2026-12-25 - Music: YouTube and Spotify links work in every script, through the library's Apify token. CreateWindow's MusicToken replaces it (see MUSIC).
 		2026-12-25 - Music: a link box over the song list. With CreateWindow's MusicServer it downloads YouTube and Spotify links as MP3s, with title, artist and cover (see MUSIC).
@@ -2513,7 +2514,6 @@ end
 		return Runtime.flatten(Results, 1, ResultsLen)
 	end
 	
-	Runtime.GlobalInstances = {}
 	
 	local References = {
 		ScreenGui = Instance.new("ScreenGui"); -- StarterGui.ScreenGui
@@ -2764,10 +2764,6 @@ end
 					rawset(self, key, value)
 	
 					ArrayReferences[#ArrayReferences + 1] = value
-				end
-	
-				if value then
-					Runtime.GlobalInstances[#Runtime.GlobalInstances + 1] = value
 				end
 	
 				return value
@@ -3064,6 +3060,12 @@ end
 				state.Hovering = IsHovering
 	
 				callback(state.Hovering, inputObject.Position.X, inputObject.Position.Y)
+
+				-- the mouse never sends End for a move, so without this every control the pointer ever
+				-- touched kept listening to it, also after it was destroyed. Entering again reconnects.
+				if not IsHovering and inputObject.UserInputType == Enum.UserInputType.MouseMovement then
+					Signals[Identifier]:Disconnect(); Signals[Identifier] = nil
+				end
 			end)
 		end)
 	end
@@ -5460,7 +5462,7 @@ end
 			})
 			ActiveTween = Tween
 
-			Tween.Completed:Connect(function(state)
+			Tween.Completed:Once(function(state)
 				if ActiveTween == Tween then
 					ActiveTween = nil
 				end
@@ -9751,7 +9753,7 @@ end
 					Transparency = 1,
 				})
 
-				Fade.Completed:Connect(function(state)
+				Fade.Completed:Once(function(state)
 					if state == Enum.PlaybackState.Completed and token == Look.OpenAnimToken and Look.OutlineReveal.Parent then
 						Look.OutlineReveal.Visible = false
 					end
@@ -14016,7 +14018,8 @@ end
 
 		local tween = TweenService:Create(frame, info, props)
 		NoticeTweens[frame] = tween
-		tween.Completed:Connect(function()
+		-- Once: a kept connection holds the tween, and the tween holds the closed toast
+		tween.Completed:Once(function()
 			if NoticeTweens[frame] == tween then
 				NoticeTweens[frame] = nil
 			end
@@ -24130,7 +24133,8 @@ end
 					NameWidth = NameWidth,
 				}
 
-				Object.Signals[#Object.Signals + 1] = Button.MouseEnter:Connect(function()
+				-- not kept in Object.Signals: they close with the button, and every Rebuild makes new ones
+				Button.MouseEnter:Connect(function()
 					if config.Locked or config.Options[Name] == true then
 						return
 					end
@@ -24139,7 +24143,7 @@ end
 					SmoothTween(NameLabel, EaseFast, { TextColor3 = Theme.GetPalette().Text, TextTransparency = 0 })
 				end)
 
-				Object.Signals[#Object.Signals + 1] = Button.MouseLeave:Connect(function()
+				Button.MouseLeave:Connect(function()
 					if config.Options[Name] == true then
 						return
 					end
@@ -24147,7 +24151,7 @@ end
 					SmoothTween(NameLabel, EaseFast, { TextColor3 = Color3.fromRGB(255, 240, 240), TextTransparency = 0.32 })
 				end)
 
-				for _, signal in { ClickEvent(Button, function()
+				ClickEvent(Button, function()
 					if config.Locked then
 						return
 					end
@@ -24173,9 +24177,7 @@ end
 					Object:CloseMenu()
 					Persist.Remember(Persist.ControlId(config), Persist.ChoiceValue(config, config.Options))
 					Fire(Name, true)
-				end) } do
-					Object.Signals[#Object.Signals + 1] = signal
-				end
+				end)
 			end
 
 			PaintChip()
@@ -26887,9 +26889,6 @@ end
 			Library.KeybindShutdownInputWhenIdle()
 		end
 
-		if rawget(self, "Windows") then
-			table.clear(Runtime.GlobalInstances)
-		end
 	
 		if self.References then
 			table.clear(self.References)
