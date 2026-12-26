@@ -154,7 +154,10 @@ local function readStrings(bytecode)
 	end
 	local strings = table.create(count)
 	for index = 1, count do
-		local length, start = readVarint(bytecode, position)
+		local length, start = readByte(bytecode, position), position + 1
+		if not length or length > 127 then
+			length, start = readVarint(bytecode, position)
+		end
 		if not length or start + length - 1 > #bytecode then
 			return nil
 		end
@@ -231,10 +234,18 @@ local function readCode(bytecode, position, strings)
 	-- Two plain searches first: they are many times faster than the pattern, and nearly every script has neither.
 	local mayFreeze = string.find(bytecode, "\24\0\255\255", position, true) or string.find(bytecode, "\72\0\255\255", position, true)
 	local freezeAt = mayFreeze and string.find(bytecode, FREEZE, position) or math.huge
-	-- Without one of these names checkFunction finds nothing but a freeze, so what each function uses is not collected.
-	local collects = false
+	-- Without one of these names checkFunction finds nothing but a freeze, so only functions that have one are read closely.
+	local marks = {} -- { how the constant is stored, next place that has those bytes }
 	for _, name in CHECK_NAMES do
-		collects = collects or table.find(strings, name) ~= nil
+		local index = table.find(strings, name)
+		if index then
+			local stored = "\3"
+			while index > 127 do
+				stored ..= string.char(index % 128 + 128)
+				index //= 128
+			end
+			table.insert(marks, { stored .. string.char(index), 0 })
+		end
 	end
 	local function varint()
 		local value = readByte(bytecode, position)
@@ -255,10 +266,23 @@ local function readCode(bytecode, position, strings)
 			varint()
 		end
 	end
-	local words, names, lineWords = 0, 0, {}
-	local lineInfo = {} -- { instruction count, position of the line numbers } of every function that has them
+	local names, seen = 0, 0
+	local lineWords, longest = {}, 0 -- instructions per source line, and the most any line has
 	local functions = varint()
 	local dataOnly = functions == 1
+	-- The headers alone give the instruction count, which rules out most scripts as packed before any constant is read.
+	local words, firstFunction = 0, position
+	for _ = 1, functions do
+		local size = varint()
+		local nextFunction = position + size
+		position += 5
+		local typeSize = varint()
+		position += typeSize
+		words += varint()
+		position = nextFunction
+	end
+	position = firstFunction
+	local mayBePacked = words >= PACKED_WORDS
 	for _ = 1, functions do
 		local size = varint()
 		local nextFunction = position + size
@@ -266,7 +290,6 @@ local function readCode(bytecode, position, strings)
 		local typeSize = varint()
 		position += typeSize
 		local code = varint()
-		words += code
 		local codeStart = position
 		position += code * 4
 		local freezes = false
@@ -276,6 +299,22 @@ local function readCode(bytecode, position, strings)
 		end
 		local uses = {}
 		local codeEnd = position
+		local collects, more = freezes, freezeAt < math.huge
+		for _, mark in marks do
+			if mark[2] < codeEnd then
+				mark[2] = string.find(bytecode, mark[1], codeEnd, true) or math.huge
+			end
+			collects = collects or mark[2] < nextFunction
+			more = more or mark[2] < math.huge
+		end
+		mayBePacked = mayBePacked and names < words * 0.09
+		if not collects and not mayBePacked and functions > 1 then
+			if not more then
+				break
+			end
+			position = nextFunction
+			continue
+		end
 		for constant = 0, varint() - 1 do
 			-- Read in place, not through byte and varint: this loop is most of the work.
 			local kind, first = readByte(bytecode, position, position + 1)
@@ -325,53 +364,121 @@ local function readCode(bytecode, position, strings)
 			table.insert(checks[reason].lines, defined)
 		end
 		varint() -- name
-		if byte() ~= 0 then
-			table.insert(lineInfo, { code, position })
-		end
-		position = nextFunction
-	end
-
-	-- Reading line numbers is the slowest part, so only scripts that can still count as packed pay for it.
-	if words < PACKED_WORDS or names >= words * 0.09 then
-		return false, checks, dataOnly
-	end
-	for _, info in lineInfo do
-		local code = info[1]
-		position = info[2]
-		local interval = bit32.lshift(1, byte())
-		local stop = position + code -- One line delta per word, then one absolute line per interval.
-		local absoluteEnd = stop + 4 * ((code - 1) // interval + 1)
-		local line = string.unpack("<i4", bytecode, stop)
-		if (string.find(bytecode, "%Z", stop + 4) or math.huge) >= absoluteEnd then
-			while position < stop do
-				local change = math.min(string.find(bytecode, "%Z", position) or stop, stop)
-				lineWords[line] = (lineWords[line] or 0) + change - position
-				position = change
-				if change < stop then
-					line += byte() -- Deltas wrap at 256, which only splits a line's count.
-					lineWords[line] = (lineWords[line] or 0) + 1
+		local hasLines = byte() ~= 0
+		seen += code
+		if hasLines and mayBePacked then
+			local interval = bit32.lshift(1, byte())
+			local stop = position + code -- One line delta per word, then one absolute line per interval.
+			local absoluteEnd = stop + 4 * ((code - 1) // interval + 1)
+			local line = string.unpack("<i4", bytecode, stop)
+			if (string.find(bytecode, "%Z", stop + 4) or math.huge) >= absoluteEnd then
+				while position < stop do
+					local change = math.min(string.find(bytecode, "%Z", position) or stop, stop)
+					local count = (lineWords[line] or 0) + change - position
+					lineWords[line] = count
+					if count > longest then
+						longest = count
+					end
+					position = change
+					if change < stop then
+						line += byte() -- Deltas wrap at 256, which only splits a line's count.
+						count = (lineWords[line] or 0) + 1
+						lineWords[line] = count
+						if count > longest then
+							longest = count
+						end
+					end
 				end
 			end
 		end
+		-- Too much is already off the busiest line, even if all the rest is on it.
+		mayBePacked = mayBePacked and seen - longest <= words * 0.1
+		position = nextFunction
 	end
-
-	local longest = 0
-	for _, count in lineWords do
-		longest = math.max(longest, count)
-	end
-	return longest >= words * 0.9, checks, dataOnly
+	return mayBePacked and longest >= words * 0.9 and names < words * 0.09, checks, dataOnly
 end
 
 local BINARY, MANGLED = 1, 2
-local textKinds = {} -- constant -> kind, or false. Scripts share most of their constants, so each is tested once.
+local textKinds = {} -- constant -> kind, true when it matters for another reason, or false. Scripts share most of their constants, so each is tested once.
+
+-- Every name analyse looks up in present. A name missing here is never found.
+local WATCHED = {}
+for name in CONSTANTS do
+	WATCHED[name] = true
+end
+for _, list in {
+	ACTIONS, CRYPTO, DEBUG_MEMBERS, VM_PRIMITIVES,
+	{
+		"Name", "Description", "Args", "Group", "Aliases", "OnClientEvent", "OnClientInvoke", "Destroy", "LinkedSource",
+		"setfenv", "__mode", "rep", "CoreGui", "wait",
+	},
+} do
+	for _, name in list do
+		WATCHED[name] = true
+	end
+end
+
+-- Whether any keyword or obfuscator signature is in these constants, each with a zero byte before and after it.
+local function hasKeyword(joined)
+	local lowered = string.lower(joined)
+	for keyword, ending in KEYWORD_ENDINGS do
+		if string.find(lowered, ending, 1, true) and string.find(lowered, keyword) then
+			return true
+		end
+	end
+	for _, patterns in SIGNATURES do
+		for _, pattern in patterns do
+			if string.find(joined, "\0" .. string.match(pattern, "^[^%[%%]+"), 1, true) then
+				return true
+			end
+		end
+	end
+	return false
+end
 
 local function textKind(text)
-	if not utf8.len(text) or string.find(text, "[%z\1-\8\14-\31]") then
+	if string.find(text, "[^\9-\13\32-\126]") and (not utf8.len(text) or string.find(text, "[%z\1-\8\14-\31]")) then
 		return BINARY
 	elseif string.find(text, "^_0x%x+$") or (#text >= 6 and string.find(text, "^[Il1_]+$") and string.find(text, "[Il]")) then
 		return MANGLED
 	end
-	return false
+	return WATCHED[text] == true or #text > 200
+end
+
+-- Marks the constants from first to last that have a keyword. Halving finds the few that do without testing each one.
+local function markKeywords(list, first, last)
+	if first > last or not hasKeyword("\0" .. table.concat(list, "\0", first, last) .. "\0") then
+		return
+	elseif first == last then
+		textKinds[list[first]] = true
+		return
+	end
+	local middle = (first + last) // 2
+	markKeywords(list, first, middle)
+	markKeywords(list, middle + 1, last)
+end
+
+-- Fills textKinds for the constants no earlier script had.
+local function learn(strings)
+	local fresh, plain = {}, {}
+	for _, text in strings do
+		if textKinds[text] == nil then
+			textKinds[text] = false
+			table.insert(fresh, text)
+		end
+	end
+	-- One search for all of them: without unusual bytes, only a few need a closer look.
+	local unusual = string.find(table.concat(fresh, " "), "[^\9-\13\32-\126]") ~= nil
+	for _, text in fresh do
+		local first = readByte(text)
+		if unusual or WATCHED[text] or #text > 200 or first == 95 or first == 73 or first == 108 or first == 49 then -- _ I l 1
+			textKinds[text] = textKind(text)
+		end
+		if not textKinds[text] then
+			table.insert(plain, text)
+		end
+	end
+	markKeywords(plain, 1, #plain)
 end
 
 local function analyse(strings, size, name, hidden, path, packed, remotes, checks, dataOnly)
@@ -379,7 +486,8 @@ local function analyse(strings, size, name, hidden, path, packed, remotes, check
 	local score, strongest, obfuscationScore = 0, 0, 0
 	local binary, mangled = 0, 0
 	local blob, encrypted = 0, false
-	local short = {}
+	local short, notable = {}, {}
+	learn(strings)
 
 	local function add(points, reason)
 		score += points
@@ -390,13 +498,12 @@ local function analyse(strings, size, name, hidden, path, packed, remotes, check
 	end
 
 	for _, text in strings do
-		present[text] = true
-
 		local kind = textKinds[text]
-		if kind == nil then
-			kind = textKind(text)
-			textKinds[text] = kind
+		if not kind then
+			continue
 		end
+		present[text] = true
+		table.insert(notable, text)
 		if kind == BINARY then
 			binary += 1
 		elseif kind == MANGLED then
@@ -432,7 +539,7 @@ local function analyse(strings, size, name, hidden, path, packed, remotes, check
 		acts = false
 	end
 	if acts then
-		for _, text in strings do
+		for _, text in notable do
 			if CONSTANTS[text] then
 				add(CONSTANTS[text], text)
 			end
@@ -440,7 +547,7 @@ local function analyse(strings, size, name, hidden, path, packed, remotes, check
 	end
 
 	-- One joined buffer: each pattern is a single native search instead of one per constant.
-	local joined = "\0" .. table.concat(strings, "\0")
+	local joined = "\0" .. table.concat(notable, "\0") .. "\0"
 	-- Long constants are left out here: encrypted blobs match short words by chance.
 	local searchable = "\0" .. table.concat(short, "\0")
 	local lowered = string.lower(searchable)
@@ -479,7 +586,7 @@ local function analyse(strings, size, name, hidden, path, packed, remotes, check
 	end
 	if remotes and (present.FireServer or present.InvokeServer or present.OnClientEvent or present.OnClientInvoke) then
 		for remote in remotes do
-			if present[remote] then
+			if table.find(strings, remote) then
 				proven = true
 				add(4, `uses remote "{remote}"`)
 			end
