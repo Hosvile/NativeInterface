@@ -1344,6 +1344,7 @@ return LPH_JIT_MAX(function()
 
 		CHANGELOG (one line per UI change)
 		----------------------------------
+		2026-12-27 - The window can be dragged off the left, right and bottom of the screen. 36 pixels stay on to drag it back by. The search, minimize and close buttons drag the window too.
 		2026-12-27 - Long sessions: closed notifications and dropdown rows are let go of. The library kept every instance it ever made. Controls stop listening to the mouse once it leaves them, and CreateMiniDropdown drops the old rows' connections on each UpdateOptions.
 		2026-12-25 - Music: players can add their own Apify key in the tab's options. It is used before the script's.
 		2026-12-25 - Music: YouTube and Spotify links work in every script, through the library's Apify token. CreateWindow's MusicToken replaces it (see MUSIC).
@@ -4170,7 +4171,10 @@ end
 			return math.min(ThemeData.Current.Scale, Fit)
 		end
 
+		-- The window may hang off the left, right and bottom, but 36 pixels of it stay on screen to
+		-- drag it back by. The top edge stays on: the drag bar is up there.
 		local KeepOnScreen = function(window, pixelW, pixelH)
+			local Keep = 36
 			local Parent = window.Parent
 
 			if not Parent then
@@ -4187,8 +4191,8 @@ end
 			local Anchor = window.AnchorPoint
 			local Left = Position.X.Scale * Bounds.X + Position.X.Offset - Anchor.X * pixelW
 			local Top = Position.Y.Scale * Bounds.Y + Position.Y.Offset - Anchor.Y * pixelH
-			local NextLeft = math.clamp(Left, 0, math.max(0, Bounds.X - pixelW))
-			local NextTop = math.clamp(Top, 0, math.max(0, Bounds.Y - pixelH))
+			local NextLeft = math.clamp(Left, Keep - pixelW, Bounds.X - Keep)
+			local NextTop = math.clamp(Top, 0, Bounds.Y - Keep)
 
 			if NextLeft == Left and NextTop == Top then
 				return
@@ -7190,7 +7194,8 @@ end
 		end
 	end
 	
-	-- hooks (optional): Begin() runs before the drag reads the start position, End() after it ends
+	-- hooks (optional): Begin() runs before the drag reads the start position, End() after it ends.
+	-- Slop is how far the pointer must go before gui moves; hooks.Moved is true once it has.
 	Rows.StartDragEvent = function(gui, inputBox, callback, hooks)
 		local Start
 		local ObjectPosition
@@ -7230,6 +7235,14 @@ end
 
 			if Delta.X == 0 and Delta.Y == 0 then
 				return
+			end
+
+			if hooks and hooks.Slop and not hooks.Moved then
+				if Delta.Magnitude <= hooks.Slop then
+					return
+				end
+
+				hooks.Moved = true
 			end
 
 			gui.Position = UDim2.new(
@@ -10086,7 +10099,7 @@ end
 
 		-- Window drags: grabbing the window during its open slide stops the slide where it was
 		-- headed (it used to pull the window back until it ended, and a quick minimize snapped to
-		-- the old spot); letting go keeps the whole window on screen.
+		-- the old spot); letting go keeps 36 pixels of the window on screen.
 		Look.WindowDragHooks = {
 			Begin = function()
 				if Look.HomePosition and not Object.WindowClosing then
@@ -10251,6 +10264,30 @@ end
 			end)
 		end
 
+		-- With the window off the left edge these buttons are all that shows of the top bar, so they
+		-- drag it too. A press that moved the window is not a click.
+		Look.ButtonDragHooks = {
+			Slop = Helpers.ClickSlop,
+			Begin = function()
+				Look.ButtonDragHooks.Moved = false
+				Look.WindowDragHooks.Begin()
+			end,
+			End = Look.WindowDragHooks.End,
+		}
+
+		Look.WasDragged = function()
+			local Moved = Look.ButtonDragHooks.Moved
+			Look.ButtonDragHooks.Moved = false
+
+			return Moved
+		end
+
+		for index = 1, #Look.TopButtons do
+			for _, signal in { Rows.StartDragEvent(Canvas, Look.TopButtons[index].Button, nil, Look.ButtonDragHooks) } do
+				Object.Signals[#Object.Signals + 1] = signal
+			end
+		end
+
 		Look.PaintSkin = nil
 
 		Look.SetSearchOpen = function(open)
@@ -10259,6 +10296,10 @@ end
 		end
 
 		Object.Signals[#Object.Signals + 1] = Look.SearchEntry.Button.MouseButton1Click:Connect(function()
+			if Look.WasDragged() then
+				return
+			end
+
 			if Object.SearchStyle == "Spotlight" and Object.OpenSearch then
 				Object:OpenSearch()
 				return
@@ -10279,12 +10320,20 @@ end
 		end)
 
 		Object.Signals[#Object.Signals + 1] = Look.MinimizeEntry.Button.MouseButton1Click:Connect(function()
+			if Look.WasDragged() then
+				return
+			end
+
 			Look.MinimizeEntry.Hover = false
 			Look.PaintTopButtons()
 			Object:Minimize()
 		end)
 
 		Object.Signals[#Object.Signals + 1] = Look.CloseEntry.Button.MouseButton1Click:Connect(function()
+			if Look.WasDragged() then
+				return
+			end
+
 			Look.CloseEntry.Hover = false
 			Look.PaintTopButtons()
 
@@ -12120,6 +12169,9 @@ end
 				PopoverRight = PageRight - PagePadding
 				PopoverLeft = PopoverRight - Helpers.ColorPickerPopoverWidth
 			end
+
+			-- the window can hang off the screen; the picker stays on it
+			PopoverRight = math.max(math.min(PopoverRight, Viewport.X - Gap), Helpers.ColorPickerPopoverWidth + Gap)
 
 			Picker.PopoverRoot.Position = UDim2.fromOffset(PopoverRight, OffsetY)
 		end
