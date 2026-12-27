@@ -35,7 +35,7 @@
 --   ShouldStop     boolean, by Strictness
 --   StopReason     string for the user, or nil
 --   Scripts, Scanned, Unreadable, Seconds
---   Skipped        scripts not read because the time ran out. Above 0, finding nothing does not mean the game is clean.
+--   Skipped        scripts not read and services not searched because the time ran out. Above 0, finding nothing does not mean the game is clean.
 --   Unparsed       scripts whose code was not checked: Skipped plus those in an unknown format
 --   Remotes        paths of remotes named like an anticheat's
 --   RandomRemotes  how many remotes have random hex names
@@ -877,8 +877,14 @@ function AntiCheatScan:Scan(options)
 
 	local remotes = {} -- name -> path, for remotes named like an anticheat's
 	local randomRemotes = 0
+	local skipped = 0 -- scripts not read and services not searched because the time ran out
 	for _, service in game:GetChildren() do
 		if isCore(service) then
+			continue
+		end
+		-- On a very slow device this walk alone could use all the time. Half is always left for reading scripts.
+		if os.clock() - startedAt > TIME_LIMIT / 2 then
+			skipped += 1
 			continue
 		end
 		local descendants = service:QueryDescendants("LuaSourceContainer, BaseRemoteEvent, RemoteFunction")
@@ -903,10 +909,10 @@ function AntiCheatScan:Scan(options)
 	end
 
 	local findings, byBytecode = {}, {}
-	local scanned, unreadable, unparsed, skipped = 0, 0, 0, 0
+	local scanned, unreadable, unparsed = 0, 0, 0
 	for index, instance in scripts do
 		if os.clock() - startedAt > TIME_LIMIT then
-			skipped = #scripts - index + 1
+			skipped += #scripts - index + 1
 			break
 		end
 		breathe()
