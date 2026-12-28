@@ -969,8 +969,8 @@ local Start = function(Kit)
 
 	----------------------------------------------------------------------------------------------------------
 	-- 3D lyrics. Each line gets a spot in the view, tilted a little, and moves with the camera for the Follow Time. Then
-	-- it stays there in the world: walk around it, or read it from behind. The next line takes its place and pushes it up,
-	-- so the last lines are a stack that fades with age.
+	-- it stays there in the world: walk around it, or read it from behind. The next line gets another spot and pushes it
+	-- up, so the last lines are a stack over the newest one that fades with age.
 	----------------------------------------------------------------------------------------------------------
 
 	local World = { Boards = {}, Spot = 0 }
@@ -983,15 +983,16 @@ local Start = function(Kit)
 	local Halo = { 4, 9, 15, 22 } -- glow: a wider and wider outline on each layer behind the lit one
 	local Faded = { 0.5, 0.26, 0.11 } -- how much is left of a line after 1, 2 and 3 newer ones. The next one takes the rest
 	local Shrunk = { 0.5, 0.36, 0.28 } -- and its size
+	local FadeTime = 8 -- seconds until an old line is gone, however few come after it
 	local WordSizes = {}
 
-	-- where a stack of lines appears: part of the view sideways and up, then yaw and roll in degrees. It grows up from there.
+	-- where a line appears: part of the view sideways and up, then yaw and roll in degrees. The older lines go above.
 	local Spots = {
-		{ -0.13, 0.09, -20, 10 },
-		{ 0.14, 0.07, 20, -7 },
-		{ -0.06, 0.13, -12, -6 },
-		{ 0.12, 0.11, 16, 9 },
-		{ -0.15, 0.06, -24, 6 },
+		{ -0.13, 0.19, -20, 10 },
+		{ 0.14, 0.17, 20, -7 },
+		{ -0.06, 0.23, -12, -6 },
+		{ 0.12, 0.21, 16, 9 },
+		{ -0.15, 0.16, -24, 6 },
 	}
 
 	local WordWidth = function(text)
@@ -1172,7 +1173,7 @@ local Start = function(Kit)
 			Unit = Reach / 22 / PixelsPerStud * Setting("MusicSize", 100) / 100
 
 			if above then
-				High = math.min(High, math.max(0.05 * ViewHeight, ViewHeight / 2 - (0.5 + above) * (height - Margin * 2) * Unit))
+				High = math.min(High, math.max(0.14 * ViewHeight, ViewHeight / 2 - (0.5 + above) * (height - Margin * 2) * Unit))
 			end
 
 			local Middle = From * CFrame.new(spot[1] * ViewWidth, High, -Reach)
@@ -1201,9 +1202,13 @@ local Start = function(Kit)
 		return View:ToObjectSpace(Frame), Unit
 	end
 
-	-- size: the studs one canvas pixel takes
+	-- Where a board belongs. World.Step draws it there, or swaying around it. size: the studs one canvas pixel takes
 	local Move = function(board, frame, size)
 		board.Frame, board.Size = frame, size
+	end
+
+	local Draw = function(board, frame, size)
+		board.DrawnFrame, board.DrawnSize = frame, size
 
 		for layer, plate in board.Plates do
 			plate.Part.Size = Vector3.new(board.Width * size, board.Height * size, 0.001)
@@ -1211,7 +1216,7 @@ local Start = function(Kit)
 		end
 	end
 
-	-- Puts a board where it belongs in the player's view right now, in front of any wall.
+	-- Puts a board where it belongs in the player's view right now, in front of any wall and the ground.
 	local Place = function(board)
 		local View = PlayerView()
 		local Eye = View.Position
@@ -1219,11 +1224,14 @@ local Start = function(Kit)
 		local Share = 1
 
 		for _, side in { -0.5, 0, 0.5 } do
-			Share = math.min(Share, ClearShare(Eye, (Frame * CFrame.new(side * board.Width * Unit, 0, 0)).Position))
+			-- the middle, and the foot of the text with room to sway: the ground is in the way there first
+			for _, down in { 0, board.Height / 2 - Margin + 30 } do
+				Share = math.min(Share, ClearShare(Eye, (Frame * CFrame.new(side * board.Width * Unit, -down * Unit, 0)).Position))
+			end
 		end
 
 		if Share < 1 then
-			-- closer and smaller by the same share: it looks as big, in front of the wall
+			-- closer and smaller by the same share: it looks as big, in front of what was in the way
 			Share = math.max(Share * 0.92, 0.25)
 			Unit *= Share
 			Frame = CFrame.new(Eye:Lerp(Frame.Position, Share)) * Frame.Rotation
@@ -1258,36 +1266,31 @@ local Start = function(Kit)
 	-- lets go of what is up: it fades where it hangs
 	World.Release = function()
 		for _, board in World.Boards do
-			board.Leaving = board.Leaving or os.clock()
-			board.Rank = nil
+			board.Old = board.Old or os.clock()
 		end
 	end
 
-	-- Makes room for a new line: every line that is up gets one older. Returns whether there were any.
+	-- makes room for a new line: every line that is up gets one older
 	World.Push = function()
 		local Rank = 0
+
+		World.Release()
 
 		for index = #World.Boards, 1, -1 do
 			local Board = World.Boards[index]
 
-			if Board.Line and (Board.Rank or not Board.Leaving) then
+			if Board.Line then
 				Rank += 1
 				Board.Rank, Board.Offset = Rank, nil
 			end
-
-			if not Board.Rank or Rank > #Faded then
-				Board.Leaving = Board.Leaving or os.clock()
-			end
 		end
-
-		return Rank > 0
 	end
 
 	-- Moves the older lines to their places above the newest one. They go with it while it follows the camera.
 	World.Stack = function(delta)
 		local Newest = World.Boards[#World.Boards]
 
-		if not Newest or not Newest.Line or Newest.Leaving then
+		if not Newest or not Newest.Line or Newest.Old then
 			return
 		end
 
@@ -1304,7 +1307,7 @@ local Start = function(Kit)
 			local Tall = (Board.Height - Margin * 2) * Size
 			-- the way back stays within the room that Place leaves in front of a wall
 			local Goal = CFrame.new(0, Top + 14 * Size + Tall / 2, 0.025 * Board.Rank * Newest.Reach)
-			local Dim = Faded[Board.Rank] or 0
+			local Dim = Board.Rank <= Look.Get("MusicStack", 3) and Faded[Board.Rank] or 0
 			local Share = 1 - math.exp(-9 * delta)
 
 			Top += 14 * Size + Tall
@@ -1324,6 +1327,7 @@ local Start = function(Kit)
 
 			Board.Offset = Board.Offset:Lerp(Goal, Share)
 			Board.Dim += (Dim - Board.Dim) * Share
+			Board.Lag += (Board.Rank * 0.4 - Board.Lag) * Share
 
 			local Frame = Newest.Frame * Board.Offset
 
@@ -1339,12 +1343,16 @@ local Start = function(Kit)
 			return
 		end
 
-		-- a stack stays at its spot, the next one gets another
-		if not World.Push() then
-			World.Spot = World.Spot % #Spots + 1
+		World.Push()
+		World.Spot = World.Spot % #Spots + 1
+
+		local Above = 0
+
+		for rank = 1, Look.Get("MusicStack", 3) do
+			Above += Shrunk[rank] or 0
 		end
 
-		local InView, Unit = PickSpot(Spots[World.Spot], line.Width, line.Height, Shrunk[1] + Shrunk[2] + Shrunk[3])
+		local InView, Unit = PickSpot(Spots[World.Spot], line.Width, line.Height, Above)
 		local Board = {
 			Line = line,
 			InView = InView,
@@ -1353,6 +1361,7 @@ local Start = function(Kit)
 			Height = line.Height,
 			Made = os.clock(),
 			Dim = 1,
+			Lag = 0, -- an older line sways a little after the one under it
 			Plates = {},
 			Labels = {},
 			Seen = {},
@@ -1409,6 +1418,9 @@ local Start = function(Kit)
 
 					table.insert(Board.Labels[index], {
 						Label = Label,
+						Front = side == 1,
+						X = word.X + Under * 1.6,
+						Y = word.Y + Under * 1.6,
 						Scale = New("UIScale", {}, Label),
 						Lit = Under == 0,
 						Color = Look.Points and (Under == 0 and White or Look.At(Middle):Lerp(Black, 0.72)),
@@ -1518,7 +1530,7 @@ local Start = function(Kit)
 		local Board = nil
 
 		for _, board in World.Boards do
-			Board = board.Line and board or Board
+			Board = board.Line and not board.Old and board or Board
 		end
 
 		-- shift lock and first person: the mouse turns the view, and the character faces where the camera looks
@@ -1567,20 +1579,44 @@ local Start = function(Kit)
 		Camera.CFrame = World.Shown
 	end
 
+	World.Loud, World.Beat = 0, 0
+
+	-- a hit is the song getting louder than it was a moment ago, 0 to 1
+	World.Listen = function(delta)
+		local Now = Sound and Sound.IsPlaying and Sound.PlaybackLoudness or 0
+		local Hit = World.Loud > 1 and math.clamp(Now / World.Loud - 1, 0, 1) or 0
+
+		World.Loud += (Now - World.Loud) * (1 - math.exp(-2 * delta))
+		World.Beat = math.max(Hit, World.Beat * math.exp(-7 * delta))
+	end
+
+	-- moves one word of a line away from its place, in pixels and degrees
+	local Nudge = function(board, number, y, tilt)
+		for _, copy in board.Labels[number] do
+			if copy.Front == board.InFront then
+				copy.Label.Position = UDim2.fromOffset(copy.X, copy.Y + y)
+				copy.Label.Rotation = tilt
+			end
+		end
+	end
+
 	-- Draws every board for this moment of the song. Words follow the song's time, so pausing holds them.
-	World.Step = function(now)
+	World.Step = function(now, delta)
 		local Eye = workspace.CurrentCamera.CFrame.Position
 		local Clocked = os.clock()
+		local Sway = Setting("MusicSway", true)
+
+		World.Listen(delta)
 
 		for index = #World.Boards, 1, -1 do
 			local Board = World.Boards[index]
-			local Gone = Board.Leaving and (Clocked - Board.Leaving) / 0.9 or 0
+			local Gone = Board.Old and (Clocked - Board.Old) / (Board.Line and FadeTime or 0.9) or 0
 
-			if Board.Fades and not Board.Leaving and Clocked - Board.Made > 6 then
-				Board.Leaving = Clocked
+			if Board.Fades and not Board.Old and Clocked - Board.Made > 6 then
+				Board.Old = Clocked
 			end
 
-			if Gone >= 1 or Board.Leaving and Board.Rank and Board.Dim < 0.01 then
+			if Gone >= 1 or Board.Rank and Board.Dim < 0.01 then
 				DropBoard(Board)
 				table.remove(World.Boards, index)
 				continue
@@ -1595,6 +1631,20 @@ local Start = function(Kit)
 					plate.Front.Enabled = InFront
 					plate.Back.Enabled = not InFront
 				end
+			end
+
+			local Frame, Size = Board.Frame, Board.Size
+
+			if Sway and Board.Line then
+				local At = Clocked - Board.Lag
+
+				Frame *= CFrame.new(0, 12 * Size * math.sin(At * 1.1), 0)
+					* CFrame.Angles(math.rad(2) * math.sin(At * 0.8 + 2), math.rad(6) * math.sin(At * 0.9), math.rad(2) * math.sin(At * 1.3 + 1))
+				Size *= 1 + 0.07 * World.Beat * Board.Dim
+			end
+
+			if Board.DrawnFrame ~= Frame or Board.DrawnSize ~= Size then
+				Draw(Board, Frame, Size)
 			end
 
 			if Board.Fades then
@@ -1613,14 +1663,25 @@ local Start = function(Kit)
 
 			local Bright = Accent()
 			local Edge = Bright:Lerp(Black, 0.72)
-			local Left = Board.Dim * (1 - Gone)
+			local Left = math.round(Board.Dim * (1 - Gone) * 100) / 100 -- in steps: a slow fade is not a repaint every frame
 
 			for number, word in Board.Line.Words do
 				-- starts a touch early: the word lands on the beat instead of leaving on it
 				local Age = now - word.Time + 0.06
-				local In = Board.Leaving and Board.Seen[number] and 1 or math.clamp(Age / 0.26, 0, 1)
+				local In = Board.Old and Board.Seen[number] and 1 or math.clamp(Age / 0.26, 0, 1)
 				local Glow = math.clamp(1 - Age / 0.9, 0, 1) * Left
 				local State = In + Left * 10 + Glow * 100
+
+				if Sway and In > 0 and not Board.Still then
+					-- a word swings in from below, then rides a wave that runs along the line
+					local Off = 1 - BackOut(In)
+
+					Nudge(Board, number,
+						46 * Off + 7 * math.sin(Clocked * 2.4 - number * 0.7),
+						(number % 2 == 0 and 14 or -14) * Off + 1.8 * math.sin(Clocked * 2 - number * 0.9))
+				elseif Board.Swayed and not Sway then
+					Nudge(Board, number, 0, 0)
+				end
 
 				if In <= 0 and not Board.Seen[number] or Board.Seen[number] == State then
 					continue
@@ -1643,6 +1704,9 @@ local Start = function(Kit)
 					end
 				end
 			end
+
+			Board.Swayed = Sway
+			Board.Still = Board.Old ~= nil -- the words of an older line rest: only the line sways
 		end
 	end
 
@@ -3592,9 +3656,11 @@ local Start = function(Kit)
 		end
 	end)
 
-	Choice("Camera Lock", 118, "MusicCameraLock", false, { { "On", true }, { "Off", false } }, function() end)
+	LiveSlider("Lyric Stack", 118, 0, 3, 1, "MusicStack", 3, tostring)
+	Choice("Sway", 154, "MusicSway", true, { { "On", true }, { "Off", false } }, function() end)
+	Choice("Camera Lock", 190, "MusicCameraLock", false, { { "On", true }, { "Off", false } }, function() end)
 
-	local ShowOffset = Slider("Lyric Delay", 154, -5, 5, 0.1, function(value)
+	local ShowOffset = Slider("Lyric Delay", 226, -5, 5, 0.1, function(value)
 		return string.format("%+.1f s", value)
 	end, function(value, done)
 		if not Song then
@@ -3609,7 +3675,7 @@ local Start = function(Kit)
 		end
 	end)
 
-	Choice("Mini Player", 190, "MusicMini", true, { { "On", true }, { "Off", false } }, function()
+	Choice("Mini Player", 262, "MusicMini", true, { { "On", true }, { "Off", false } }, function()
 		Ui.SyncMini()
 	end)
 
@@ -3617,7 +3683,7 @@ local Start = function(Kit)
 		return value .. "%"
 	end
 
-	Choice("Gradient", 226, "MusicGradient", "Off", {
+	Choice("Gradient", 298, "MusicGradient", "Off", {
 		{ "Off", "Off" },
 		{ "Theme", "Theme" },
 		{ "Spectrum", "Spectrum" },
@@ -3626,15 +3692,15 @@ local Start = function(Kit)
 		World.Clear()
 		Shown = 0
 	end)
-	HueSlider("Custom Color 1", 262, "MusicColorA", 325)
-	HueSlider("Custom Color 2", 298, "MusicColorB", 245)
-	LiveSlider("Glow", 334, 0, 100, 5, "MusicGlow", 10, Percent, true)
-	Choice("Visualizer", 370, "MusicVisualizer", "3D", { { "3D", "3D" }, { "Screen", "Screen" }, { "Off", "Off" } }, function() end)
-	LiveSlider("Visualizer Size", 406, 40, 150, 5, "MusicVisualizerSize", 100, Percent)
-	LiveSlider("Visualizer Height", 442, 0, 100, 5, "MusicVisualizerHeight", 15, Percent)
-	LiveSlider("Visualizer Bars", 478, 16, 80, 4, "MusicBars", 16, tostring)
+	HueSlider("Custom Color 1", 334, "MusicColorA", 325)
+	HueSlider("Custom Color 2", 370, "MusicColorB", 245)
+	LiveSlider("Glow", 406, 0, 100, 5, "MusicGlow", 10, Percent, true)
+	Choice("Visualizer", 442, "MusicVisualizer", "3D", { { "3D", "3D" }, { "Screen", "Screen" }, { "Off", "Off" } }, function() end)
+	LiveSlider("Visualizer Size", 478, 40, 150, 5, "MusicVisualizerSize", 100, Percent)
+	LiveSlider("Visualizer Height", 514, 0, 100, 5, "MusicVisualizerHeight", 15, Percent)
+	LiveSlider("Visualizer Bars", 550, 16, 80, 4, "MusicBars", 16, tostring)
 
-	Slider("Volume Boost", 514, 100, 1000, 50, Percent, function(value, done)
+	Slider("Volume Boost", 586, 100, 1000, 50, Percent, function(value, done)
 		Look.Live.MusicBoost = not done and value or nil
 
 		if done then
@@ -3646,7 +3712,7 @@ local Start = function(Kit)
 		end
 	end)(Setting("MusicBoost", 100))
 
-	OptionLabel("Your Apify Key", 550)
+	OptionLabel("Your Apify Key", 622)
 
 	local KeyBox = New("TextBox", {
 		Name = "Key",
@@ -3656,7 +3722,7 @@ local Start = function(Kit)
 		ClearTextOnFocus = false,
 		ClipsDescendants = true,
 		FontFace = Kit.TextFont,
-		Position = UDim2.new(0.42, 0, 0, 550),
+		Position = UDim2.new(0.42, 0, 0, 622),
 		Size = UDim2.new(0.58, -Pad, 0, 32),
 		Text = "",
 		TextSize = 15,
@@ -3669,7 +3735,7 @@ local Start = function(Kit)
 		BackgroundTransparency = 1,
 		BorderSizePixel = 0,
 		FontFace = Kit.TitleFont,
-		Position = UDim2.new(1, -Pad, 0, 550),
+		Position = UDim2.new(1, -Pad, 0, 622),
 		Size = UDim2.fromOffset(32, 32),
 		Text = "\u{D7}",
 		TextColor3 = White,
@@ -3682,7 +3748,7 @@ local Start = function(Kit)
 	Corner(KeyBox)
 	New("UIPadding", { PaddingLeft = UDim.new(0, 12), PaddingRight = UDim.new(0, 32) }, KeyBox)
 	KeyRemove:SetAttribute("ThemeFixed", true)
-	KeyNote.Position = UDim2.fromOffset(Pad, 586)
+	KeyNote.Position = UDim2.fromOffset(Pad, 658)
 	KeyNote.Size = UDim2.new(1, -Pad * 2, 0, 34)
 	KeyNote.TextWrapped = true
 	KeyNote.TextYAlignment = Enum.TextYAlignment.Top
@@ -3754,10 +3820,10 @@ local Start = function(Kit)
 		local Below = Top + (ListHeight + Gap) * (Wide and 1 or 2)
 
 		Options.Position = UDim2.fromOffset(0, Below)
-		Options.Size = UDim2.new(1, 0, 0, 628)
+		Options.Size = UDim2.new(1, 0, 0, 700)
 		-- a narrow page has no room for the volume beside the buttons
 		VolumeBox.Visible = Width >= 430
-		Kit.SetHeight(Below + 628)
+		Kit.SetHeight(Below + 700)
 	end
 
 	----------------------------------------------------------------------------------------------------------
@@ -3989,7 +4055,7 @@ local Start = function(Kit)
 		World.Stack(delta)
 
 		Lock.Step(delta, Active)
-		World.Step(Now_)
+		World.Step(Now_, delta)
 		Bars.Step(delta, Loaded, Active)
 		Flat.Enabled = Mode == "Screen" and #Lines > 0
 
