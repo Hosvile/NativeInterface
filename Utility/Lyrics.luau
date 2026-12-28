@@ -734,6 +734,59 @@ Core.LineAt = function(lines, time)
 	return Low
 end
 
+-- The two points of a gradient around a place on it, 0 to 1, and how far it is from the first to the second.
+Core.Between = function(points, at)
+	for index = 2, #points do
+		local From, To = points[index - 1], points[index]
+
+		if at <= To.Time or index == #points then
+			return From, To, math.clamp((at - From.Time) / math.max(To.Time - From.Time, 0.0001), 0, 1)
+		end
+	end
+
+	return points[1], points[1], 0
+end
+
+-- An AudioAnalyzer's spectrum (even steps up to 24 kHz) as bars from low notes to high ones, each 0 to 1. top is the
+-- loudest bar of late in decibels: bars are measured against it, so quiet songs move as much as loud ones.
+Core.Bands = function(spectrum, count, top)
+	local Bands = {}
+
+	-- 40 Hz to 10 kHz on the mel scale, which is how far apart notes sound. Even octaves would give a quarter of the
+	-- bars to the lowest few steps of the spectrum.
+	local Hertz = function(share)
+		return 700 * (10 ^ ((61 + 3012 * share) / 2595) - 1)
+	end
+
+	for index = 1, count do
+		local Low = Hertz((index - 1) / count)
+		local From = Low / 24000 * #spectrum + 1
+		local To = Hertz(index / count) / 24000 * #spectrum + 1
+		local First = math.floor(From)
+		local Value = 0
+
+		if To - From < 1 then
+			local Before, After = spectrum[First] or 0, spectrum[First + 1] or 0
+
+			Value = Before + (After - Before) * (From - First)
+		else
+			for step = First, math.ceil(To) - 1 do
+				Value = math.max(Value, spectrum[step] or 0)
+			end
+		end
+
+		-- music gets quieter towards the high notes, about 4 dB an octave
+		Bands[index] = 20 * math.log10(math.max(Value, 0.0000001)) + 4 * math.log(Low / 40, 2)
+		top = math.max(top, Bands[index])
+	end
+
+	for index, loud in Bands do
+		Bands[index] = math.clamp(1 + (loud - top) / 40, 0, 1) ^ 1.6 -- peaks stand out more
+	end
+
+	return Bands, top
+end
+
 --------------------------------------------------------------------------------------------------------------
 -- The player. Kit is the part of init.luau it draws with, see Library.CreateMusic.
 --------------------------------------------------------------------------------------------------------------
@@ -841,6 +894,74 @@ local Start = function(Kit)
 	end)
 
 	----------------------------------------------------------------------------------------------------------
+	-- Colors and glow, for the lyrics and the visualizer
+	----------------------------------------------------------------------------------------------------------
+
+	-- Live: values of a slider that is being dragged. Points: the gradient's, nil when it is off.
+	local Look = { Live = {}, Points = nil, Glow = 0, Stamp = 0 }
+
+	Look.Spectrum = ColorSequence.new({
+		ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 176, 58)),
+		ColorSequenceKeypoint.new(0.17, Color3.fromRGB(255, 92, 48)),
+		ColorSequenceKeypoint.new(0.33, Color3.fromRGB(255, 45, 110)),
+		ColorSequenceKeypoint.new(0.47, Color3.fromRGB(205, 60, 225)),
+		ColorSequenceKeypoint.new(0.6, Color3.fromRGB(112, 80, 255)),
+		ColorSequenceKeypoint.new(0.78, Color3.fromRGB(40, 185, 255)),
+		ColorSequenceKeypoint.new(1, Color3.fromRGB(62, 238, 180)),
+	})
+
+	Look.Get = function(key, default)
+		local Live = Look.Live[key]
+
+		return Live == nil and Setting(key, default) or Live
+	end
+
+	Look.Hue = function(degrees)
+		return Color3.fromHSV(degrees % 360 / 360, 0.8, 1)
+	end
+
+	-- the color at a place on the gradient, 0 to 1
+	Look.At = function(at)
+		if not Look.Points then
+			return Accent()
+		end
+
+		local From, To, Share = Core.Between(Look.Points, at)
+
+		return From.Value:Lerp(To.Value, Share)
+	end
+
+	-- a part of the gradient, for one word of a line
+	Look.Slice = function(from, to)
+		local Points = {}
+
+		for step = 0, 3 do
+			Points[step + 1] = ColorSequenceKeypoint.new(step / 3, Look.At(from + (to - from) * step / 3))
+		end
+
+		return ColorSequence.new(Points)
+	end
+
+	Look.Refresh = function()
+		local Mode = Look.Get("MusicGradient", "Off")
+		local Colors = nil
+
+		if Mode == "Theme" then
+			Colors = Kit.AccentGradient()
+		elseif Mode == "Spectrum" then
+			Colors = Look.Spectrum
+		elseif Mode == "Custom" then
+			Colors = ColorSequence.new(Look.Hue(Look.Get("MusicColorA", 330)), Look.Hue(Look.Get("MusicColorB", 190)))
+		end
+
+		Look.Points = Colors and Colors.Keypoints
+		Look.Glow = Look.Get("MusicGlow", 50) / 100
+		Look.Stamp += 1
+	end
+
+	Painter(Look.Refresh)
+
+	----------------------------------------------------------------------------------------------------------
 	-- 3D lyrics. Each line gets a spot in the view, tilted a little, and moves with the camera for the Follow Time. Then
 	-- it stays there in the world: walk around it, or read it from behind.
 	----------------------------------------------------------------------------------------------------------
@@ -852,6 +973,7 @@ local Start = function(Kit)
 	local Depth = 5 -- copies behind each other that make the letters thick
 	local MaxRow = 640
 	local Margin = 60 -- room for a word to pop past its place
+	local Halo = { 4, 9, 15, 22 } -- glow: a wider and wider outline on each layer behind the lit one
 	local WordSizes = {}
 
 	-- where a line appears: part of the view sideways and up, then yaw and roll in degrees
@@ -1158,6 +1280,11 @@ local Start = function(Kit)
 			end
 
 			for index, word in line.Words do
+				local Inner = line.Width - Margin * 2
+				local Middle = (word.X - Margin) / Inner
+				local Half = word.Width / 2 / Inner
+				local Colors = Look.Slice(Middle - Half, Middle + Half)
+
 				Board.Labels[index] = Board.Labels[index] or {}
 
 				for side, gui in { Plate.Front, Plate.Back } do
@@ -1175,10 +1302,21 @@ local Start = function(Kit)
 						Visible = false,
 					}, gui)
 
+					local Glow = nil
+
+					if Under == 0 and Look.Points then
+						New("UIGradient", { Color = Colors }, Label)
+					elseif Under > 0 and Look.Glow > 0 then
+						Glow = New("UIStroke", { Color = White, Thickness = Halo[Under], Transparency = 1 }, Label)
+						New("UIGradient", { Color = Colors }, Glow)
+					end
+
 					table.insert(Board.Labels[index], {
 						Label = Label,
 						Scale = New("UIScale", {}, Label),
 						Lit = Under == 0,
+						Color = Look.Points and (Under == 0 and White or Look.At(Middle):Lerp(Black, 0.72)),
+						Glow = Glow,
 					})
 				end
 			end
@@ -1398,9 +1536,14 @@ local Start = function(Kit)
 
 				for _, copy in Board.Labels[number] do
 					copy.Label.Visible = In > 0
-					copy.Label.TextColor3 = copy.Lit and White:Lerp(Bright, Glow * 0.55) or Edge
+					copy.Label.TextColor3 = copy.Color or copy.Lit and White:Lerp(Bright, Glow * 0.55) or Edge
 					copy.Label.TextTransparency = Clear
 					copy.Scale.Scale = Size
+
+					if copy.Glow then
+						-- flares up as the word is sung
+						copy.Glow.Transparency = 1 - (1 - Clear) * Look.Glow * (0.28 + 0.4 * Glow)
+					end
 				end
 			end
 		end
@@ -1451,7 +1594,41 @@ local Start = function(Kit)
 	FlatNow.TextScaled = true
 	New("UITextSizeConstraint", { MaxTextSize = 40 }, FlatNow)
 
-	local FlatSung = nil
+	local FlatSung, FlatStamp = nil, nil
+	local FlatColors = New("UIGradient", {}, FlatNow)
+	local FlatGlow = {}
+
+	-- an outline of text on the screen stays thin, so the glow is a row of blurred spots behind it
+	for index = 1, 8 do
+		local Spot = New("Frame", { AnchorPoint = Vector2.new(0.5, 0.5), BackgroundTransparency = 1, ZIndex = 0 }, FlatBox)
+
+		FlatGlow[index] = New("UIShadow", { BlurRadius = UDim.new(0, 24), Spread = UDim2.fromOffset(18, 18) }, Spot)
+	end
+
+	-- the label is wider than its text, so the gradient is squeezed to where the text is
+	local ColorFlat = function()
+		local Share = FlatNow.TextBounds.X / math.max(1, FlatNow.AbsoluteSize.X)
+		local From = math.clamp(0.5 - Share / 2, 0.001, 0.49)
+		local Points = { ColorSequenceKeypoint.new(0, Look.At(0)) }
+
+		for step = 0, 8 do
+			Points[#Points + 1] = ColorSequenceKeypoint.new(From + (1 - 2 * From) * step / 8, Look.At(step / 8))
+		end
+
+		Points[#Points + 1] = ColorSequenceKeypoint.new(1, Look.At(1))
+
+		FlatColors.Color = Look.Points and ColorSequence.new(Points) or ColorSequence.new(White)
+
+		for index, glow in FlatGlow do
+			local At = (index - 0.5) / #FlatGlow
+
+			glow.Enabled = Look.Glow > 0 and FlatNow.TextBounds.X > 0
+			glow.Color = Look.At(At)
+			glow.Transparency = 0.6 * (1 - Look.Glow)
+			glow.Parent.Position = UDim2.new(From + (1 - 2 * From) * At, 0, 0, 60)
+			glow.Parent.Size = UDim2.new((1 - 2 * From) / #FlatGlow, 0, 0, 26)
+		end
+	end
 
 	local PaintFlat = function(now)
 		local Current = Lines[Shown]
@@ -1463,9 +1640,11 @@ local Start = function(Kit)
 			end
 		end
 
-		if FlatSung == Shown * 1000 + Sung then
+		if FlatSung == Shown * 1000 + Sung and FlatStamp == Look.Stamp then
 			return
 		end
+
+		FlatStamp = Look.Stamp
 
 		FlatSung = Shown * 1000 + Sung
 		FlatBefore.Text = Lines[Shown - 1] and Lines[Shown - 1].Text or ""
@@ -1484,6 +1663,240 @@ local Start = function(Kit)
 		end
 
 		FlatNow.Text = Out .. (Waiting and "</font>" or "")
+		ColorFlat()
+	end
+
+	----------------------------------------------------------------------------------------------------------
+	-- Visualizer: neon bars over their own reflection, on the screen or tilted in the 3D world, over everything in it
+	----------------------------------------------------------------------------------------------------------
+
+	local Bars = { List = {}, Mode = "Off", Count = 0, Stamp = 0, Top = -60 }
+	local BarsWidth, BarsFloor, BarsHeight = 1200, 290, 430 -- pixels. Under the floor is the reflection.
+
+	-- The spectrum of this moment, or nil. A Sound cannot be analyzed, only an AudioPlayer: so a second one plays along
+	-- that is not wired to any speaker.
+	Bars.Hear = function(active)
+		local Ear = Bars.Ear
+
+		if not Ear or Ear.Of ~= Sound then
+			if Ear then
+				Ear.Box:Destroy()
+			end
+
+			Ear = { Of = Sound, Moved = 0, Box = New("Folder", { Name = "Spectrum" }, Root) }
+			Bars.Ear = Ear
+			Bars.Top = -60
+			pcall(function()
+				local Player = New("AudioPlayer", { Asset = Sound.SoundId }, Ear.Box)
+
+				Ear.Analyzer = New("AudioAnalyzer", {}, Ear.Box)
+				New("Wire", { SourceInstance = Player, TargetInstance = Ear.Analyzer }, Ear.Box)
+				Ear.Player = Player
+			end)
+		end
+
+		local Player = Ear.Player
+
+		if not Player or not Player.IsReady then
+			return nil
+		end
+
+		if Player.IsPlaying ~= active then
+			if active then
+				Player:Play()
+			else
+				Player:Stop()
+			end
+		end
+
+		if active and math.abs(Player.TimePosition - Clock) > 0.12 and os.clock() - Ear.Moved > 1 then
+			Ear.Moved = os.clock()
+			Player.TimePosition = Clock
+		end
+
+		local Spectrum = active and Ear.Analyzer:GetSpectrum()
+
+		return Spectrum and #Spectrum > 0 and Spectrum or nil
+	end
+
+	Bars.Paint = function()
+		Bars.Stamp = Look.Stamp
+
+		for index, bar in Bars.List do
+			local Color = Look.At((index - 0.5) / #Bars.List)
+
+			bar.Body.BackgroundColor3 = Color
+			bar.Mirror.BackgroundColor3 = Color
+			bar.Edge.Color = Color:Lerp(White, 0.4)
+			bar.Glow.Color = Color
+			bar.Glow.Enabled = Look.Glow > 0
+			bar.Glow.Transparency = 0.4 * (1 - Look.Glow)
+			bar.Glow.BlurRadius = UDim.new(0, 18 + 26 * Look.Glow)
+			bar.Glow.Spread = UDim2.fromOffset(6 + 28 * Look.Glow, 6 + 28 * Look.Glow)
+		end
+	end
+
+	Bars.Build = function(mode, count)
+		if Bars.Holder then
+			Bars.Holder:Destroy()
+			Bars.Holder = nil
+		end
+
+		if mode == "Off" and Bars.Ear then
+			Bars.Ear.Box:Destroy()
+			Bars.Ear = nil
+		end
+
+		table.clear(Bars.List)
+		Bars.Mode, Bars.Count = mode, count
+		FlatBox.Position = UDim2.fromScale(0.5, 0.8)
+
+		if mode == "Off" then
+			return
+		end
+
+		Bars.Holder = New("Folder", { Name = "Visualizer" }, Root)
+
+		local Canvas
+
+		if mode == "3D" then
+			Bars.Part = MakePlate()
+			Bars.Part.Parent = Bars.Holder
+			Bars.Gui = MakeSide(Bars.Part, Enum.NormalId.Front, BarsWidth, BarsHeight)
+			Bars.Gui.AlwaysOnTop = true -- the ground would hide the reflection
+			Bars.Gui.Parent = Bars.Holder
+			Bars.View = workspace.CurrentCamera.CFrame.Rotation
+			Canvas = Bars.Gui
+		else
+			Bars.Gui = New("ScreenGui", {
+				DisplayOrder = 980,
+				IgnoreGuiInset = true,
+				ResetOnSpawn = false,
+				ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+			}, Bars.Holder)
+			Canvas = New("Frame", {
+				AnchorPoint = Vector2.new(0.5, 1),
+				BackgroundTransparency = 1,
+				Size = UDim2.fromOffset(BarsWidth, BarsHeight),
+			}, Bars.Gui)
+			Bars.Canvas, Bars.Scale = Canvas, New("UIScale", {}, Canvas)
+		end
+
+		-- a soft shade behind the bars, or bright maps wash them out
+		New("UIShadow", { BlurRadius = UDim.new(0, 90), Color = Black, Transparency = 0.6 }, New("Frame", {
+			BackgroundTransparency = 1,
+			Position = UDim2.fromOffset(90, 110),
+			Size = UDim2.fromOffset(BarsWidth - 180, BarsHeight - 200),
+			ZIndex = 0,
+		}, Canvas))
+
+		local Slot = (BarsWidth - 80) / count -- the glow needs room at the sides
+		local Thick = math.max(2, math.round(Slot * 0.64))
+
+		for index = 1, count do
+			local X = 40 + (index - 0.5) * Slot
+			local Body = New("Frame", {
+				AnchorPoint = Vector2.new(0.5, 1),
+				BorderSizePixel = 0,
+				Position = UDim2.fromOffset(X, BarsFloor),
+				ZIndex = 2,
+			}, Canvas)
+			local Mirror = New("Frame", {
+				AnchorPoint = Vector2.new(0.5, 0),
+				BorderSizePixel = 0,
+				Position = UDim2.fromOffset(X, BarsFloor + 5),
+			}, Canvas)
+
+			New("UICorner", { CornerRadius = UDim.new(0, 2) }, Body)
+			New("UIGradient", { Rotation = 90, Transparency = NumberSequence.new(0.05, 0.6) }, Body)
+			New("UIGradient", { Rotation = 90, Transparency = NumberSequence.new(0.4, 1) }, Mirror)
+			Bars.List[index] = {
+				Body = Body,
+				Mirror = Mirror,
+				Edge = New("UIStroke", { Thickness = 1.5 }, Body),
+				Glow = New("UIShadow", {}, Body),
+				Thick = Thick,
+				Level = 0,
+			}
+		end
+
+		Bars.Paint()
+	end
+
+	Bars.Place = function(delta)
+		local Camera = workspace.CurrentCamera
+		local Size, Height = Look.Get("MusicVisualizerSize", 100) / 100, Look.Get("MusicVisualizerHeight", 10) / 100
+
+		if Bars.Mode == "Screen" then
+			local Scale = Camera.ViewportSize.X * 0.45 * Size / BarsWidth
+			local Bottom = 1 - 0.7 * Height
+			local Top = Bottom - BarsHeight * Scale / Camera.ViewportSize.Y
+
+			Bars.Canvas.Position = UDim2.fromScale(0.5, Bottom)
+			Bars.Scale.Scale = Scale
+			-- the lyrics on the screen go over the bars when they would be in front of them
+			FlatBox.Position = UDim2.fromScale(0.5, Bottom > 0.66 and math.clamp(Top, 0.2, 0.8) or 0.8)
+			return
+		end
+
+		local View = Camera.CFrame
+		local Body = Players.LocalPlayer.Character and Players.LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+		local Reach = (Body and math.clamp((Body.Position - View.Position).Magnitude, 0, 40) or 0) + 17
+		local Tall = 2 * Reach * math.tan(math.rad(Camera.FieldOfView) / 2)
+		local Wide = Tall * math.min(Camera.ViewportSize.X / Camera.ViewportSize.Y, 1.8)
+
+		-- it turns a moment after the camera does, so it looks like a thing in the world
+		Bars.View = Bars.View:Lerp(View.Rotation, 1 - math.exp(-14 * delta))
+
+		local Unit = Wide * 0.6 * Size / BarsWidth
+
+		Bars.Part.Size = Vector3.new(BarsWidth * Unit, BarsHeight * Unit, 0.001)
+		Bars.Part.CFrame = CFrame.new(View.Position) * Bars.View * CFrame.new(0, (0.6 * Height - 0.27) * Tall, -Reach) * CFrame.Angles(0, math.rad(180 + 22), 0)
+	end
+
+	Bars.Step = function(delta, loaded, active)
+		local Mode = loaded and Setting("MusicVisualizer", "Off") or "Off"
+		local Count = Look.Get("MusicBars", 48)
+
+		if Mode ~= Bars.Mode or Count ~= Bars.Count then
+			Bars.Build(Mode, Count)
+		end
+
+		if Mode == "Off" then
+			return
+		end
+
+		if Bars.Stamp ~= Look.Stamp then
+			Bars.Paint()
+		end
+
+		local Spectrum = Bars.Hear(active)
+		local Levels, Highest = nil, 0
+
+		if Spectrum then
+			Levels, Bars.Top = Core.Bands(Spectrum, Count, math.max(-60, Bars.Top - 4 * delta))
+		end
+
+		for index, bar in Bars.List do
+			local Goal = Levels and Levels[index] or 0
+
+			bar.Level += (Goal - bar.Level) * (1 - math.exp((Goal > bar.Level and -30 or -9) * delta))
+			Highest = math.max(Highest, bar.Level)
+
+			local Height = math.round(4 + bar.Level * (BarsFloor - 40))
+
+			if bar.Height ~= Height then
+				bar.Height = Height
+				bar.Body.Size = UDim2.fromOffset(bar.Thick, Height)
+				bar.Mirror.Size = UDim2.fromOffset(bar.Thick, Height * 0.5)
+			end
+		end
+
+		Bars.Gui.Enabled = active or Highest > 0.02
+
+		if Bars.Gui.Enabled then
+			Bars.Place(delta)
+		end
 	end
 
 	----------------------------------------------------------------------------------------------------------
@@ -2028,7 +2441,7 @@ local Start = function(Kit)
 			Size = UDim2.fromOffset(14, 14),
 			ZIndex = 2,
 		}, Track)
-		local Self = { Frame = Hit, Held = false, Value = 0 }
+		local Self = { Frame = Hit, Track = Track, Fill = Fill, Knob = Knob, Held = false, Value = 0 }
 
 		Knob:SetAttribute("ThemeFixed", true)
 		Corner(Track, UDim.new(1, 0))
@@ -2980,7 +3393,68 @@ local Start = function(Kit)
 		return function(value)
 			Self.Set((value - from) / (to - from))
 			Value.Text = show(value)
+		end, Self
+	end
+
+	-- a slider that shows its change while it is dragged. redraw: the 3D line that is up is made again after it
+	local LiveSlider = function(text, y, from, to, step, key, default, show, redraw)
+		local Set, Self = Slider(text, y, from, to, step, show, function(value, done)
+			Look.Live[key] = not done and value or nil
+
+			if done then
+				Save:Set(key, value)
+			end
+
+			if done and redraw then
+				World.Clear()
+				Shown = 0
+			end
+
+			Look.Refresh()
+		end)
+
+		Set(Setting(key, default))
+
+		return Self
+	end
+
+	-- picking a color also turns the custom gradient on
+	local HueSlider = function(text, y, key, default)
+		local Set, Self = nil, nil
+		local Paint = function(value)
+			Self.Knob.BackgroundColor3 = Look.Hue(value)
 		end
+
+		Set, Self = Slider(text, y, 0, 360, 1, function(value)
+			return value .. "\u{B0}"
+		end, function(value, done)
+			Look.Live[key] = not done and value or nil
+			Look.Live.MusicGradient = not done and "Custom" or nil
+			Paint(value)
+
+			if done then
+				Save:Set(key, value)
+				Save:Set("MusicGradient", "Custom")
+				Ui.Repaint()
+				World.Clear()
+				Shown = 0
+			else
+				Look.Refresh()
+			end
+		end)
+
+		local Rainbow = {}
+
+		for step = 0, 12 do
+			Rainbow[step + 1] = ColorSequenceKeypoint.new(step / 12, Look.Hue(step * 30))
+		end
+
+		Self.Track.BackgroundTransparency = 0
+		Self.Fill.Visible = false
+		New("UIGradient", { Color = ColorSequence.new(Rainbow) }, Self.Track)
+		New("UIStroke", { Color = White, Thickness = 2 }, Self.Knob)
+		Set(Setting(key, default))
+		Paint(Setting(key, default))
 	end
 
 	Choice("Lyrics", 10, "MusicDisplay", "3D", { { "3D", "3D" }, { "Screen", "Screen" }, { "Off", "Off" } }, function()
@@ -3028,7 +3502,28 @@ local Start = function(Kit)
 		Ui.SyncMini()
 	end)
 
-	OptionLabel("Your Apify Key", 226)
+	local Percent = function(value)
+		return value .. "%"
+	end
+
+	Choice("Gradient", 226, "MusicGradient", "Off", {
+		{ "Off", "Off" },
+		{ "Theme", "Theme" },
+		{ "Spectrum", "Spectrum" },
+		{ "Custom", "Custom" },
+	}, function()
+		World.Clear()
+		Shown = 0
+	end)
+	HueSlider("Custom Color 1", 262, "MusicColorA", 330)
+	HueSlider("Custom Color 2", 298, "MusicColorB", 190)
+	LiveSlider("Glow", 334, 0, 100, 5, "MusicGlow", 50, Percent, true)
+	Choice("Visualizer", 370, "MusicVisualizer", "Off", { { "3D", "3D" }, { "Screen", "Screen" }, { "Off", "Off" } }, function() end)
+	LiveSlider("Visualizer Size", 406, 40, 150, 5, "MusicVisualizerSize", 100, Percent)
+	LiveSlider("Visualizer Height", 442, 0, 100, 5, "MusicVisualizerHeight", 10, Percent)
+	LiveSlider("Visualizer Bars", 478, 16, 80, 4, "MusicBars", 48, tostring)
+
+	OptionLabel("Your Apify Key", 514)
 
 	local KeyBox = New("TextBox", {
 		Name = "Key",
@@ -3038,7 +3533,7 @@ local Start = function(Kit)
 		ClearTextOnFocus = false,
 		ClipsDescendants = true,
 		FontFace = Kit.TextFont,
-		Position = UDim2.new(0.42, 0, 0, 226),
+		Position = UDim2.new(0.42, 0, 0, 514),
 		Size = UDim2.new(0.58, -Pad, 0, 32),
 		Text = "",
 		TextSize = 15,
@@ -3051,7 +3546,7 @@ local Start = function(Kit)
 		BackgroundTransparency = 1,
 		BorderSizePixel = 0,
 		FontFace = Kit.TitleFont,
-		Position = UDim2.new(1, -Pad, 0, 226),
+		Position = UDim2.new(1, -Pad, 0, 514),
 		Size = UDim2.fromOffset(32, 32),
 		Text = "\u{D7}",
 		TextColor3 = White,
@@ -3064,7 +3559,7 @@ local Start = function(Kit)
 	Corner(KeyBox)
 	New("UIPadding", { PaddingLeft = UDim.new(0, 12), PaddingRight = UDim.new(0, 32) }, KeyBox)
 	KeyRemove:SetAttribute("ThemeFixed", true)
-	KeyNote.Position = UDim2.fromOffset(Pad, 262)
+	KeyNote.Position = UDim2.fromOffset(Pad, 550)
 	KeyNote.Size = UDim2.new(1, -Pad * 2, 0, 34)
 	KeyNote.TextWrapped = true
 	KeyNote.TextYAlignment = Enum.TextYAlignment.Top
@@ -3136,10 +3631,10 @@ local Start = function(Kit)
 		local Below = Top + (ListHeight + Gap) * (Wide and 1 or 2)
 
 		Options.Position = UDim2.fromOffset(0, Below)
-		Options.Size = UDim2.new(1, 0, 0, 304)
+		Options.Size = UDim2.new(1, 0, 0, 592)
 		-- a narrow page has no room for the volume beside the buttons
 		VolumeBox.Visible = Width >= 430
-		Kit.SetHeight(Below + 304)
+		Kit.SetHeight(Below + 592)
 	end
 
 	----------------------------------------------------------------------------------------------------------
@@ -3370,6 +3865,7 @@ local Start = function(Kit)
 
 		Lock.Step(delta, Active)
 		World.Step(Now_)
+		Bars.Step(delta, Loaded, Active)
 		Flat.Enabled = Mode == "Screen" and #Lines > 0
 
 		if Flat.Enabled then

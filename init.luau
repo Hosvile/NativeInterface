@@ -68,7 +68,7 @@ return LPH_JIT_MAX(function()
 		CreateWindow CreateTab CreateSection CreateSectionOption CreateLabel
 		CreateButton CreateToggle CreateSlider CreateInput CreateReadout CreateColorPicker CreateDropdown
 		CreateDropdownOption CreateMiniDropdown CreatePicker CreateGrid CreateMode CreateNotification CreateSeparator CreateParagraph
-		CreateMusic MUSIC MusicToken MusicServer player songs mp3 youtube spotify link lyrics 3D lrc LRCLIB mini player
+		CreateMusic MUSIC MusicToken MusicServer player songs mp3 youtube spotify link lyrics 3D lrc LRCLIB mini player gradient glow visualizer spectrum bars
 		CreateHome HOME dashboard live cards stats switched on chips Refresh 3D dock avatar HideGameUi Flat
 		CreateKeySystem KEY SYSTEM key gate Check OnSuccess OnClose SetStatus Launch Linkvertise Lootlabs Discord Site Buy Mascot Nate
 		SetText SetState SetValue SetSelected SetVisible SetHeader SetDescription
@@ -516,6 +516,11 @@ return LPH_JIT_MAX(function()
 		the camera's CFrame, never its type or subject, and leaves Scriptable cameras alone. It lets go while
 		the mouse is locked to the middle: shift lock and first person.
 
+		Gradient colors the lyrics and the visualizer: Theme, Spectrum (orange to teal) or Custom, two hues of the
+		player's own. Glow is a halo around both. Visualizer: bars that follow the song's real spectrum, over their
+		reflection, on the screen or tilted in the 3D world. Off at first, as is Gradient. While it is on,
+		a second, silent copy of the song is loaded to read the spectrum from.
+
 		The page and the player are Utility/Lyrics.luau in this library's repo. It is downloaded the
 		first time the tab is opened, so a script whose player never opens it only pays for the tab.
 		Push that file and Assets/music.png and Assets/musicicons.png together with this one. The
@@ -524,7 +529,10 @@ return LPH_JIT_MAX(function()
 		One copy plays at a time: opening the page in another script stops the first one.
 		Settings are saved in settings.json: MusicDisplay ("3D", "Screen", "Off"), MusicSize (50-200), MusicCameraLock,
 		MusicFollow (0-2.5 seconds),
-		MusicVolume (0-100), MusicShuffle, MusicRepeat, MusicMini, MusicMiniX, MusicMiniY. The lyric
+		MusicVolume (0-100), MusicShuffle, MusicRepeat, MusicMini, MusicMiniX, MusicMiniY,
+		MusicGradient ("Off", "Theme", "Spectrum", "Custom"), MusicColorA and MusicColorB (0-360), MusicGlow (0-100),
+		MusicVisualizer ("3D", "Screen", "Off"), MusicVisualizerSize (40-150), MusicVisualizerHeight (0-100),
+		MusicBars (16-80). The lyric
 		delay is kept per song.
 
 		================================================================
@@ -1344,6 +1352,7 @@ return LPH_JIT_MAX(function()
 
 		CHANGELOG (one line per UI change)
 		----------------------------------
+		2026-12-28 - Music: gradient and glow for the lyrics, and a visualizer of glowing bars with a reflection that follows the song's spectrum, in 3D or on the screen. Size, height, bars and colors are in the tab's options.
 		2026-12-27 - The window can be dragged off the left, right and bottom of the screen. 36 pixels stay on to drag it back by. The search, minimize and close buttons drag the window too.
 		2026-12-27 - Long sessions: closed notifications and dropdown rows are let go of. The library kept every instance it ever made. Controls stop listening to the mouse once it leaves them, and CreateMiniDropdown drops the old rows' connections on each UpdateOptions.
 		2026-12-25 - Music: players can add their own Apify key in the tab's options. It is used before the script's.
@@ -1654,6 +1663,14 @@ return LPH_JIT_MAX(function()
 		MusicMini = true,
 		MusicMiniX = true,
 		MusicMiniY = true,
+		MusicGradient = true,
+		MusicColorA = true,
+		MusicColorB = true,
+		MusicGlow = true,
+		MusicVisualizer = true,
+		MusicVisualizerSize = true,
+		MusicVisualizerHeight = true,
+		MusicBars = true,
 	}
 
 	Persist.WriteSave = function()
