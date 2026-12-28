@@ -988,11 +988,11 @@ local Start = function(Kit)
 
 	-- where a line appears: part of the view sideways and up, then yaw and roll in degrees. The older lines go above.
 	local Spots = {
-		{ -0.13, 0.19, -20, 10 },
-		{ 0.14, 0.17, 20, -7 },
-		{ -0.06, 0.23, -12, -6 },
-		{ 0.12, 0.21, 16, 9 },
-		{ -0.15, 0.16, -24, 6 },
+		{ -0.13, 0.15, -20, 10 },
+		{ 0.14, 0.13, 20, -7 },
+		{ -0.06, 0.19, -12, -6 },
+		{ 0.12, 0.17, 16, 9 },
+		{ -0.15, 0.12, -24, 6 },
 	}
 
 	local WordWidth = function(text)
@@ -1173,7 +1173,7 @@ local Start = function(Kit)
 			Unit = Reach / 22 / PixelsPerStud * Setting("MusicSize", 100) / 100
 
 			if above then
-				High = math.min(High, math.max(0.14 * ViewHeight, ViewHeight / 2 - (0.5 + above) * (height - Margin * 2) * Unit))
+				High = math.min(High, math.max(0.1 * ViewHeight, ViewHeight / 2 - (0.5 + above) * (height - Margin * 2) * Unit))
 			end
 
 			local Middle = From * CFrame.new(spot[1] * ViewWidth, High, -Reach)
