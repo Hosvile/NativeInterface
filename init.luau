@@ -518,7 +518,7 @@ return LPH_JIT_MAX(function()
 
 		Gradient colors the lyrics and the visualizer: Theme, Spectrum (orange to teal) or Custom, two hues of the
 		player's own. Glow is a halo around both. Visualizer: bars that follow the song's real spectrum, over their
-		reflection, on the screen or tilted in the 3D world. Off at first, as is Gradient. While it is on,
+		reflection, on the screen or tilted in the 3D world, and it is on at first. Gradient is not. While the visualizer is on,
 		a second, silent copy of the song is loaded to read the spectrum from.
 
 		The page and the player are Utility/Lyrics.luau in this library's repo. It is downloaded the
@@ -1352,6 +1352,7 @@ return LPH_JIT_MAX(function()
 
 		CHANGELOG (one line per UI change)
 		----------------------------------
+		2026-12-28 - Music: new first settings. The visualizer is on, in 3D with 16 bars, and the glow is 10%. Settings a player already saved stay.
 		2026-12-28 - Music: gradient and glow for the lyrics, and a visualizer of glowing bars with a reflection that follows the song's spectrum, in 3D or on the screen. Size, height, bars and colors are in the tab's options.
 		2026-12-27 - The window can be dragged off the left, right and bottom of the screen. 36 pixels stay on to drag it back by. The search, minimize and close buttons drag the window too.
 		2026-12-27 - Long sessions: closed notifications and dropdown rows are let go of. The library kept every instance it ever made. Controls stop listening to the mouse once it leaves them, and CreateMiniDropdown drops the old rows' connections on each UpdateOptions.

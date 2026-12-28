@@ -951,11 +951,11 @@ local Start = function(Kit)
 		elseif Mode == "Spectrum" then
 			Colors = Look.Spectrum
 		elseif Mode == "Custom" then
-			Colors = ColorSequence.new(Look.Hue(Look.Get("MusicColorA", 330)), Look.Hue(Look.Get("MusicColorB", 190)))
+			Colors = ColorSequence.new(Look.Hue(Look.Get("MusicColorA", 325)), Look.Hue(Look.Get("MusicColorB", 245)))
 		end
 
 		Look.Points = Colors and Colors.Keypoints
-		Look.Glow = Look.Get("MusicGlow", 50) / 100
+		Look.Glow = Look.Get("MusicGlow", 10) / 100
 		Look.Stamp += 1
 	end
 
@@ -1825,7 +1825,7 @@ local Start = function(Kit)
 
 	Bars.Place = function(delta)
 		local Camera = workspace.CurrentCamera
-		local Size, Height = Look.Get("MusicVisualizerSize", 100) / 100, Look.Get("MusicVisualizerHeight", 10) / 100
+		local Size, Height = Look.Get("MusicVisualizerSize", 100) / 100, Look.Get("MusicVisualizerHeight", 15) / 100
 
 		if Bars.Mode == "Screen" then
 			local Scale = Camera.ViewportSize.X * 0.45 * Size / BarsWidth
@@ -1855,8 +1855,8 @@ local Start = function(Kit)
 	end
 
 	Bars.Step = function(delta, loaded, active)
-		local Mode = loaded and Setting("MusicVisualizer", "Off") or "Off"
-		local Count = Look.Get("MusicBars", 48)
+		local Mode = loaded and Setting("MusicVisualizer", "3D") or "Off"
+		local Count = Look.Get("MusicBars", 16)
 
 		if Mode ~= Bars.Mode or Count ~= Bars.Count then
 			Bars.Build(Mode, Count)
@@ -2229,7 +2229,7 @@ local Start = function(Kit)
 				Player = New("Sound", {
 					Name = "Song",
 					SoundId = Ok and Asset or "",
-					Volume = Setting("MusicVolume", 50) / 100,
+					Volume = Setting("MusicVolume", 51) / 100,
 				}, Root)
 				Sound = Player
 
@@ -2623,7 +2623,7 @@ local Start = function(Kit)
 	VolumeIcon.ImageTransparency = 0.4
 	VolumeBar.Frame.Position = UDim2.fromOffset(38, 0)
 	VolumeBar.Frame.Size = UDim2.new(1, -46, 1, 0)
-	VolumeBar.Set(Setting("MusicVolume", 50) / 100)
+	VolumeBar.Set(Setting("MusicVolume", 51) / 100)
 
 	-- a song from a link
 	local LinkCard = Card("Link", Host)
@@ -3515,13 +3515,13 @@ local Start = function(Kit)
 		World.Clear()
 		Shown = 0
 	end)
-	HueSlider("Custom Color 1", 262, "MusicColorA", 330)
-	HueSlider("Custom Color 2", 298, "MusicColorB", 190)
-	LiveSlider("Glow", 334, 0, 100, 5, "MusicGlow", 50, Percent, true)
-	Choice("Visualizer", 370, "MusicVisualizer", "Off", { { "3D", "3D" }, { "Screen", "Screen" }, { "Off", "Off" } }, function() end)
+	HueSlider("Custom Color 1", 262, "MusicColorA", 325)
+	HueSlider("Custom Color 2", 298, "MusicColorB", 245)
+	LiveSlider("Glow", 334, 0, 100, 5, "MusicGlow", 10, Percent, true)
+	Choice("Visualizer", 370, "MusicVisualizer", "3D", { { "3D", "3D" }, { "Screen", "Screen" }, { "Off", "Off" } }, function() end)
 	LiveSlider("Visualizer Size", 406, 40, 150, 5, "MusicVisualizerSize", 100, Percent)
-	LiveSlider("Visualizer Height", 442, 0, 100, 5, "MusicVisualizerHeight", 10, Percent)
-	LiveSlider("Visualizer Bars", 478, 16, 80, 4, "MusicBars", 48, tostring)
+	LiveSlider("Visualizer Height", 442, 0, 100, 5, "MusicVisualizerHeight", 15, Percent)
+	LiveSlider("Visualizer Bars", 478, 16, 80, 4, "MusicBars", 16, tostring)
 
 	OptionLabel("Your Apify Key", 514)
 
@@ -3654,7 +3654,7 @@ local Start = function(Kit)
 		Active = true,
 		AnchorPoint = Vector2.new(0.5, 0.5),
 		BorderSizePixel = 0,
-		Position = UDim2.fromScale(Setting("MusicMiniX", 0.12), Setting("MusicMiniY", 0.62)),
+		Position = UDim2.fromScale(Setting("MusicMiniX", 0.106), Setting("MusicMiniY", 0.198)),
 		Size = UDim2.fromOffset(292, 66),
 	}, MiniGui)
 	local MiniEdge = Stroke(Mini)
