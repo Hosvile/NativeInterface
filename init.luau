@@ -74,6 +74,7 @@ return LPH_JIT_MAX(function()
 		SetText SetState SetValue SetSelected SetVisible SetHeader SetDescription
 		SetAcrylic GetAcrylic SetBlur Acrylic Blur ACRYLIC
 		OnWindowVisibilityChanged OnSettingsClick
+		SETTINGS PAGE Look Window On screen Saving pages
 		SetPageTitle SetCollapsed SetButtonText OnCloseClick InlineDescriptions ButtonText Collapsed Skin NATIVE SKIN
 
 		NATIVE SKIN (2026-12-15)
@@ -112,6 +113,29 @@ return LPH_JIT_MAX(function()
 		solid cards) and Faint (third level text). Section is a near-clear white wash
 		for menu glass, so a solid card must not use it. Other themes fall back to
 		Section and Muted when they do not define Popover or Faint.
+
+		SETTINGS PAGE (2026-12-28)
+		--------------------------
+		A small menu has four pills, one page each
+		A wide menu (Full, or a stretched window) shows all four at once in 2 or 3 columns
+		The columns follow the real width after Size, so 150% gets fewer of them
+
+		  Look       Themes (scroll sideways for more), Window tint (Primary), Highlight color (Accent), Your own
+		             color (type a hex and press Enter), Transparency, Blur (Acrylic)
+		  Window     Layout, Size, Open and close key
+		  On screen  A tiny copy of the screen, drag Notices and Watermark around on it
+		             A normal click moves them to the next spot
+		             CreateWindow{ Watermark = false } hides the watermark parts
+		  Saving     Auto save, Save now (only when Auto save is off), Reset features (asks
+		             first, please press twice), Open again by itself (needs AutoExecute),
+		             Run another script, Live sync (hidden until a
+		             script calls Window.SettingsPanel.Live.OnEnabled or .OnUrl)
+
+		Want to add a setting? In Theme.Mount pick a card and call
+		Parts.Row(card, title, line, width), then put Parts.Check, Parts.Slider,
+		Parts.Segments, Parts.Swatches or Parts.Field in the space it gives you
+		Keep the words friendly and short, use "" when the title already says enough
+		If it changes color, give it a Parts.OnPaint(function(palette, accent) ... end)
 
 		ACRYLIC (2026-12-16)
 		--------------------
@@ -797,6 +821,7 @@ return LPH_JIT_MAX(function()
 		METHOD mini:CleanUp()
 
 		CONFIG: Text?, Options?, Order?, Suffixes?, MultiSelect?,
+		        ControlWidth? (212), AllText? (shown when every option is on),
 		        Callback(optionName, enabled, all)?, StateKey?, MaxDropdownHeight?,
 		        Locked?, LockReason?, LayoutOrder?
 
@@ -1324,7 +1349,8 @@ return LPH_JIT_MAX(function()
 		Q: State saves but feature idle? → Add ListenToStateChange or run controller in Callback.
 		Q: How to tear down menu? → Window:Destroy() or Library:Destroy(); ensure CleanUp runs.
 		Q: Controls reset next join? → Auto Save is off, and Save was not pressed.
-		Q: Run my script again after a server hop or rejoin? → Paste its loader in Settings > Auto Execute.
+		Q: Run my script again after a server hop or rejoin? → Pass its loader as CreateWindow({ AutoExecute = "..." })
+		  and players get an "Open again by itself" switch, or they can paste one in Settings > Run another script.
 		  It is saved per game in Native/Interface/autoexecute-<GameId>.luau and never sent to live sync.
 		  Clear the box to stop. It needs queue_on_teleport, and it only covers teleports: after closing
 		  Roblox, use the executor's own autoexec folder.
@@ -1354,6 +1380,11 @@ return LPH_JIT_MAX(function()
 
 		CHANGELOG (one line per UI change)
 		----------------------------------
+		2026-12-28 - Linh: redid the Settings page
+		2026-12-28 - Linh: added CreateWindow({ AutoExecute = "your loader" }), reopens the menu after a server hop
+		2026-12-28 - Linh: added Ocean, White, Sakura and Forest
+		2026-12-28 - Linh: added Theme.Ink(color), use it for white stuff or White theme breaks
+		2026-12-28 - Linh: added the Match highlight, it follows the theme
 		2026-12-28 - Music: Sway, a toggle that is on at first. 3D lyrics drift, ride a wave and pulse with the song.
 		2026-12-28 - Music: 3D lyrics no longer sink into the ground.
 		2026-12-28 - Music: Volume Boost, a slider that makes songs up to 10 times louder.
@@ -1507,6 +1538,7 @@ return LPH_JIT_MAX(function()
 
 	local RunService = game:GetService("RunService")
 	local UserInputService = game:GetService("UserInputService")
+	local ContextActionService = game:GetService("ContextActionService")
 	local TweenService = game:GetService("TweenService")
 	local TextService = game:GetService("TextService")
 	local Players = game:GetService("Players")
@@ -1659,6 +1691,7 @@ return LPH_JIT_MAX(function()
 		Transparency = true,
 		Watermark = true,
 		WatermarkCorner = true,
+		WatermarkParts = true,
 		WindowW = true,
 		WindowH = true,
 		MusicDisplay = true,
@@ -2828,7 +2861,7 @@ end
 		local Width = 0
 
 		if pageScroll then
-			Width = pageScroll.AbsoluteSize.X
+			Width = pageScroll.AbsoluteSize.X / Helpers.LayoutScale(pageScroll)
 		end
 
 		if Width < 50 or Width >= 1080 then
@@ -3401,6 +3434,10 @@ end
 	ThemeData.Themes = {
 		Native = {
 			Glass = true,
+			-- Linh: pls don't recolor Native, the red is the original look
+			Accent = Color3.fromRGB(255, 93, 108),
+			AccentEnd = Color3.fromRGB(255, 196, 107),
+			Halo = true,
 			Window = Color3.fromRGB(28, 24, 31),
 			WindowTransparency = 0.06,
 			BlurTransparency = 0.2,
@@ -3426,6 +3463,7 @@ end
 		},
 		Dark = {
 			Glass = true,
+			Accent = Color3.fromRGB(206, 211, 222),
 			Window = Color3.fromRGB(20, 20, 23),
 			WindowTransparency = 0.05,
 			BlurTransparency = 0.18,
@@ -3433,8 +3471,7 @@ end
 			Backdrop2 = Color3.fromRGB(35, 35, 40),
 			Backdrop3 = Color3.fromRGB(27, 27, 31),
 			Backdrop4 = Color3.fromRGB(21, 21, 25),
-			GlowAlpha = 0.34,
-			GlowSecondAlpha = 0.1,
+			GlowAlpha = 0.1,
 			Navigation = Color3.fromRGB(20, 20, 23),
 			NavigationTransparency = 1,
 			Page = Color3.fromRGB(20, 20, 23),
@@ -3451,6 +3488,7 @@ end
 		},
 		Midnight = {
 			Glass = true,
+			Accent = Color3.fromRGB(146, 164, 255),
 			Window = Color3.fromRGB(10, 14, 26),
 			WindowTransparency = 0.05,
 			BlurTransparency = 0.18,
@@ -3458,8 +3496,7 @@ end
 			Backdrop2 = Color3.fromRGB(25, 33, 60),
 			Backdrop3 = Color3.fromRGB(16, 22, 43),
 			Backdrop4 = Color3.fromRGB(10, 14, 30),
-			GlowAlpha = 0.4,
-			GlowSecondAlpha = 0.14,
+			GlowAlpha = 0.1,
 			Navigation = Color3.fromRGB(10, 14, 26),
 			NavigationTransparency = 1,
 			Page = Color3.fromRGB(10, 14, 26),
@@ -3476,6 +3513,7 @@ end
 		},
 		Graphite = {
 			Glass = true,
+			Accent = Color3.fromRGB(228, 192, 132),
 			Window = Color3.fromRGB(40, 40, 44),
 			WindowTransparency = 0.05,
 			BlurTransparency = 0.22,
@@ -3483,8 +3521,7 @@ end
 			Backdrop2 = Color3.fromRGB(63, 63, 69),
 			Backdrop3 = Color3.fromRGB(51, 51, 57),
 			Backdrop4 = Color3.fromRGB(43, 43, 49),
-			GlowAlpha = 0.28,
-			GlowSecondAlpha = 0.1,
+			GlowAlpha = 0.1,
 			Navigation = Color3.fromRGB(40, 40, 44),
 			NavigationTransparency = 1,
 			Page = Color3.fromRGB(40, 40, 44),
@@ -3498,6 +3535,109 @@ end
 			Text = Color3.fromRGB(245, 245, 246),
 			Muted = Color3.fromRGB(176, 176, 182),
 			Faint = Color3.fromRGB(126, 126, 132),
+		},
+		Ocean = {
+			Glass = true,
+			Accent = Color3.fromRGB(104, 220, 232),
+			Window = Color3.fromRGB(3, 38, 80),
+			WindowTransparency = 0.05,
+			BlurTransparency = 0.18,
+			Backdrop1 = Color3.fromRGB(0, 108, 168),
+			Backdrop2 = Color3.fromRGB(0, 98, 160),
+			Backdrop3 = Color3.fromRGB(2, 68, 124),
+			Backdrop4 = Color3.fromRGB(3, 42, 92),
+			GlowAlpha = 0.1,
+			Navigation = Color3.fromRGB(3, 38, 80),
+			NavigationTransparency = 1,
+			Page = Color3.fromRGB(3, 38, 80),
+			PageTransparency = 1,
+			Section = Color3.fromRGB(255, 255, 255),
+			SectionTransparency = 0.95,
+			SectionStroke = Color3.fromRGB(28, 112, 168),
+			Control = Color3.fromRGB(12, 88, 140),
+			Chip = Color3.fromRGB(4, 48, 92),
+			Popover = Color3.fromRGB(5, 52, 98),
+			Text = Color3.fromRGB(238, 249, 255),
+			Muted = Color3.fromRGB(168, 210, 234),
+			Faint = Color3.fromRGB(116, 166, 198),
+			Clear = 0.7,
+		},
+		White = {
+			Glass = true,
+			Accent = Color3.fromRGB(46, 92, 172),
+			Window = Color3.fromRGB(246, 248, 252),
+			WindowTransparency = 0.04,
+			BlurTransparency = 0.12,
+			Backdrop1 = Color3.fromRGB(255, 255, 255),
+			Backdrop2 = Color3.fromRGB(250, 251, 254),
+			Backdrop3 = Color3.fromRGB(243, 246, 251),
+			Backdrop4 = Color3.fromRGB(233, 238, 247),
+			GlowAlpha = 0.1,
+			Navigation = Color3.fromRGB(246, 248, 252),
+			NavigationTransparency = 1,
+			Page = Color3.fromRGB(246, 248, 252),
+			PageTransparency = 1,
+			Section = Color3.fromRGB(28, 34, 48),
+			SectionTransparency = 0.95,
+			SectionStroke = Color3.fromRGB(212, 218, 229),
+			Control = Color3.fromRGB(224, 229, 239),
+			Chip = Color3.fromRGB(236, 240, 247),
+			Popover = Color3.fromRGB(252, 253, 255),
+			Text = Color3.fromRGB(28, 34, 48),
+			Muted = Color3.fromRGB(88, 98, 116),
+			Faint = Color3.fromRGB(124, 134, 152),
+			Ink = Color3.fromRGB(28, 34, 48),
+			Clear = 0.35,
+		},
+		Sakura = {
+			Glass = true,
+			Accent = Color3.fromRGB(255, 164, 194),
+			Window = Color3.fromRGB(48, 26, 40),
+			WindowTransparency = 0.05,
+			BlurTransparency = 0.18,
+			Backdrop1 = Color3.fromRGB(126, 72, 98),
+			Backdrop2 = Color3.fromRGB(98, 55, 78),
+			Backdrop3 = Color3.fromRGB(70, 39, 58),
+			Backdrop4 = Color3.fromRGB(50, 28, 44),
+			GlowAlpha = 0.1,
+			Navigation = Color3.fromRGB(48, 26, 40),
+			NavigationTransparency = 1,
+			Page = Color3.fromRGB(48, 26, 40),
+			PageTransparency = 1,
+			Section = Color3.fromRGB(255, 255, 255),
+			SectionTransparency = 0.95,
+			SectionStroke = Color3.fromRGB(120, 74, 98),
+			Control = Color3.fromRGB(98, 58, 80),
+			Chip = Color3.fromRGB(56, 30, 46),
+			Popover = Color3.fromRGB(58, 32, 48),
+			Text = Color3.fromRGB(255, 242, 247),
+			Muted = Color3.fromRGB(218, 178, 196),
+			Faint = Color3.fromRGB(166, 126, 146),
+		},
+		Forest = {
+			Glass = true,
+			Accent = Color3.fromRGB(152, 212, 148),
+			Window = Color3.fromRGB(14, 32, 25),
+			WindowTransparency = 0.05,
+			BlurTransparency = 0.18,
+			Backdrop1 = Color3.fromRGB(44, 88, 68),
+			Backdrop2 = Color3.fromRGB(33, 68, 53),
+			Backdrop3 = Color3.fromRGB(23, 49, 39),
+			Backdrop4 = Color3.fromRGB(15, 34, 28),
+			GlowAlpha = 0.1,
+			Navigation = Color3.fromRGB(14, 32, 25),
+			NavigationTransparency = 1,
+			Page = Color3.fromRGB(14, 32, 25),
+			PageTransparency = 1,
+			Section = Color3.fromRGB(255, 255, 255),
+			SectionTransparency = 0.95,
+			SectionStroke = Color3.fromRGB(52, 90, 72),
+			Control = Color3.fromRGB(38, 74, 58),
+			Chip = Color3.fromRGB(17, 38, 30),
+			Popover = Color3.fromRGB(18, 40, 32),
+			Text = Color3.fromRGB(238, 248, 242),
+			Muted = Color3.fromRGB(160, 192, 174),
+			Faint = Color3.fromRGB(112, 144, 126),
 		},
 	}
 
@@ -3535,8 +3675,8 @@ end
 		Backdrop4 = true,
 	}
 
-	ThemeData.AccentOrder = { "Rose", "Pink", "Blue", "Violet", "Green", "Amber" }
-	ThemeData.ThemeOrder = { "Native", "Dark", "Midnight", "Graphite" }
+	ThemeData.AccentOrder = { "Match", "Rose", "Pink", "Blue", "Violet", "Green", "Amber" }
+	ThemeData.ThemeOrder = { "Native", "Ocean", "White", "Sakura", "Forest", "Dark", "Midnight", "Graphite" }
 	ThemeData.OpacityOrder = { "Solid", "Soft", "Glass" }
 
 	ThemeData.OpacityExtra = {
@@ -3587,7 +3727,7 @@ end
 
 	ThemeData.Current = {
 		Theme = "Native",
-		Accent = "Rose",
+		Accent = "Match",
 		Custom = nil,
 		Primary = "Slate",
 		Opacity = "Solid",
@@ -3657,7 +3797,7 @@ end
 			ThemeData.Current.Theme = ThemeName
 		end
 
-		if ThemeData.Accents[AccentName] or AccentName == "Custom" then
+		if ThemeData.Accents[AccentName] or AccentName == "Custom" or AccentName == "Match" then
 			ThemeData.Current.Accent = AccentName
 		end
 
@@ -3740,7 +3880,14 @@ end
 			return ThemeData.Current.Custom
 		end
 
-		return ThemeData.Accents[ThemeData.Current.Accent] or ThemeData.Accents.Rose
+		return ThemeData.Accents[ThemeData.Current.Accent] or ThemeData.Themes[ThemeData.Current.Theme].Accent
+	end
+
+	Theme.OnAccent = function(color)
+		local Accent = color or Theme.GetAccent()
+		local Light = Accent.R * 0.299 + Accent.G * 0.587 + Accent.B * 0.114
+
+		return Light > 0.6 and Color3.fromRGB(24, 30, 42) or Color3.new(1, 1, 1)
 	end
 
 	ThemeData.TintSurface = function(base, primary)
@@ -3778,6 +3925,11 @@ end
 
 		ThemeData.PaletteCache = Tinted
 		return Tinted
+	end
+
+	-- Linh: wrap your white colors in this or they vanish on the White theme
+	Theme.Ink = function(color)
+		return Theme.GetPalette().Ink or color
 	end
 
 	Theme.GetOpacity = function()
@@ -3878,12 +4030,42 @@ end
 		ThemeData.Current.WatermarkCorner = NextCorner
 		Save:Set("Watermark", NextOn)
 		Save:Set("WatermarkCorner", NextCorner)
+		Theme.TellWatermark()
+	end
 
+	Theme.TellWatermark = function()
 		local Listening = table.clone(Theme.WatermarkListeners)
 
 		for index = 1, #Listening do
-			task.spawn(Listening[index], NextOn, NextCorner)
+			task.spawn(Listening[index], Theme.GetWatermark())
 		end
+	end
+
+	Theme.WatermarkParts = { "Name", "FPS", "Ping", "Time" }
+
+	Theme.GetWatermarkParts = function()
+		local Saved = Save:Get("WatermarkParts")
+		local Picked = type(Saved) == "string" and string.split(Saved, ",") or Theme.WatermarkParts
+		local Shown = {}
+
+		for _, Name in Theme.WatermarkParts do
+			Shown[Name] = table.find(Picked, Name) ~= nil
+		end
+
+		return Shown
+	end
+
+	Theme.SetWatermarkParts = function(shown)
+		local Picked = {}
+
+		for _, Name in Theme.WatermarkParts do
+			if shown[Name] then
+				table.insert(Picked, Name)
+			end
+		end
+
+		Save:Set("WatermarkParts", table.concat(Picked, ","))
+		Theme.TellWatermark()
 	end
 
 	-- A script's starting spot (CreateWindow{ Watermark = "BottomLeft" }). The player's saved pick wins.
@@ -3921,7 +4103,7 @@ end
 			return math.clamp(base, 0, 0.99)
 		end
 
-		return math.clamp(base + ThemeData.TransparencyExtra(), 0, 0.85)
+		return math.clamp(base + ThemeData.TransparencyExtra(), 0, 0.85) * (Theme.GetPalette().Clear or 1)
 	end
 
 	Theme.Listen = function(callback)
@@ -4040,6 +4222,50 @@ end
 		end
 	end
 
+	ThemeData.InkWas = setmetatable({}, { __mode = "k" })
+
+	ThemeData.SwapInk = function(root, ink)
+		if not root or ThemeData.LastInk == ink then
+			return
+		end
+
+		local Last = ThemeData.LastInk
+		ThemeData.LastInk = ink
+
+		local Swap = function(item, property)
+			local Color = item[property]
+
+			if ink and math.min(Color.R, Color.G, Color.B) > 0.88 then
+				ThemeData.InkWas[item] = ThemeData.InkWas[item] or {}
+				ThemeData.InkWas[item][property] = Color
+				item[property] = ink
+			elseif Last and ThemeData.ColorsClose(Color, Last) then
+				local Was = ThemeData.InkWas[item]
+				item[property] = Was and Was[property] or Color3.new(1, 1, 1)
+			end
+		end
+
+		for _, item in root:GetDescendants() do
+			if item:GetAttribute("ThemeFixed") or item:FindFirstChildOfClass("UIGradient") then
+				continue
+			end
+
+			if item:IsA("UIStroke") then
+				Swap(item, "Color")
+			elseif item:IsA("GuiObject") then
+				Swap(item, "BackgroundColor3")
+
+				if item:IsA("ImageLabel") or item:IsA("ImageButton") then
+					Swap(item, "ImageColor3")
+				elseif item:IsA("TextLabel") or item:IsA("TextButton") or item:IsA("TextBox") then
+					Swap(item, "TextColor3")
+				elseif item:IsA("ScrollingFrame") then
+					Swap(item, "ScrollBarImageColor3")
+				end
+			end
+		end
+	end
+
 	ThemeData.SyncTweens = function(newColor)
 		for index = 1, #ThemeData.Notes do
 			local Note = ThemeData.Notes[index]
@@ -4059,6 +4285,7 @@ end
 		local NextAccent = Theme.GetAccent()
 
 		ThemeData.ApplyBinds()
+		ThemeData.SwapInk(root, Theme.GetPalette().Ink)
 		ThemeData.Retint(root, ThemeData.PreviousAccent, NextAccent)
 		ThemeData.SyncTweens(NextAccent)
 		ThemeData.PreviousAccent = NextAccent
@@ -4194,7 +4421,9 @@ end
 				return ThemeData.Current.Scale
 			end
 
-			local Fit = math.min(Viewport.X / WindowW(), Viewport.Y / WindowH())
+			local Fit = ThemeData.Current.FullMax
+				and math.max(1, math.min(Viewport.X / Theme.WindowMinWidth, Viewport.Y / Theme.WindowMinHeight))
+				or math.min(Viewport.X / WindowW(), Viewport.Y / WindowH())
 
 			return math.min(ThemeData.Current.Scale, Fit)
 		end
@@ -4277,11 +4506,7 @@ end
 				local Target = ThemeData.ScaleTargets[index]
 
 				if Target.Parent then
-					if Full and Target.Parent.Name == "DesignHost" then
-						Target.Scale = 1
-					else
-						Target.Scale = Scale
-					end
+					Target.Scale = Scale
 				end
 			end
 
@@ -4290,8 +4515,13 @@ end
 			end
 
 			local Limit = FitWindow:FindFirstChildOfClass("UISizeConstraint")
+			local Host = FitWindow:FindFirstChild("DesignHost")
 
 			if Full then
+				if Host then
+					Host.Size = UDim2.fromScale(1 / Scale, 1 / Scale)
+				end
+
 				if not WasFull then
 					CompactAnchor = FitWindow.AnchorPoint
 					CompactPosition = FitWindow.Position
@@ -4329,7 +4559,6 @@ end
 
 			local PixelW = math.max(1, math.floor(WindowW() * Scale + 0.5))
 			local PixelH = math.max(1, math.floor(WindowH() * Scale + 0.5))
-			local Host = FitWindow:FindFirstChild("DesignHost")
 
 			if Host then
 				Host.Size = UDim2.fromOffset(WindowW(), WindowH())
@@ -4703,7 +4932,7 @@ end
 	Theme.SetAccent = function(name, root)
 		ThemeData.Load()
 
-		if not ThemeData.Accents[name] then
+		if name ~= "Match" and not ThemeData.Accents[name] then
 			return
 		end
 
@@ -4727,6 +4956,8 @@ end
 		Theme.Apply(root)
 	end
 
+	local Library = {}
+
 	Theme.Mount = function(page, screenGui, window)
 		ThemeData.Load()
 
@@ -4734,7 +4965,6 @@ end
 		local VisibleChanged = nil
 		local HoverKey = nil
 		local HexInvalid = false
-		local Cards = {}
 		local HiddenContent = {}
 		local Open = false
 		local RestoreOnClose = true
@@ -4783,7 +5013,7 @@ end
 		Parts.HeaderHint = Instance.new("TextLabel")
 		Parts.HeaderHint.BackgroundTransparency = 1
 		Parts.HeaderHint.FontFace = BodyFace
-		Parts.HeaderHint.Text = "Auto execute, theme, accent, window, layout, notices, shortcuts, saving, reset, and live sync."
+		Parts.HeaderHint.Text = "Make the menu feel like yours"
 		Parts.HeaderHint.TextSize = 16
 		Parts.HeaderHint.TextXAlignment = Enum.TextXAlignment.Left
 		Parts.HeaderHint.Position = UDim2.fromOffset(0, 24)
@@ -4831,8 +5061,10 @@ end
 		Parts.ScrollList.Parent = Parts.Scroll
 
 		Parts.ScrollPad = Instance.new("UIPadding")
+		Parts.ScrollPad.PaddingLeft = UDim.new(0, 1)
+		Parts.ScrollPad.PaddingTop = UDim.new(0, 1)
 		Parts.ScrollPad.PaddingBottom = UDim.new(0, 8)
-		Parts.ScrollPad.PaddingRight = UDim.new(0, 4)
+		Parts.ScrollPad.PaddingRight = UDim.new(0, 8)
 		Parts.ScrollPad.Parent = Parts.Scroll
 
 		-- In window mode the window's own top bar already shows "Settings" and the close buttons,
@@ -4841,607 +5073,1020 @@ end
 			local Skin = window and window.Skin
 			local Windowed = Skin ~= nil and Skin.TopBar ~= nil and not Theme.IsFullMax()
 
+			Parts.Arrange()
+
+			local PillRoom = Parts.ColumnCount == 1 and 40 or 0
+
 			if Windowed then
 				local Top = Skin.TopHeight or 50
 
 				Parts.Panel.Position = UDim2.fromOffset(0, Top)
 				Parts.Panel.Size = UDim2.new(1, 0, 1, -Top)
 				Parts.Header.Visible = false
-				Parts.Scroll.Position = UDim2.fromOffset(23, 2)
-				Parts.Scroll.Size = UDim2.new(1, -38, 1, -16)
+				Parts.Pills.Position = UDim2.fromOffset(24, 5)
+				Parts.Scroll.Position = UDim2.fromOffset(23, 5 + PillRoom)
+				Parts.Scroll.Size = UDim2.new(1, -38, 1, -19 - PillRoom)
 			else
 				Parts.Panel.Position = UDim2.fromOffset(0, 0)
 				Parts.Panel.Size = UDim2.fromScale(1, 1)
 				Parts.Header.Visible = true
-				Parts.Scroll.Position = UDim2.fromOffset(20, 78)
-				Parts.Scroll.Size = UDim2.new(1, -40, 1, -98)
+				Parts.Pills.Position = UDim2.fromOffset(21, 76)
+				Parts.Scroll.Position = UDim2.fromOffset(20, 78 + PillRoom)
+				Parts.Scroll.Size = UDim2.new(1, -40, 1, -98 - PillRoom)
 			end
 		end
 
-		Parts.Columns = Instance.new("Frame")
-		Parts.Columns.Name = "Columns"
-		Parts.Columns.BackgroundTransparency = 1
-		Parts.Columns.BorderSizePixel = 0
-		Parts.Columns.Size = UDim2.new(1, 0, 0, 0)
-		Parts.Columns.AutomaticSize = Enum.AutomaticSize.Y
-		Parts.Columns.ZIndex = 9
-		Parts.Columns.Parent = Parts.Scroll
+		Parts.RowFace = Font.new("rbxasset://fonts/families/Nunito.json", Enum.FontWeight.Bold, Enum.FontStyle.Normal)
+		Parts.Pages = {}
+		Parts.PageName = "Look"
+		Parts.Painters = {}
+		Parts.HitTargets = {}
+		Parts.LastOrder = 0
 
-		Parts.ColumnsLayout = Instance.new("UIListLayout")
-		Parts.ColumnsLayout.FillDirection = Enum.FillDirection.Horizontal
-		Parts.ColumnsLayout.HorizontalAlignment = Enum.HorizontalAlignment.Left
-		Parts.ColumnsLayout.VerticalAlignment = Enum.VerticalAlignment.Top
-		Parts.ColumnsLayout.SortOrder = Enum.SortOrder.LayoutOrder
-		Parts.ColumnsLayout.Padding = UDim.new(0, 12)
-		Parts.ColumnsLayout.Parent = Parts.Columns
+		Parts.NextOrder = function()
+			Parts.LastOrder += 1
 
-		Parts.MakeColumn = function(order)
-			local Column = Instance.new("Frame")
-			Column.BackgroundTransparency = 1
-			Column.BorderSizePixel = 0
-			Column.Size = UDim2.new(0.5, -6, 0, 0)
-			Column.AutomaticSize = Enum.AutomaticSize.Y
-			Column.LayoutOrder = order
-			Column.ZIndex = 9
-			Column.Parent = Parts.Columns
-
-			local Layout = Instance.new("UIListLayout")
-			Layout.FillDirection = Enum.FillDirection.Vertical
-			Layout.SortOrder = Enum.SortOrder.LayoutOrder
-			Layout.Padding = UDim.new(0, 12)
-			Layout.Parent = Column
-
-			return Column
+			return Parts.LastOrder
 		end
 
-		Parts.LeftColumn = Parts.MakeColumn(1)
-		Parts.RightColumn = Parts.MakeColumn(2)
+		Parts.OnPaint = function(callback)
+			Parts.Painters[#Parts.Painters + 1] = callback
+		end
 
-		Parts.Card = function(title, body, order)
-			local Frame = Instance.new("Frame")
-			Frame.BorderSizePixel = 0
-			Frame.Size = UDim2.new(1, 0, 0, 0)
-			Frame.AutomaticSize = Enum.AutomaticSize.Y
-			Frame.LayoutOrder = math.ceil(order / 2)
-			Frame.ZIndex = 9
-			Frame.Parent = order % 2 == 1 and Parts.LeftColumn or Parts.RightColumn
-
-			local FrameCorner = Instance.new("UICorner")
-			FrameCorner.CornerRadius = UDim.new(0, 12)
-			FrameCorner.Parent = Frame
-
-			local FrameStroke = Instance.new("UIStroke")
-			FrameStroke.Thickness = 1
-			FrameStroke.Parent = Frame
-
-			local Pad = Instance.new("UIPadding")
-			Pad.PaddingTop = UDim.new(0, 16)
-			Pad.PaddingBottom = UDim.new(0, 16)
-			Pad.PaddingLeft = UDim.new(0, 16)
-			Pad.PaddingRight = UDim.new(0, 16)
-			Pad.Parent = Frame
-
-			local Layout = Instance.new("UIListLayout")
-			Layout.FillDirection = Enum.FillDirection.Vertical
-			Layout.SortOrder = Enum.SortOrder.LayoutOrder
-			Layout.Padding = UDim.new(0, 12)
-			Layout.Parent = Frame
-
-			local Title = Instance.new("TextLabel")
-			Title.BackgroundTransparency = 1
-			Title.FontFace = TitleFace
-			Title.Text = title
-			Title.TextSize = 18
-			Title.TextXAlignment = Enum.TextXAlignment.Left
-			Title.Size = UDim2.new(1, 0, 0, 18)
-			Title.LayoutOrder = 1
-			Title.ZIndex = 10
-			Title.Parent = Frame
-
-			local Body = Instance.new("TextLabel")
-			Body.BackgroundTransparency = 1
-			Body.FontFace = BodyFace
-			Body.Text = body
-			Body.TextSize = 16
-			Body.TextWrapped = true
-			Body.TextXAlignment = Enum.TextXAlignment.Left
-			Body.TextYAlignment = Enum.TextYAlignment.Top
-			Body.Size = UDim2.new(1, 0, 0, 0)
-			Body.AutomaticSize = Enum.AutomaticSize.Y
-			Body.LayoutOrder = 2
-			Body.ZIndex = 10
-			Body.Parent = Frame
-
-			Cards[#Cards + 1] = {
-				Frame = Frame,
-				Title = Title,
-				Body = Body,
-				Stroke = FrameStroke,
+		Parts.RegisterHit = function(gui, key, page, clip)
+			Parts.HitTargets[#Parts.HitTargets + 1] = {
+				Gui = gui,
+				Key = key,
+				Page = page,
+				Clip = clip or Parts.Scroll,
 			}
+		end
+
+		Parts.Pills = Helpers.New("Frame", {
+			Name = "Pills",
+			BackgroundTransparency = 1,
+			Size = UDim2.new(1, -40, 0, 30),
+			ZIndex = 9,
+		}, Parts.Content)
+
+		Helpers.New("UIListLayout", {
+			FillDirection = Enum.FillDirection.Horizontal,
+			SortOrder = Enum.SortOrder.LayoutOrder,
+			Padding = UDim.new(0, 7),
+		}, Parts.Pills)
+
+		Parts.Board = Helpers.New("Frame", {
+			Name = "Board",
+			AutomaticSize = Enum.AutomaticSize.Y,
+			BackgroundTransparency = 1,
+			Size = UDim2.new(1, 0, 0, 0),
+			ZIndex = 9,
+		}, Parts.Scroll)
+		Helpers.New("UIListLayout", {
+			FillDirection = Enum.FillDirection.Horizontal,
+			SortOrder = Enum.SortOrder.LayoutOrder,
+			Padding = UDim.new(0, 16),
+		}, Parts.Board)
+
+		Parts.Columns = {}
+
+		for index = 1, 3 do
+			Parts.Columns[index] = Helpers.New("Frame", {
+				Name = "Column",
+				AutomaticSize = Enum.AutomaticSize.Y,
+				BackgroundTransparency = 1,
+				LayoutOrder = index,
+				ZIndex = 9,
+			}, Parts.Board)
+			Helpers.New("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 18) }, Parts.Columns[index])
+		end
+
+		Parts.ColumnCount = 1
+
+		Parts.Spread = {
+			{ Look = 1, Window = 1, ["On screen"] = 1, Saving = 1 },
+			{ Look = 1, Window = 1, ["On screen"] = 2, Saving = 2 },
+			{ Look = 1, ["On screen"] = 2, Window = 3, Saving = 3 },
+		}
+
+		Parts.Arrange = function()
+			local Width = Parts.Content.AbsoluteSize.X / Helpers.LayoutScale(Parts.Content) - 40
+
+			if Width <= 0 then
+				return
+			end
+
+			local Count = Width >= 1160 and 3 or (Width >= 780 and 2 or 1)
+			local ColumnWidth = (Width - 16 * (Count - 1)) / Count
+
+			Parts.ColumnCount = Count
+			Parts.Pills.Visible = Count == 1
+
+			for index, Column in Parts.Columns do
+				Column.Visible = index <= Count
+				Column.Size = UDim2.new(1 / Count, -16 * (Count - 1) / Count, 0, 0)
+			end
+
+			for name, Page in Parts.Pages do
+				Page.Frame.Parent = Parts.Columns[Parts.Spread[Count][name]]
+				Page.Frame.Visible = Count > 1 or name == Parts.PageName
+				Page.Heading.Visible = Count > 1
+			end
+
+			if Parts.StageBlock then
+				Parts.StageBlock.Size = UDim2.new(1, 0, 0, math.floor(math.clamp(ColumnWidth * 0.55, 200, 320)) + 28)
+			end
+		end
+
+		Parts.ShowPage = function(name)
+			Parts.PageName = name
+			Parts.Scroll.CanvasPosition = Vector2.zero
+			Refresh()
+		end
+
+		Parts.Page = function(name)
+			local Key = "page:" .. name
+
+			local Pill = Helpers.New("TextButton", {
+				Name = name,
+				AutoButtonColor = false,
+				AutomaticSize = Enum.AutomaticSize.X,
+				BorderSizePixel = 0,
+				FontFace = BodyFace,
+				LayoutOrder = Parts.NextOrder(),
+				Size = UDim2.fromOffset(0, 30),
+				Text = name,
+				TextSize = 17,
+				ZIndex = 10,
+			}, Parts.Pills)
+			Helpers.Corner(Pill, UDim.new(1, 0))
+			Helpers.New("UIPadding", { PaddingLeft = UDim.new(0, 15), PaddingRight = UDim.new(0, 15) }, Pill)
+
+			local Stroke = Helpers.Stroke(Pill, 1)
+
+			local Page = Helpers.New("Frame", {
+				Name = name,
+				AutomaticSize = Enum.AutomaticSize.Y,
+				BackgroundTransparency = 1,
+				Size = UDim2.new(1, 0, 0, 0),
+				LayoutOrder = Parts.NextOrder(),
+				ZIndex = 9,
+			}, Parts.Columns[1])
+			Helpers.New("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 12) }, Page)
+
+			local Heading = Helpers.Line(Page, "Heading", TitleFace, 20, 24)
+			Heading.LayoutOrder = Parts.NextOrder()
+			Heading.Text = name
+			Heading.ZIndex = 10
+
+			Parts.Pages[name] = {
+				Frame = Page,
+				Heading = Heading,
+			}
+			Parts.RegisterHit(Pill, Key)
+
+			Pill.MouseButton1Click:Connect(function()
+				Parts.ShowPage(name)
+			end)
+
+			Parts.OnPaint(function(palette, accent)
+				Heading.TextColor3 = palette.Text
+				Parts.PaintGlass(Pill, Stroke, name == Parts.PageName, HoverKey == Key, accent)
+			end)
+
+			return Page
+		end
+
+		Parts.PaintGlass = function(button, stroke, selected, hovered, accent)
+			button.BackgroundColor3 = selected and accent or Theme.Ink(Color3.new(1, 1, 1))
+			button.BackgroundTransparency = selected and (hovered and 0.74 or 0.8) or (hovered and 0.92 or 0.955)
+			button.TextColor3 = selected and Theme.Ink(Color3.new(1, 1, 1)) or Theme.Ink(Color3.fromRGB(255, 240, 240))
+			button.TextTransparency = (selected or hovered) and 0 or 0.38
+			stroke.Color = accent
+			stroke.Transparency = selected and 0.52 or 1
+		end
+
+		Parts.Card = function(page)
+			local Frame = Helpers.New("Frame", {
+				Name = "Card",
+				AutomaticSize = Enum.AutomaticSize.Y,
+				BorderSizePixel = 0,
+				LayoutOrder = Parts.NextOrder(),
+				Size = UDim2.new(1, 0, 0, 0),
+				ZIndex = 9,
+			}, page)
+			Helpers.Corner(Frame, UDim.new(0, 16))
+			Helpers.New("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder }, Frame)
+
+			local Stroke = Helpers.Stroke(Frame)
+
+			Parts.OnPaint(function(palette)
+				local Glass = Theme.IsGlass()
+
+				Frame.BackgroundColor3 = palette.Section
+				Frame.BackgroundTransparency = Theme.Transparency(palette.SectionTransparency)
+				Stroke.Color = Glass and Theme.Ink(Color3.new(1, 1, 1)) or palette.SectionStroke
+				Stroke.Transparency = Glass and 0.92 or 0
+			end)
 
 			return Frame
 		end
 
-		Parts.Row = function(parent, order, height, wrap)
-			local Holder = Instance.new("Frame")
-			Holder.BackgroundTransparency = 1
-			Holder.BorderSizePixel = 0
-			Holder.LayoutOrder = order
-			Holder.ZIndex = 10
-			Holder.Parent = parent
-
-			local Layout = Instance.new("UIListLayout")
-			Layout.FillDirection = Enum.FillDirection.Horizontal
-			Layout.HorizontalFlex = Enum.UIFlexAlignment.Fill
-			Layout.SortOrder = Enum.SortOrder.LayoutOrder
-			Layout.Padding = UDim.new(0, 8)
-			Layout.VerticalAlignment = Enum.VerticalAlignment.Center
-			Layout.Parent = Holder
-
-			if wrap then
-				Holder.AutomaticSize = Enum.AutomaticSize.Y
-				Holder.Size = UDim2.new(1, 0, 0, 0)
-				Layout.Wraps = true
-			else
-				Holder.Size = UDim2.new(1, 0, 0, height)
-			end
+		Parts.Block = function(card, height, top)
+			local Holder = Helpers.New("Frame", {
+				Name = "Block",
+				BackgroundTransparency = 1,
+				LayoutOrder = Parts.NextOrder(),
+				Size = UDim2.new(1, 0, 0, height + 14 + (top or 0)),
+				ZIndex = 10,
+			}, card)
+			Helpers.New("UIPadding", {
+				PaddingLeft = UDim.new(0, 16),
+				PaddingRight = UDim.new(0, 16),
+				PaddingTop = UDim.new(0, top or 0),
+				PaddingBottom = UDim.new(0, 14),
+			}, Holder)
 
 			return Holder
 		end
 
-		Parts.FlexFill = function(item)
-			local Flex = Instance.new("UIFlexItem")
-			Flex.FlexMode = Enum.UIFlexMode.Fill
-			Flex.Parent = item
+		Parts.Hairline = function(card)
+			local Holder = Helpers.New("Frame", {
+				Name = "Hairline",
+				BackgroundTransparency = 1,
+				LayoutOrder = Parts.NextOrder(),
+				Size = UDim2.new(1, 0, 0, 1),
+				ZIndex = 10,
+			}, card)
+			Helpers.New("Frame", {
+				BackgroundColor3 = Theme.Ink(Color3.new(1, 1, 1)),
+				BackgroundTransparency = 0.94,
+				BorderSizePixel = 0,
+				Position = UDim2.fromOffset(16, 0),
+				Size = UDim2.new(1, -32, 1, 0),
+				ZIndex = 10,
+			}, Holder)
+
+			return Holder
 		end
 
-		Parts.HitTargets = {}
+		Parts.Row = function(card, title, body, width, height)
+			local Line = card:FindFirstChildWhichIsA("GuiObject") and Parts.Hairline(card)
 
-		Parts.RegisterHit = function(gui, key)
-			Parts.HitTargets[#Parts.HitTargets + 1] = {
-				Gui = gui,
-				Key = key,
-			}
-		end
+			local Holder = Helpers.New("Frame", {
+				Name = title,
+				AutomaticSize = Enum.AutomaticSize.Y,
+				BackgroundTransparency = 1,
+				LayoutOrder = Parts.NextOrder(),
+				Size = UDim2.new(1, 0, 0, 0),
+				ZIndex = 10,
+			}, card)
+			Helpers.New("UIPadding", {
+				PaddingLeft = UDim.new(0, 16),
+				PaddingRight = UDim.new(0, 16),
+				PaddingTop = UDim.new(0, 5),
+				PaddingBottom = UDim.new(0, 5),
+			}, Holder)
+			Helpers.New("UIListLayout", {
+				FillDirection = Enum.FillDirection.Horizontal,
+				VerticalAlignment = Enum.VerticalAlignment.Center,
+				SortOrder = Enum.SortOrder.LayoutOrder,
+				Padding = UDim.new(0, 12),
+			}, Holder)
 
-		Parts.ThemeCard = Parts.Card("Theme", "How dark the window, sidebar, and panels are.", 1)
-		Parts.PrimaryCard = Parts.Card("Primary", "Tints the window, sidebar, and tab panels.", 2)
-		Parts.AccentCard = Parts.Card("Accent", "Used by toggles, sliders, tabs, and buttons.", 3)
-		Parts.OpacityCard = Parts.Card("Window", "How much of the game shows through the menu, and whether it is blurred.", 4)
-		Parts.OpacityCard.Visible = false -- always glass with blur
+			local Words = Helpers.New("Frame", {
+				Name = "Words",
+				AutomaticSize = Enum.AutomaticSize.Y,
+				BackgroundTransparency = 1,
+				LayoutOrder = 1,
+				Size = UDim2.new(1 - width.Scale, -width.Offset - 12, 0, 0),
+				ZIndex = 10,
+			}, Holder)
+			Helpers.New("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder }, Words)
 
-		Parts.ThemeRow = Parts.Row(Parts.ThemeCard, 3, 40, true)
-		Parts.PrimaryRow = Parts.Row(Parts.PrimaryCard, 3, 40, true)
-		Parts.AccentRow = Parts.Row(Parts.AccentCard, 3, 40, true)
-		Parts.HexRow = Parts.Row(Parts.AccentCard, 4, 40)
-		Parts.OpacityRow = Parts.Row(Parts.OpacityCard, 3, 40, true)
+			local Title = Helpers.Line(Words, "Title", Parts.RowFace, 18, 21)
+			Title.LayoutOrder = 1
+			Title.Text = title
+			Title.ZIndex = 10
 
-		Parts.ThemeButtons = {}
-		Parts.PrimaryButtons = {}
-		Parts.AccentButtons = {}
-		Parts.OpacityButtons = {}
+			local Body = Helpers.Line(Words, "Body", BodyFace, 15, 0)
+			Body.AutomaticSize = Enum.AutomaticSize.Y
+			Body.LayoutOrder = 2
+			Body.Text = body
+			Body.TextTruncate = Enum.TextTruncate.None
+			Body.TextWrapped = true
+			Body.ZIndex = 10
+			Body.TextTransparency = 0.12
 
-		-- Transparency: how much of the game shows through the menu (Theme.SetTransparency). The
-		-- slider is built like the Size one; a drag previews and the release saves.
-		Parts.TransCard = Parts.Card("Transparency", "How much of the game shows through the menu. 50% is the normal glass look, 0% is a solid window.", 4)
-		Parts.TransRow = Parts.Row(Parts.TransCard, 3, 40)
-		Parts.Trans = {
-			Editing = false,
-			Dragging = false,
-		}
+			local Control = Helpers.New("Frame", {
+				Name = "Control",
+				BackgroundTransparency = 1,
+				LayoutOrder = 2,
+				Size = UDim2.new(width.Scale, width.Offset, 0, height or 40),
+				ZIndex = 10,
+			}, Holder)
 
-		Parts.Trans.Holder = Instance.new("Frame")
-		Parts.Trans.Holder.BackgroundTransparency = 1
-		Parts.Trans.Holder.BorderSizePixel = 0
-		Parts.Trans.Holder.Size = UDim2.new(1, 0, 1, 0)
-		Parts.Trans.Holder.LayoutOrder = 1
-		Parts.Trans.Holder.ZIndex = 10
-		Parts.Trans.Holder.Parent = Parts.TransRow
-		Parts.FlexFill(Parts.Trans.Holder)
+			Parts.OnPaint(function(palette)
+				Title.TextColor3 = palette.Text
+				Body.TextColor3 = palette.Text
+				Body.Visible = Body.Text ~= ""
+			end)
 
-		Parts.Trans.Track = Instance.new("Frame")
-		Parts.Trans.Track.BorderSizePixel = 0
-		Parts.Trans.Track.AnchorPoint = Vector2.new(0, 0.5)
-		Parts.Trans.Track.Position = UDim2.new(0, 8, 0.5, 0)
-		Parts.Trans.Track.Size = UDim2.new(1, -16, 0, 8)
-		Parts.Trans.Track.ZIndex = 10
-		Parts.Trans.Track.Parent = Parts.Trans.Holder
+			local SetVisible = function(visible)
+				Holder.Visible = visible
 
-		Parts.Trans.TrackCorner = Instance.new("UICorner")
-		Parts.Trans.TrackCorner.CornerRadius = UDim.new(1, 0)
-		Parts.Trans.TrackCorner.Parent = Parts.Trans.Track
-
-		Parts.Trans.Fill = Instance.new("Frame")
-		Parts.Trans.Fill.BorderSizePixel = 0
-		Parts.Trans.Fill.Size = UDim2.new(0, 0, 1, 0)
-		Parts.Trans.Fill.ZIndex = 11
-		Parts.Trans.Fill.Parent = Parts.Trans.Track
-
-		Parts.Trans.FillCorner = Instance.new("UICorner")
-		Parts.Trans.FillCorner.CornerRadius = UDim.new(1, 0)
-		Parts.Trans.FillCorner.Parent = Parts.Trans.Fill
-
-		Parts.Trans.Knob = Instance.new("Frame")
-		Parts.Trans.Knob.BorderSizePixel = 0
-		Parts.Trans.Knob.AnchorPoint = Vector2.new(0.5, 0.5)
-		Parts.Trans.Knob.Position = UDim2.new(0, 0, 0.5, 0)
-		Parts.Trans.Knob.Size = UDim2.fromOffset(16, 16)
-		Parts.Trans.Knob.ZIndex = 12
-		Parts.Trans.Knob.Parent = Parts.Trans.Track
-
-		Parts.Trans.KnobCorner = Instance.new("UICorner")
-		Parts.Trans.KnobCorner.CornerRadius = UDim.new(1, 0)
-		Parts.Trans.KnobCorner.Parent = Parts.Trans.Knob
-
-		Parts.Trans.Hit = Instance.new("TextButton")
-		Parts.Trans.Hit.Text = ""
-		Parts.Trans.Hit.AutoButtonColor = false
-		Parts.Trans.Hit.BackgroundTransparency = 1
-		Parts.Trans.Hit.Size = UDim2.fromScale(1, 1)
-		Parts.Trans.Hit.ZIndex = 13
-		Parts.Trans.Hit.Parent = Parts.Trans.Holder
-
-		Parts.Trans.Box = Instance.new("TextBox")
-		Parts.Trans.Box.ClearTextOnFocus = false
-		Parts.Trans.Box.FontFace = BodyFace
-		Parts.Trans.Box.TextSize = 16
-		Parts.Trans.Box.TextXAlignment = Enum.TextXAlignment.Center
-		Parts.Trans.Box.PlaceholderText = "50"
-		Parts.Trans.Box.Text = "50%"
-		Parts.Trans.Box.Size = UDim2.fromOffset(72, 40)
-		Parts.Trans.Box.LayoutOrder = 2
-		Parts.Trans.Box.ZIndex = 10
-		Parts.Trans.Box.Parent = Parts.TransRow
-
-		Parts.Trans.BoxCorner = Instance.new("UICorner")
-		Parts.Trans.BoxCorner.CornerRadius = UDim.new(0, 8)
-		Parts.Trans.BoxCorner.Parent = Parts.Trans.Box
-
-		Parts.Trans.BoxStroke = Instance.new("UIStroke")
-		Parts.Trans.BoxStroke.Thickness = 1
-		Parts.Trans.BoxStroke.Parent = Parts.Trans.Box
-
-		Parts.Trans.PercentFromX = function(x)
-			local Left = Parts.Trans.Track.AbsolutePosition.X
-			local Width = Parts.Trans.Track.AbsoluteSize.X
-
-			if Width <= 0 then
-				return Theme.GetTransparency()
+				if Line then
+					Line.Visible = visible
+				end
 			end
 
-			return math.floor(math.clamp((x - Left) / Width, 0, 1) * 100 + 0.5)
+			return Control, Body, SetVisible
 		end
 
-		Parts.ChoiceButton = function(parent, text, order, key)
-			local Button = Instance.new("TextButton")
-			Button.AutoButtonColor = false
-			Button.ClipsDescendants = true
-			Button.FontFace = BodyFace
-			Button.Text = text
-			Button.TextSize = 16
-			Button.Size = UDim2.fromOffset(88, 40)
-			Button.LayoutOrder = order
-			Button.ZIndex = 10
-			Button.Parent = parent
+		Parts.Field = function(parent, placeholder)
+			local Box = Helpers.New("TextBox", {
+				BackgroundColor3 = Theme.Ink(Color3.new(1, 1, 1)),
+				BackgroundTransparency = 0.93,
+				BorderSizePixel = 0,
+				ClearTextOnFocus = false,
+				ClipsDescendants = true,
+				FontFace = BodyFace,
+				PlaceholderText = placeholder,
+				Text = "",
+				TextSize = 16,
+				ZIndex = 10,
+			}, parent)
+			Helpers.Corner(Box)
 
-			local ButtonCorner = Instance.new("UICorner")
-			ButtonCorner.CornerRadius = UDim.new(0, 8)
-			ButtonCorner.Parent = Button
+			local Stroke = Helpers.Stroke(Box, 0.9)
 
-			local Stroke = Instance.new("UIStroke")
-			Stroke.Thickness = 1
-			Stroke.Parent = Button
+			Parts.OnPaint(function(palette)
+				Box.TextColor3 = palette.Text
+				Box.PlaceholderColor3 = palette.Muted
+			end)
 
-			Parts.FlexFill(Button)
-			Parts.RegisterHit(Button, key)
-
-			return Button, Stroke
+			return Box, Stroke
 		end
 
-		for index = 1, #ThemeData.ThemeOrder do
-			local Name = ThemeData.ThemeOrder[index]
-			local Button, Stroke = Parts.ChoiceButton(Parts.ThemeRow, Name, index, "theme:" .. Name)
+		Parts.Button = function(control, key, page)
+			local Button = Helpers.New("TextButton", {
+				AnchorPoint = Vector2.new(0, 0.5),
+				AutoButtonColor = false,
+				BorderSizePixel = 0,
+				FontFace = Parts.RowFace,
+				Position = UDim2.fromScale(0, 0.5),
+				Size = UDim2.new(1, 0, 0, 32),
+				TextSize = 16,
+				ZIndex = 10,
+			}, control)
+			Helpers.Corner(Button)
+			Parts.RegisterHit(Button, key, page)
 
-			Parts.ThemeButtons[Name] = {
-				Button = Button,
-				Stroke = Stroke,
-			}
+			Parts.OnPaint(function(palette)
+				Button.TextColor3 = palette.Text
+				Button.BackgroundColor3 = Theme.Ink(Color3.new(1, 1, 1))
+				Button.BackgroundTransparency = HoverKey == key and 0.86 or 0.9
+			end)
 
-			Button.MouseButton1Click:Connect(function()
-				Theme.SetTheme(Name, screenGui)
+			return Button
+		end
+
+		Parts.InvalidColor = Color3.fromRGB(239, 68, 68)
+
+		Parts.PaintField = function(stroke, invalid)
+			stroke.Color = invalid and Parts.InvalidColor or Theme.Ink(Color3.new(1, 1, 1))
+			stroke.Transparency = invalid and 0.2 or 0.9
+		end
+
+		Parts.Check = function(control, key, page, isOn, callback)
+			local Hit = Helpers.New("TextButton", {
+				AutoButtonColor = false,
+				BackgroundColor3 = Theme.Ink(Color3.new(1, 1, 1)),
+				-- Linh: don't make this 1, taps stop working on phones
+				BackgroundTransparency = 0.999,
+				BorderSizePixel = 0,
+				Size = UDim2.fromScale(1, 1),
+				Text = "",
+				ZIndex = 10,
+			}, control)
+
+			local Glow = Helpers.New("ImageLabel", {
+				Active = false,
+				AnchorPoint = Vector2.new(0.5, 0.5),
+				BackgroundTransparency = 1,
+				Image = Helpers.GlowImage,
+				Position = UDim2.new(1, -11, 0.5, 0),
+				Size = UDim2.fromOffset(54, 54),
+				ZIndex = 10,
+			}, Hit)
+
+			local PaintBox = Helpers.CheckBox(Hit, UDim2.fromScale(1, 0.5), 11)
+
+			Parts.RegisterHit(Hit, key, page)
+
+			Hit.MouseButton1Click:Connect(function()
+				callback(not isOn())
+				Refresh()
+			end)
+
+			Parts.OnPaint(function(_, accent)
+				local On = isOn()
+
+				PaintBox(On, HoverKey == key, accent)
+				Glow.ImageColor3 = accent
+				Glow.ImageTransparency = On and Theme.GetPalette().Halo and 0.64 or 1
 			end)
 		end
 
-		for index = 1, #ThemeData.PrimaryOrder do
-			local Name = ThemeData.PrimaryOrder[index]
-			local Button, Stroke = Parts.ChoiceButton(Parts.PrimaryRow, "", index, "primary:" .. Name)
-			Button.Text = ""
+		Parts.Segments = function(control, names, key, page, isChosen, callback)
+			local Strip = Helpers.New("Frame", {
+				AnchorPoint = Vector2.new(0, 0.5),
+				BackgroundColor3 = Color3.new(0, 0, 0),
+				BackgroundTransparency = 0.8,
+				BorderSizePixel = 0,
+				Position = UDim2.fromScale(0, 0.5),
+				Size = UDim2.new(1, 0, 0, 34),
+				ZIndex = 10,
+			}, control)
+			Helpers.Corner(Strip, UDim.new(0, 11))
+			Helpers.Stroke(Strip)
 
-			local Dot = Instance.new("Frame")
-			Dot.Active = false
-			Dot.BorderSizePixel = 0
-			Dot.BackgroundColor3 = ThemeData.PrimaryHues[Name] or Color3.fromRGB(148, 156, 168)
-			Dot.AnchorPoint = Vector2.new(0, 0.5)
-			Dot.Position = UDim2.new(0, 12, 0.5, 0)
-			Dot.Size = UDim2.fromOffset(16, 16)
-			Dot.ZIndex = 11
-			Dot:SetAttribute("ThemeFixed", true)
-			Dot.Parent = Button
-
-			local DotCorner = Instance.new("UICorner")
-			DotCorner.CornerRadius = UDim.new(1, 0)
-			DotCorner.Parent = Dot
-
-			local NameLabel = Instance.new("TextLabel")
-			NameLabel.BackgroundTransparency = 1
-			NameLabel.FontFace = BodyFace
-			NameLabel.Text = Name
-			NameLabel.TextSize = 16
-			NameLabel.TextTruncate = Enum.TextTruncate.AtEnd
-			NameLabel.TextXAlignment = Enum.TextXAlignment.Left
-			NameLabel.AnchorPoint = Vector2.new(0, 0.5)
-			NameLabel.Position = UDim2.new(0, 36, 0.5, 0)
-			NameLabel.Size = UDim2.new(1, -44, 1, 0)
-			NameLabel.ZIndex = 11
-			NameLabel.Parent = Button
-
-			Parts.PrimaryButtons[Name] = {
-				Button = Button,
-				Stroke = Stroke,
-				Label = NameLabel,
-			}
-
-			Button.MouseButton1Click:Connect(function()
-				Theme.SetPrimary(Name, screenGui)
+			Parts.OnPaint(function(palette)
+				Strip.BackgroundTransparency = palette.Ink and 0.95 or 0.8
 			end)
+
+			for index = 1, #names do
+				local Name = names[index]
+				local Key = key .. ":" .. Name
+
+				local Button = Helpers.New("TextButton", {
+					Name = Name,
+					AutoButtonColor = false,
+					BorderSizePixel = 0,
+					FontFace = BodyFace,
+					Position = UDim2.new((index - 1) / #names, 3, 0, 3),
+					Size = UDim2.new(1 / #names, -6, 1, -6),
+					Text = Name,
+					TextSize = 17,
+					ZIndex = 11,
+				}, Strip)
+				Helpers.Corner(Button, UDim.new(0, 8))
+
+				local Stroke = Helpers.Stroke(Button, 1)
+
+				Parts.RegisterHit(Button, Key, page)
+
+				Button.MouseButton1Click:Connect(function()
+					callback(Name)
+				end)
+
+				Parts.OnPaint(function(_, accent)
+					Parts.PaintGlass(Button, Stroke, isChosen(Name), HoverKey == Key, accent)
+				end)
+			end
 		end
 
-		for index = 1, #ThemeData.AccentOrder do
-			local Name = ThemeData.AccentOrder[index]
-			local Button, Stroke = Parts.ChoiceButton(Parts.AccentRow, "", index, "accent:" .. Name)
-			Button.Text = ""
+		Parts.Swatches = function(control, body, names, colors, key, page, chosen, callback)
+			Helpers.New("UIListLayout", {
+				FillDirection = Enum.FillDirection.Horizontal,
+				HorizontalAlignment = Enum.HorizontalAlignment.Right,
+				VerticalAlignment = Enum.VerticalAlignment.Center,
+				SortOrder = Enum.SortOrder.LayoutOrder,
+			}, control)
 
-			local Dot = Instance.new("Frame")
-			Dot.Active = false
-			Dot.BorderSizePixel = 0
-			Dot.BackgroundColor3 = ThemeData.Accents[Name]
-			Dot.AnchorPoint = Vector2.new(0, 0.5)
-			Dot.Position = UDim2.new(0, 12, 0.5, 0)
-			Dot.Size = UDim2.fromOffset(16, 16)
-			Dot.ZIndex = 11
-			Dot:SetAttribute("ThemeFixed", true)
-			Dot.Parent = Button
+			local Rings = {}
 
-			local DotCorner = Instance.new("UICorner")
-			DotCorner.CornerRadius = UDim.new(1, 0)
-			DotCorner.Parent = Dot
+			for index = 1, #names do
+				local Name = names[index]
+				local Color = colors[Name] or Color3.fromRGB(148, 156, 168)
 
-			local NameLabel = Instance.new("TextLabel")
-			NameLabel.BackgroundTransparency = 1
-			NameLabel.FontFace = BodyFace
-			NameLabel.Text = Name
-			NameLabel.TextSize = 16
-			NameLabel.TextTruncate = Enum.TextTruncate.AtEnd
-			NameLabel.TextXAlignment = Enum.TextXAlignment.Left
-			NameLabel.AnchorPoint = Vector2.new(0, 0.5)
-			NameLabel.Position = UDim2.new(0, 36, 0.5, 0)
-			NameLabel.Size = UDim2.new(1, -44, 1, 0)
-			NameLabel.ZIndex = 11
-			NameLabel.Parent = Button
+				local Button = Helpers.New("TextButton", {
+					Name = Name,
+					AutoButtonColor = false,
+					BackgroundColor3 = Theme.Ink(Color3.new(1, 1, 1)),
+					BackgroundTransparency = 0.999,
+					BorderSizePixel = 0,
+					LayoutOrder = index,
+					Size = UDim2.fromOffset(34, 34),
+					Text = "",
+					ZIndex = 10,
+				}, control)
+				Helpers.Corner(Button, UDim.new(1, 0))
 
-			Parts.AccentButtons[Name] = {
-				Button = Button,
-				Stroke = Stroke,
-				Label = NameLabel,
-			}
+				local Dot = Helpers.New("Frame", {
+					Active = false,
+					AnchorPoint = Vector2.new(0.5, 0.5),
+					BackgroundColor3 = Color,
+					BorderSizePixel = 0,
+					Position = UDim2.fromScale(0.5, 0.5),
+					Size = UDim2.fromOffset(20, 20),
+					ZIndex = 11,
+				}, Button)
+				Dot:SetAttribute("ThemeFixed", true)
+				Helpers.Corner(Dot, UDim.new(1, 0))
 
-			Button.MouseButton1Click:Connect(function()
-				Theme.SetAccent(Name, screenGui)
-			end)
-		end
+				if Name == "Match" then
+					Parts.OnPaint(function(palette)
+						Dot.BackgroundColor3 = palette.Accent
+					end)
+				end
 
-		Parts.HexBox = Instance.new("TextBox")
-		Parts.HexBox.PlaceholderText = "#EB5E5E"
-		Parts.HexBox.Text = ""
-		Parts.HexBox.ClearTextOnFocus = false
-		Parts.HexBox.FontFace = BodyFace
-		Parts.HexBox.TextSize = 16
-		Parts.HexBox.TextXAlignment = Enum.TextXAlignment.Left
-		Parts.HexBox.Size = UDim2.new(0, 120, 1, 0)
-		Parts.HexBox.LayoutOrder = 1
-		Parts.HexBox.ZIndex = 10
-		Parts.HexBox:SetAttribute("ThemeFixed", true)
-		Parts.HexBox.Parent = Parts.HexRow
+				Rings[Name] = Helpers.Stroke(Button, 1)
+				Rings[Name].Thickness = 2
+				Parts.RegisterHit(Button, key .. ":" .. Name, page)
 
-		Parts.HexPad = Instance.new("UIPadding")
-		Parts.HexPad.PaddingLeft = UDim.new(0, 12)
-		Parts.HexPad.Parent = Parts.HexBox
-
-		Parts.HexCorner = Instance.new("UICorner")
-		Parts.HexCorner.CornerRadius = UDim.new(0, 8)
-		Parts.HexCorner.Parent = Parts.HexBox
-
-		Parts.HexStroke = Instance.new("UIStroke")
-		Parts.HexStroke.Thickness = 1
-		Parts.HexStroke.Parent = Parts.HexBox
-
-		Parts.FlexFill(Parts.HexBox)
-
-		Parts.ApplyHex = Instance.new("TextButton")
-		Parts.ApplyHex.Text = "Apply"
-		Parts.ApplyHex.AutoButtonColor = false
-		Parts.ApplyHex.FontFace = BodyFace
-		Parts.ApplyHex.TextSize = 16
-		Parts.ApplyHex.Size = UDim2.fromOffset(88, 40)
-		Parts.ApplyHex.LayoutOrder = 2
-		Parts.ApplyHex.ZIndex = 10
-		Parts.ApplyHex.Parent = Parts.HexRow
-
-		Parts.ApplyCorner = Instance.new("UICorner")
-		Parts.ApplyCorner.CornerRadius = UDim.new(0, 8)
-		Parts.ApplyCorner.Parent = Parts.ApplyHex
-
-		Parts.RegisterHit(Parts.ApplyHex, "apply")
-		Parts.RegisterHit(Parts.Close, "close")
-
-		for index = 1, #ThemeData.OpacityOrder do
-			local Name = ThemeData.OpacityOrder[index]
-			local Button, Stroke = Parts.ChoiceButton(Parts.OpacityRow, Name, index, "opacity:" .. Name)
-
-			Parts.OpacityButtons[Name] = {
-				Button = Button,
-				Stroke = Stroke,
-			}
-
-			Button.MouseButton1Click:Connect(function()
-				Theme.SetOpacity(Name, screenGui)
-			end)
-		end
-
-		-- Acrylic gets its own card now that the Window card is hidden; the row and its "blur:"
-		-- hover keys are the same ones the Window card had.
-		Parts.AcrylicCard = Parts.Card("Acrylic", "Blurs the game behind the menu, its lists, and the watermark. Off keeps the glass look without the blur.", 11)
-		Parts.BlurRow = Parts.Row(Parts.AcrylicCard, 3, 40)
-		Parts.BlurButtons = {}
-
-		Parts.BlurLabel = Instance.new("TextLabel")
-		Parts.BlurLabel.BackgroundTransparency = 1
-		Parts.BlurLabel.FontFace = BodyFace
-		Parts.BlurLabel.Text = "Blur"
-		Parts.BlurLabel.TextSize = 16
-		Parts.BlurLabel.TextXAlignment = Enum.TextXAlignment.Left
-		Parts.BlurLabel.Size = UDim2.new(0, 60, 1, 0)
-		Parts.BlurLabel.LayoutOrder = 0
-		Parts.BlurLabel.ZIndex = 10
-		Parts.BlurLabel.Parent = Parts.BlurRow
-		Parts.FlexFill(Parts.BlurLabel)
-
-		for index, Name in { "On", "Off" } do
-			local Button, Stroke = Parts.ChoiceButton(Parts.BlurRow, Name, index, "blur:" .. Name)
-
-			Parts.BlurButtons[Name] = {
-				Button = Button,
-				Stroke = Stroke,
-			}
-
-			Button.MouseButton1Click:Connect(function()
-				Theme.SetBlur(Name == "On", screenGui)
-			end)
-		end
-
-		Parts.ShortcutsCard = Parts.Card(
-			"Shortcuts",
-			"Show or hide the menu. Same as the floating chip. Default: Right Control.",
-			5
-		)
-
-		Parts.MenuToggleRow = Parts.Row(Parts.ShortcutsCard, 3, 44)
-
-		Parts.MenuToggleRowLabel = Instance.new("TextLabel")
-		Parts.MenuToggleRowLabel.BackgroundTransparency = 1
-		Parts.MenuToggleRowLabel.FontFace = BodyFace
-		Parts.MenuToggleRowLabel.Text = "Menu toggle"
-		Parts.MenuToggleRowLabel.TextSize = 16
-		Parts.MenuToggleRowLabel.TextXAlignment = Enum.TextXAlignment.Left
-		Parts.MenuToggleRowLabel.Size = UDim2.new(1, -56, 1, 0)
-		Parts.MenuToggleRowLabel.LayoutOrder = 1
-		Parts.MenuToggleRowLabel.ZIndex = 10
-		Parts.MenuToggleRowLabel.Parent = Parts.MenuToggleRow
-		Parts.FlexFill(Parts.MenuToggleRowLabel)
-
-		Parts.ScaleCard = Parts.Card("Size", "Scales the menu from 25% to 150%. 100% is the normal size. A small screen shrinks it further so the menu still fits.", 6)
-		Parts.ScaleRow = Parts.Row(Parts.ScaleCard, 3, 40)
-		Parts.ScaleEditing = false
-		Parts.ScaleDragging = false
-
-		Parts.ScaleTrackHolder = Instance.new("Frame")
-		Parts.ScaleTrackHolder.BackgroundTransparency = 1
-		Parts.ScaleTrackHolder.BorderSizePixel = 0
-		Parts.ScaleTrackHolder.Size = UDim2.new(1, 0, 1, 0)
-		Parts.ScaleTrackHolder.LayoutOrder = 1
-		Parts.ScaleTrackHolder.ZIndex = 10
-		Parts.ScaleTrackHolder.Parent = Parts.ScaleRow
-		Parts.FlexFill(Parts.ScaleTrackHolder)
-
-		Parts.ScaleTrack = Instance.new("Frame")
-		Parts.ScaleTrack.BorderSizePixel = 0
-		Parts.ScaleTrack.AnchorPoint = Vector2.new(0, 0.5)
-		Parts.ScaleTrack.Position = UDim2.new(0, 8, 0.5, 0)
-		Parts.ScaleTrack.Size = UDim2.new(1, -16, 0, 8)
-		Parts.ScaleTrack.ZIndex = 10
-		Parts.ScaleTrack.Parent = Parts.ScaleTrackHolder
-
-		Parts.ScaleTrackCorner = Instance.new("UICorner")
-		Parts.ScaleTrackCorner.CornerRadius = UDim.new(1, 0)
-		Parts.ScaleTrackCorner.Parent = Parts.ScaleTrack
-
-		Parts.ScaleFill = Instance.new("Frame")
-		Parts.ScaleFill.BorderSizePixel = 0
-		Parts.ScaleFill.Size = UDim2.new(0, 0, 1, 0)
-		Parts.ScaleFill.ZIndex = 11
-		Parts.ScaleFill.Parent = Parts.ScaleTrack
-
-		Parts.ScaleFillCorner = Instance.new("UICorner")
-		Parts.ScaleFillCorner.CornerRadius = UDim.new(1, 0)
-		Parts.ScaleFillCorner.Parent = Parts.ScaleFill
-
-		Parts.ScaleKnob = Instance.new("Frame")
-		Parts.ScaleKnob.BorderSizePixel = 0
-		Parts.ScaleKnob.AnchorPoint = Vector2.new(0.5, 0.5)
-		Parts.ScaleKnob.Position = UDim2.new(0, 0, 0.5, 0)
-		Parts.ScaleKnob.Size = UDim2.fromOffset(16, 16)
-		Parts.ScaleKnob.ZIndex = 12
-		Parts.ScaleKnob.Parent = Parts.ScaleTrack
-
-		Parts.ScaleKnobCorner = Instance.new("UICorner")
-		Parts.ScaleKnobCorner.CornerRadius = UDim.new(1, 0)
-		Parts.ScaleKnobCorner.Parent = Parts.ScaleKnob
-
-		Parts.ScaleHit = Instance.new("TextButton")
-		Parts.ScaleHit.Text = ""
-		Parts.ScaleHit.AutoButtonColor = false
-		Parts.ScaleHit.BackgroundTransparency = 1
-		Parts.ScaleHit.Size = UDim2.fromScale(1, 1)
-		Parts.ScaleHit.ZIndex = 13
-		Parts.ScaleHit.Parent = Parts.ScaleTrackHolder
-
-		Parts.ScaleBox = Instance.new("TextBox")
-		Parts.ScaleBox.ClearTextOnFocus = false
-		Parts.ScaleBox.FontFace = BodyFace
-		Parts.ScaleBox.TextSize = 16
-		Parts.ScaleBox.TextXAlignment = Enum.TextXAlignment.Center
-		Parts.ScaleBox.PlaceholderText = "100"
-		Parts.ScaleBox.Text = "100"
-		Parts.ScaleBox.Size = UDim2.fromOffset(72, 40)
-		Parts.ScaleBox.LayoutOrder = 2
-		Parts.ScaleBox.ZIndex = 10
-		Parts.ScaleBox.Parent = Parts.ScaleRow
-
-		Parts.ScaleBoxCorner = Instance.new("UICorner")
-		Parts.ScaleBoxCorner.CornerRadius = UDim.new(0, 8)
-		Parts.ScaleBoxCorner.Parent = Parts.ScaleBox
-
-		Parts.ScaleBoxStroke = Instance.new("UIStroke")
-		Parts.ScaleBoxStroke.Thickness = 1
-		Parts.ScaleBoxStroke.Parent = Parts.ScaleBox
-
-		-- The slider rescales the window it sits in, so the track moves and changes width under the
-		-- cursor while dragging. A drag maps against the track as it was when the drag began, so the
-		-- value follows the mouse instead of feeding back on itself.
-		Parts.ScaleDragTrack = nil
-
-		Parts.ScalePercentFromX = function(x)
-			local Left = Parts.ScaleDragTrack and Parts.ScaleDragTrack.Left or Parts.ScaleTrack.AbsolutePosition.X
-			local Width = Parts.ScaleDragTrack and Parts.ScaleDragTrack.Width or Parts.ScaleTrack.AbsoluteSize.X
-
-			if Width <= 0 then
-				return 100
+				Button.MouseButton1Click:Connect(function()
+					callback(Name)
+				end)
 			end
 
-			local Alpha = math.clamp((x - Left) / Width, 0, 1)
-			local Span = ThemeData.ScaleMax * 100 - ThemeData.ScaleMin * 100
+			Parts.OnPaint(function()
+				local Chosen = chosen()
+				local Shown = Chosen
 
-			return math.floor(ThemeData.ScaleMin * 100 + Alpha * Span + 0.5)
+				for name, Ring in Rings do
+					local Hovered = HoverKey == key .. ":" .. name
+
+					Ring.Transparency = name == Chosen and 0.1 or (Hovered and 0.65 or 1)
+
+					if Hovered then
+						Shown = name
+					end
+				end
+
+				body.Text = Shown == "Match" and "Matches your theme" or Shown
+				body.Visible = true
+			end)
+		end
+
+		Parts.MiniMenu = function(stage)
+			local New = Helpers.New
+			local Round = UDim.new(1, 0)
+
+			local Menu = New("Frame", {
+				Name = "Menu",
+				AnchorPoint = Vector2.new(0.5, 0.5),
+				BackgroundColor3 = Color3.new(1, 1, 1),
+				BorderSizePixel = 0,
+				Position = UDim2.fromScale(0.5, 0.5),
+				ZIndex = 11,
+			}, stage)
+			Menu:SetAttribute("ThemeFixed", true)
+			Helpers.Corner(Menu, UDim.new(0, 12))
+			Helpers.Stroke(Menu, 0.86)
+
+			local Zoom = New("UIScale", {}, Menu)
+			local Glass = New("UIGradient", { Rotation = 35 }, Menu)
+
+			local Mark = New("Frame", {
+				Name = "Mark",
+				BackgroundColor3 = Color3.new(1, 1, 1),
+				BorderSizePixel = 0,
+				Position = UDim2.fromOffset(12, 11),
+				Size = UDim2.fromOffset(20, 20),
+				ZIndex = 12,
+			}, Menu)
+			Helpers.Corner(Mark, UDim.new(0, 6))
+
+			local MarkGradient = New("UIGradient", { Rotation = 45 }, Mark)
+
+			Helpers.PaintOnAccent(New("ImageLabel", {
+				AnchorPoint = Vector2.new(0.5, 0.5),
+				BackgroundTransparency = 1,
+				Image = MenuIcons.Brand,
+				Position = UDim2.fromScale(0.5, 0.5),
+				Size = UDim2.fromOffset(11, 11),
+				ZIndex = 13,
+			}, Mark), "ImageColor3")
+
+			local Text = function(parent, face, size)
+				local Label = Helpers.Line(parent, "Text", face, size, size + 6)
+				Label.TextTruncate = Enum.TextTruncate.AtEnd
+				Label.ZIndex = 13
+
+				return Label
+			end
+
+			local Brand = Text(Menu, TitleFace, 13)
+			Brand.Position = UDim2.fromOffset(38, 12)
+			Brand.Size = UDim2.fromOffset(68, 19)
+			Brand.Text = window and window.config and window.config.BrandText or "NATIVE"
+
+			local Tabs = New("Frame", { BackgroundTransparency = 1, ZIndex = 12 }, Menu)
+			local TabFlow = New("UIListLayout", { Padding = UDim.new(0, 3), SortOrder = Enum.SortOrder.LayoutOrder }, Tabs)
+			local TabLabels = {}
+
+			for index = 1, 4 do
+				TabLabels[index] = Text(Tabs, Parts.RowFace, 11)
+				TabLabels[index].LayoutOrder = index
+				TabLabels[index].Size = UDim2.fromOffset(92, 21)
+				Helpers.Corner(TabLabels[index], UDim.new(0, 7))
+				New("UIPadding", { PaddingLeft = UDim.new(0, 9), PaddingRight = UDim.new(0, 6) }, TabLabels[index])
+			end
+
+			local Title = Text(Menu, TitleFace, 15)
+			Title.Position = UDim2.fromOffset(120, 11)
+			Title.Size = UDim2.new(1, -132, 0, 21)
+
+			local Cards = New("Frame", { BackgroundTransparency = 1, ZIndex = 12 }, Menu)
+			local CardFlow = New("UIGridLayout", { CellPadding = UDim2.fromOffset(6, 6), SortOrder = Enum.SortOrder.LayoutOrder }, Cards)
+			local Washes, Fills, Rows = {}, {}, {}
+
+			local Bar = function(parent, x, width, height, list)
+				local Frame = New("Frame", {
+					AnchorPoint = Vector2.new(x, 0.5),
+					BorderSizePixel = 0,
+					Position = UDim2.new(x, x == 0 and 11 or -11, 0.5, 0),
+					Size = UDim2.new(width.Scale, width.Offset, 0, height),
+					ZIndex = 13,
+				}, parent)
+				Helpers.Corner(Frame, height > 8 and UDim.new(0, 4) or Round)
+				table.insert(list, Frame)
+
+				return Frame
+			end
+
+			for index, width in { 0.4, 0.26, 0.34, 0.22 } do
+				local Card = New("Frame", { BackgroundTransparency = 0.94, BorderSizePixel = 0, LayoutOrder = index, ZIndex = 12 }, Cards)
+				Helpers.Corner(Card, UDim.new(0, 8))
+				table.insert(Washes, Card)
+				Rows[index] = Card
+				Bar(Card, 0, UDim.new(width, 0), 5, Washes).BackgroundTransparency = 0.45
+
+				if index == 2 then
+					Bar(Card, 1, UDim.new(0.44, 0), 4, Washes).BackgroundTransparency = 0.85
+					Bar(Card, 1, UDim.new(0.44, 0), 4, Fills).Size = UDim2.new(0.28, 0, 0, 4)
+					Fills[#Fills].AnchorPoint = Vector2.new(0, 0.5)
+					Fills[#Fills].Position = UDim2.new(0.56, -11, 0.5, 0)
+				elseif index == 4 then
+					Bar(Card, 1, UDim.new(0, 13), 13, Washes).BackgroundTransparency = 0.85
+				else
+					Bar(Card, 1, UDim.new(0, 13), 13, Fills)
+				end
+			end
+
+			return function()
+				local Palette, Accent = Theme.GetPalette(), Theme.GetAccent()
+				local Ink = Theme.Ink(Color3.new(1, 1, 1))
+				local Full = Theme.IsFullMax()
+				local Room = stage.AbsoluteSize / Helpers.LayoutScale(stage)
+				local Screen = workspace.CurrentCamera.ViewportSize
+				local Width, Height = Theme.GetWindowSize()
+
+				local Edge = 48
+				local Free = math.max(Room.Y - Edge * 2, 1)
+				local TabsTop = 42
+				local CardSpace = 330 * Height / Width - 54
+
+				if Full then
+					Zoom.Scale = math.min(Theme.AppliedScale(), Free / 98)
+					Menu.Size = UDim2.fromOffset(Room.X / Zoom.Scale, Room.Y / Zoom.Scale)
+					TabsTop = Edge / Zoom.Scale
+				else
+					Zoom.Scale = math.min(Width * Theme.AppliedScale() / Screen.X * Room.X / 330, Free / (330 * Height / Width))
+					Menu.Size = UDim2.fromOffset(330, 330 * Height / Width)
+				end
+
+				local Shown = Full and #Rows or math.clamp(math.floor((CardSpace + 6) / 36), 1, #Rows)
+
+				Menu.BackgroundTransparency = Theme.Transparency(Palette.WindowTransparency)
+				Glass.Color = ColorSequence.new(Palette.Backdrop1, Palette.Backdrop4)
+				MarkGradient.Color = Helpers.AccentGradient()
+				Brand.TextColor3 = Palette.Text
+				Title.TextColor3 = Palette.Text
+				Mark.Visible = not Full
+				Brand.Visible = not Full
+				Title.Visible = not Full
+
+				TabFlow.FillDirection = Full and Enum.FillDirection.Horizontal or Enum.FillDirection.Vertical
+				Tabs.Position = UDim2.fromOffset(Full and 12 or 10, TabsTop)
+				Tabs.Size = Full and UDim2.new(1, -24, 0, 21) or UDim2.new(0, 92, 1, -52)
+				Tabs.ClipsDescendants = Full
+				Cards.Position = Full and UDim2.fromOffset(12, TabsTop + 32) or UDim2.fromOffset(118, 42)
+				Cards.Size = Full and UDim2.new(1, -24, 0, 66) or UDim2.new(1, -130, 1, -52)
+				CardFlow.CellSize = UDim2.new(Full and 0.5 or 1, Full and -3 or 0, 0, Full and 30 or (CardSpace + 6) / Shown - 6)
+
+				for index = 1, #TabLabels do
+					local Tab = window and window.Tabs and window.Tabs[index]
+					local Label = TabLabels[index]
+
+					Label.Visible = Tab ~= nil
+					Label.Text = Tab and Tab.config.Text or ""
+					Label.TextColor3 = index == 1 and Palette.Text or Palette.Muted
+					Label.BackgroundColor3 = Accent
+					Label.BackgroundTransparency = index == 1 and 0.72 or 1
+				end
+
+				Title.Text = TabLabels[1].Text
+
+				for index = 1, #Rows do
+					Rows[index].Visible = index <= Shown
+				end
+
+				for index = 1, #Washes do
+					Washes[index].BackgroundColor3 = Ink
+				end
+
+				for index = 1, #Fills do
+					Fills[index].BackgroundColor3 = Accent
+				end
+			end
+		end
+
+		Parts.Stage = function(card)
+			Parts.StageBlock = Parts.Block(card, 176, 14)
+
+			local Stage = Helpers.New("Frame", {
+				Name = "Stage",
+				BackgroundColor3 = Color3.new(0, 0, 0),
+				BackgroundTransparency = 0.72,
+				BorderSizePixel = 0,
+				ClipsDescendants = true,
+				Size = UDim2.fromScale(1, 1),
+				ZIndex = 10,
+			}, Parts.StageBlock)
+			Helpers.Corner(Stage, UDim.new(0, 12))
+			Helpers.Stroke(Stage)
+
+			local PaintMenu = Parts.MiniMenu(Stage)
+
+			Stage:GetPropertyChangedSignal("AbsoluteSize"):Connect(PaintMenu)
+
+			local Ghost = Helpers.New("Frame", {
+				Name = "Ghost",
+				AnchorPoint = Vector2.new(0.5, 0.5),
+				BackgroundTransparency = 0.85,
+				BorderSizePixel = 0,
+				Visible = false,
+				ZIndex = 13,
+			}, Stage)
+			Helpers.Corner(Ghost)
+			Parts.GhostStroke = Helpers.Stroke(Ghost, 0.3)
+
+			Parts.OnPaint(function(_, accent)
+				Ghost.BackgroundColor3 = accent
+				Parts.GhostStroke.Color = accent
+				PaintMenu()
+			end)
+
+			return Stage, Ghost
+		end
+
+		Parts.StageItem = function(stage, ghost, name, size, spots, key, page, place, callback, icon)
+			local Item = Helpers.New("TextButton", {
+				Name = name,
+				AnchorPoint = Vector2.new(0.5, 0.5),
+				AutoButtonColor = false,
+				BorderSizePixel = 0,
+				FontFace = Parts.RowFace,
+				Size = size,
+				Text = name,
+				TextSize = 15,
+				ZIndex = 20,
+			}, stage)
+			Helpers.Corner(Item, UDim.new(0, icon and 9 or 14))
+
+			local Stroke = Helpers.Stroke(Item, 0.8)
+			local Tile = nil
+
+			if icon then
+				Item.TextXAlignment = Enum.TextXAlignment.Left
+				Helpers.New("UIPadding", { PaddingLeft = UDim.new(0, 34) }, Item)
+
+				Tile = Helpers.New("Frame", {
+					AnchorPoint = Vector2.new(0, 0.5),
+					BorderSizePixel = 0,
+					Position = UDim2.new(0, -28, 0.5, 0),
+					Size = UDim2.fromOffset(20, 20),
+					ZIndex = 21,
+				}, Item)
+				Helpers.Corner(Tile, UDim.new(0, 6))
+				Helpers.PaintOnAccent(Helpers.New("ImageLabel", {
+					AnchorPoint = Vector2.new(0.5, 0.5),
+					BackgroundTransparency = 1,
+					Image = icon,
+					Position = UDim2.fromScale(0.5, 0.5),
+					Size = UDim2.fromOffset(12, 12),
+					ZIndex = 22,
+				}, Tile), "ImageColor3")
+			end
+
+			local Placed = nil
+
+			local At = function(spot, shift)
+				return UDim2.new(
+					spot.X, (10 + size.X.Offset / 2) * (1 - 2 * spot.X),
+					spot.Y, (10 + size.Y.Offset / 2 + shift) * (1 - 2 * spot.Y)
+				)
+			end
+
+			local Find = function(spotName)
+				for index = 1, #spots do
+					if spots[index].Name == spotName then
+						return index
+					end
+				end
+
+				return 1
+			end
+
+			local Nearest = function(x, y)
+				local Best, Gap = 1, math.huge
+
+				for index = 1, #spots do
+					local Distance = (Vector2.new(spots[index].X, spots[index].Y) - Vector2.new(x, y)).Magnitude
+
+					if Distance < Gap then
+						Best, Gap = index, Distance
+					end
+				end
+
+				return Best
+			end
+
+			local Drag = {}
+
+			Drag.Move = function(position)
+				if not Drag.Moved and (Vector2.new(position.X, position.Y) - Drag.From).Magnitude < 5 then
+					return
+				end
+
+				local Origin, Room = stage.AbsolutePosition, stage.AbsoluteSize
+				local X = math.clamp((position.X - Origin.X) / Room.X, 0, 1)
+				local Y = math.clamp((position.Y - Origin.Y) / Room.Y, 0, 1)
+
+				Drag.Moved = true
+				Drag.Target = Nearest(X, Y)
+				Item.Position = UDim2.fromScale(X, Y)
+				ghost.Size = size
+				ghost.Position = At(spots[Drag.Target], 0)
+				ghost.Visible = true
+			end
+
+			Drag.Drop = function()
+				local Index = Drag.Moved and Drag.Target or Find((place())) % #spots + 1
+
+				Parts.Drag = nil
+				Parts.Scroll.ScrollingEnabled = true
+				ghost.Visible = false
+				Placed = nil
+				callback(spots[Index].Name)
+				Refresh()
+			end
+
+			Item.InputBegan:Connect(function(input)
+				if input.UserInputType ~= Enum.UserInputType.MouseButton1 and input.UserInputType ~= Enum.UserInputType.Touch then
+					return
+				end
+
+				Drag.From = Vector2.new(input.Position.X, input.Position.Y)
+				Drag.Moved = false
+				Parts.Drag = Drag
+				Parts.Scroll.ScrollingEnabled = false
+			end)
+
+			Parts.RegisterHit(Item, key, page)
+
+			Parts.OnPaint(function(palette, accent)
+				local Spot, On, Shift = place()
+
+				Item.BackgroundColor3 = palette.Popover:Lerp(accent, icon and 0 or 0.3)
+				Item.BackgroundTransparency = On and 0 or 0.6
+				Item.TextColor3 = palette.Text
+				Item.TextTransparency = On and 0 or 0.4
+				Stroke.Color = HoverKey == key and accent or Theme.Ink(Color3.new(1, 1, 1))
+				Stroke.Transparency = HoverKey == key and 0.2 or 0.8
+
+				if Tile then
+					Tile.BackgroundColor3 = accent
+				end
+
+				if Parts.Drag == Drag then
+					return
+				end
+
+				local Next = Spot .. Shift
+
+				if Placed ~= Next then
+					Placed = Next
+					SmoothTween(Item, EaseSmooth, { Position = At(spots[Find(Spot)], Shift) })
+				end
+			end)
+		end
+
+		Parts.Sliders = {}
+
+		Parts.Slider = function(control, min, max, get, preview, commit)
+			local Slider = {
+				Editing = false,
+				Dragging = false,
+				Get = get,
+				Preview = preview,
+				Commit = commit,
+				Left = 0,
+				Width = 0,
+			}
+
+			local Hit = Helpers.New("TextButton", {
+				AutoButtonColor = false,
+				BackgroundColor3 = Theme.Ink(Color3.new(1, 1, 1)),
+				BackgroundTransparency = 0.999,
+				BorderSizePixel = 0,
+				Size = UDim2.new(1, -68, 1, 0),
+				Text = "",
+				ZIndex = 10,
+			}, control)
+
+			local Track = Helpers.New("Frame", {
+				Active = false,
+				AnchorPoint = Vector2.new(0, 0.5),
+				BackgroundColor3 = Theme.Ink(Color3.new(1, 1, 1)),
+				BackgroundTransparency = 0.9,
+				BorderSizePixel = 0,
+				Position = UDim2.new(0, 8, 0.5, 0),
+				Size = UDim2.new(1, -16, 0, 7),
+				ZIndex = 10,
+			}, Hit)
+			Helpers.Corner(Track, UDim.new(1, 0))
+
+			local Fill = Helpers.New("Frame", {
+				Active = false,
+				BackgroundColor3 = Color3.new(1, 1, 1),
+				BorderSizePixel = 0,
+				ZIndex = 11,
+			}, Track)
+			Helpers.Corner(Fill, UDim.new(1, 0))
+
+			local Gradient = Helpers.New("UIGradient", {}, Fill)
+
+			local Knob = Helpers.New("Frame", {
+				Active = false,
+				AnchorPoint = Vector2.new(0.5, 0.5),
+				BackgroundColor3 = Color3.new(1, 1, 1),
+				BorderSizePixel = 0,
+				Size = UDim2.fromOffset(16, 16),
+				ZIndex = 12,
+			}, Track)
+			Knob:SetAttribute("ThemeFixed", true)
+			Helpers.Corner(Knob, UDim.new(1, 0))
+			Helpers.Stroke(Knob, 0.85)
+
+			local Box = Parts.Field(control, "")
+			Box.AnchorPoint = Vector2.new(1, 0.5)
+			Box.Position = UDim2.fromScale(1, 0.5)
+			Box.Size = UDim2.fromOffset(58, 34)
+
+			Slider.PercentFromX = function(x)
+				if Slider.Width <= 0 then
+					return get()
+				end
+
+				return math.floor(min + math.clamp((x - Slider.Left) / Slider.Width, 0, 1) * (max - min) + 0.5)
+			end
+
+			Hit.InputBegan:Connect(function(input)
+				if input.UserInputType ~= Enum.UserInputType.MouseButton1 and input.UserInputType ~= Enum.UserInputType.Touch then
+					return
+				end
+
+				Slider.Dragging = true
+				Slider.Left = Track.AbsolutePosition.X
+				Slider.Width = Track.AbsoluteSize.X
+				preview(Slider.PercentFromX(input.Position.X))
+				Refresh()
+			end)
+
+			Box.Focused:Connect(function()
+				Slider.Editing = true
+				Box.Text = tostring(get())
+				Box.CursorPosition = #Box.Text + 1
+			end)
+
+			Box.FocusLost:Connect(function()
+				Slider.Editing = false
+
+				local Number = tonumber((Box.Text:gsub("[^%d%.]", "")))
+
+				if Number then
+					commit(Number)
+				end
+
+				Refresh()
+			end)
+
+			Parts.OnPaint(function()
+				local Alpha = math.clamp((get() - min) / (max - min), 0, 1)
+
+				Fill.Size = UDim2.fromScale(Alpha, 1)
+				Gradient.Color = Helpers.AccentGradient()
+				Knob.Position = UDim2.fromScale(Alpha, 0.5)
+
+				if not Slider.Editing then
+					Box.Text = get() .. "%"
+				end
+			end)
+
+			Parts.Sliders[#Parts.Sliders + 1] = Slider
 		end
 
 		Parts.HidePageContent = function()
@@ -5517,6 +6162,7 @@ end
 			if visible then
 				Parts.HidePageContent()
 				Parts.Panel.Visible = true
+				Parts.ShowChosenTheme()
 				Parts.PlayFade(0, Token)
 			else
 				Parts.PlayFade(1, Token)
@@ -5527,572 +6173,578 @@ end
 			end
 		end
 
-		Parts.ShortcutsLabels = {
-			Parts.MenuToggleRowLabel,
-		}
+		Parts.RegisterHit(Parts.Close, "close")
 
-		Parts.NoticeCard = Parts.Card("Notices", "Where notices show up. They stack out from that corner.", 7)
-		Parts.NoticeRow = Parts.Row(Parts.NoticeCard, 3, 68)
-		Parts.NoticeButtons = {}
+		do
+			local Page = Parts.Page("Look")
+			local Colors = Parts.Card(Page)
+			local TileWidth, TileGap = 112, 8
 
-		Parts.NoticeLabel = Instance.new("TextLabel")
-		Parts.NoticeLabel.BackgroundTransparency = 1
-		Parts.NoticeLabel.FontFace = BodyFace
-		Parts.NoticeLabel.Text = "Corner"
-		Parts.NoticeLabel.TextSize = 16
-		Parts.NoticeLabel.TextXAlignment = Enum.TextXAlignment.Left
-		Parts.NoticeLabel.Size = UDim2.new(1, -72, 1, 0)
-		Parts.NoticeLabel.LayoutOrder = 1
-		Parts.NoticeLabel.ZIndex = 10
-		Parts.NoticeLabel.Parent = Parts.NoticeRow
-		Parts.FlexFill(Parts.NoticeLabel)
+			local Tiles = Helpers.New("ScrollingFrame", {
+				Name = "Themes",
+				Active = true,
+				AutomaticCanvasSize = Enum.AutomaticSize.X,
+				BackgroundTransparency = 1,
+				BorderSizePixel = 0,
+				CanvasSize = UDim2.new(),
+				ElasticBehavior = Enum.ElasticBehavior.WhenScrollable,
+				ScrollBarThickness = 4,
+				ScrollingDirection = Enum.ScrollingDirection.X,
+				Size = UDim2.fromScale(1, 1),
+				ZIndex = 10,
+			}, Parts.Block(Colors, 80, 14))
 
-		Parts.NoticeGrid = Instance.new("Frame")
-		Parts.NoticeGrid.BackgroundTransparency = 1
-		Parts.NoticeGrid.BorderSizePixel = 0
-		Parts.NoticeGrid.Size = UDim2.fromOffset(62, 62)
-		Parts.NoticeGrid.LayoutOrder = 2
-		Parts.NoticeGrid.ZIndex = 10
-		Parts.NoticeGrid.Parent = Parts.NoticeRow
+			Helpers.New("UIPadding", {
+				PaddingBottom = UDim.new(0, 12),
+				PaddingLeft = UDim.new(0, 1),
+				PaddingRight = UDim.new(0, 1),
+				PaddingTop = UDim.new(0, 1),
+			}, Tiles)
 
-		Parts.NoticeGridLayout = Instance.new("UIGridLayout")
-		Parts.NoticeGridLayout.CellPadding = UDim2.fromOffset(6, 6)
-		Parts.NoticeGridLayout.CellSize = UDim2.fromOffset(28, 28)
-		Parts.NoticeGridLayout.FillDirectionMaxCells = 2
-		Parts.NoticeGridLayout.SortOrder = Enum.SortOrder.LayoutOrder
-		Parts.NoticeGridLayout.Parent = Parts.NoticeGrid
+			local Strip = {}
 
-		Parts.NoticeOrder = {
-			{ Name = "TopLeft", Anchor = Vector2.new(0, 0), Position = UDim2.fromOffset(6, 6) },
-			{ Name = "TopRight", Anchor = Vector2.new(1, 0), Position = UDim2.new(1, -6, 0, 6) },
-			{ Name = "BottomLeft", Anchor = Vector2.new(0, 1), Position = UDim2.new(0, 6, 1, -6) },
-			{ Name = "BottomRight", Anchor = Vector2.new(1, 1), Position = UDim2.new(1, -6, 1, -6) },
-		}
+			Strip.End = function()
+				return math.max(0, Tiles.AbsoluteCanvasSize.X - Tiles.AbsoluteWindowSize.X)
+			end
 
-		for index = 1, #Parts.NoticeOrder do
-			local Entry = Parts.NoticeOrder[index]
-			local Button = Instance.new("TextButton")
-			Button.AutoButtonColor = false
-			Button.Text = ""
-			Button.Size = UDim2.fromOffset(28, 28)
-			Button.LayoutOrder = index
-			Button.ZIndex = 10
-			Button.Parent = Parts.NoticeGrid
+			Strip.Move = function(position)
+				if not Strip.Moved and math.abs(position.X - Strip.From) < 5 then
+					return
+				end
 
-			local ButtonCorner = Instance.new("UICorner")
-			ButtonCorner.CornerRadius = UDim.new(0, 8)
-			ButtonCorner.Parent = Button
+				Strip.Moved = true
+				Tiles.CanvasPosition = Vector2.new(math.clamp(Strip.Start + Strip.From - position.X, 0, Strip.End()), 0)
+			end
 
-			local Stroke = Instance.new("UIStroke")
-			Stroke.Thickness = 1
-			Stroke.Parent = Button
+			Strip.Drop = function()
+				Parts.Drag = nil
+			end
 
-			local Dot = Instance.new("Frame")
-			Dot.Active = false
-			Dot.BorderSizePixel = 0
-			Dot.AnchorPoint = Entry.Anchor
-			Dot.Position = Entry.Position
-			Dot.Size = UDim2.fromOffset(6, 6)
-			Dot.ZIndex = 11
-			Dot.Parent = Button
+			Parts.OverThemes = function(x, y)
+				return x ~= nil and Parts.Panel.Visible and Page.Visible and Parts.Contains(Parts.Scroll, x, y) and Parts.Contains(Tiles, x, y)
+			end
 
-			local DotCorner = Instance.new("UICorner")
-			DotCorner.CornerRadius = UDim.new(1, 0)
-			DotCorner.Parent = Dot
+			Parts.Wheel = function(turn)
+				if not Parts.OverThemes(Parts.PointerX, Parts.PointerY) then
+					return
+				end
 
-			Parts.NoticeButtons[Entry.Name] = {
-				Button = Button,
-				Stroke = Stroke,
-				Dot = Dot,
-			}
+				local Now = os.clock()
+				local From = Strip.Goal and Now - Strip.Turned < 0.25 and Strip.Goal or Tiles.CanvasPosition.X
+				local Step = (TileWidth + TileGap) * Helpers.LayoutScale(Tiles)
+				local Goal = math.clamp(From - turn * Step, 0, Strip.End())
 
-			Parts.RegisterHit(Button, "notice:" .. Entry.Name)
+				if math.abs(Goal - From) < 1 then
+					local Scroll = Parts.Scroll
+					local Bottom = math.max(0, Scroll.AbsoluteCanvasSize.Y - Scroll.AbsoluteWindowSize.Y)
 
-			Button.MouseButton1Click:Connect(function()
-				Theme.SetNoticeCorner(Entry.Name, screenGui)
+					SmoothTween(Scroll, EaseFast, { CanvasPosition = Vector2.new(0, math.clamp(Scroll.CanvasPosition.Y - turn * Step, 0, Bottom)) })
+					return
+				end
+
+				Strip.Goal, Strip.Turned = Goal, Now
+				SmoothTween(Tiles, EaseFast, { CanvasPosition = Vector2.new(Goal, 0) })
+			end
+
+			Parts.ShowChosenTheme = function()
+				local Index = table.find(ThemeData.ThemeOrder, ThemeData.Current.Theme) or 1
+
+				Tiles.CanvasPosition = Vector2.new((Index - 2) * (TileWidth + TileGap) * Helpers.LayoutScale(Tiles), 0)
+			end
+
+			Parts.OnPaint(function(_, accent)
+				Tiles.ScrollBarImageColor3 = accent
+			end)
+
+			Helpers.New("UIListLayout", {
+				FillDirection = Enum.FillDirection.Horizontal,
+				SortOrder = Enum.SortOrder.LayoutOrder,
+				Padding = UDim.new(0, TileGap),
+			}, Tiles)
+
+			for index = 1, #ThemeData.ThemeOrder do
+				local Name = ThemeData.ThemeOrder[index]
+				local ThemeColors = ThemeData.Themes[Name]
+				local Key = "theme:" .. Name
+
+				local Tile = Helpers.New("TextButton", {
+					Name = Name,
+					AutoButtonColor = false,
+					BorderSizePixel = 0,
+					FontFace = BodyFace,
+					LayoutOrder = index,
+					Size = UDim2.new(0, TileWidth, 1, 0),
+					Text = Name,
+					TextSize = 16,
+					TextYAlignment = Enum.TextYAlignment.Bottom,
+					ZIndex = 10,
+				}, Tiles)
+				Helpers.Corner(Tile)
+				Helpers.New("UIPadding", {
+					PaddingLeft = UDim.new(0, 6),
+					PaddingRight = UDim.new(0, 6),
+					PaddingTop = UDim.new(0, 6),
+					PaddingBottom = UDim.new(0, 4),
+				}, Tile)
+
+				local Stroke = Helpers.Stroke(Tile, 1)
+
+				local Preview = Helpers.New("Frame", {
+					Active = false,
+					BackgroundColor3 = Color3.new(1, 1, 1),
+					BorderSizePixel = 0,
+					Size = UDim2.new(1, 0, 0, 32),
+					ZIndex = 11,
+				}, Tile)
+				Preview:SetAttribute("ThemeFixed", true)
+				Helpers.Corner(Preview, UDim.new(0, 7))
+				Helpers.Stroke(Preview)
+				Helpers.New("UIGradient", {
+					Color = ColorSequence.new(ThemeColors.Backdrop1, ThemeColors.Backdrop4),
+					Rotation = 35,
+				}, Preview)
+
+				local Mark = Helpers.New("Frame", {
+					Active = false,
+					BackgroundColor3 = ThemeColors.Accent,
+					BorderSizePixel = 0,
+					Position = UDim2.fromOffset(7, 8),
+					Size = UDim2.new(0.3, 0, 0, 6),
+					ZIndex = 12,
+				}, Preview)
+				Mark:SetAttribute("ThemeFixed", true)
+				Helpers.Corner(Mark, UDim.new(1, 0))
+
+				Parts.RegisterHit(Tile, Key, Page, Tiles)
+
+				Tile.InputBegan:Connect(function(input)
+					if input.UserInputType == Enum.UserInputType.MouseButton1 then
+						Strip.From, Strip.Start, Strip.Moved = input.Position.X, Tiles.CanvasPosition.X, false
+						Parts.Drag = Strip
+					end
+				end)
+
+				Tile.MouseButton1Click:Connect(function()
+					if not Strip.Moved then
+						Theme.SetTheme(Name, screenGui)
+					end
+				end)
+
+				Parts.OnPaint(function(_, accent)
+					Parts.PaintGlass(Tile, Stroke, Name == ThemeData.Current.Theme, HoverKey == Key, accent)
+					end)
+			end
+
+			local PrimaryControl, PrimaryBody = Parts.Row(Colors, "Window tint", "", UDim.new(0, 204))
+			Parts.Swatches(PrimaryControl, PrimaryBody, ThemeData.PrimaryOrder, ThemeData.PrimaryHues, "primary", Page, function()
+				return ThemeData.Current.Primary
+			end, function(name)
+				Theme.SetPrimary(name, screenGui)
+			end)
+
+			local AccentControl, AccentBody = Parts.Row(Colors, "Highlight color", "", UDim.new(0, 238))
+			Parts.Swatches(AccentControl, AccentBody, ThemeData.AccentOrder, ThemeData.Accents, "accent", Page, function()
+				return ThemeData.Current.Accent
+			end, function(name)
+				Theme.SetAccent(name, screenGui)
+			end)
+
+			local HexControl, HexBody = Parts.Row(Colors, "Your own color", "", UDim.new(0, 104))
+			local HexBox, HexStroke = Parts.Field(HexControl, "#FF5D6C")
+			HexBox.AnchorPoint = Vector2.new(0, 0.5)
+			HexBox.Position = UDim2.fromScale(0, 0.5)
+			HexBox.Size = UDim2.new(1, 0, 0, 34)
+
+			HexBox.FocusLost:Connect(function()
+				local Color = Persist.ColorRgb.ParseHex(HexBox.Text)
+
+				if not Color then
+					HexInvalid = HexBox.Text ~= ""
+					Refresh()
+
+					task.delay(1.6, function()
+						HexInvalid = false
+
+						if Parts.Panel.Parent then
+							Refresh()
+						end
+					end)
+					return
+				end
+
+				HexInvalid = false
+
+				if Persist.ColorRgb.FormatHex(Color) ~= Persist.ColorRgb.FormatHex(Theme.GetAccent()) then
+					Theme.SetCustomAccent(Color, screenGui)
+				end
+
 				Refresh()
+			end)
+
+			Parts.OnPaint(function()
+				Parts.PaintField(HexStroke, HexInvalid)
+				HexBody.Text = HexInvalid and "Sorry, that isn't a color, please try one like #FF5D6C" or ""
+				HexBody.Visible = HexInvalid
+
+				if not HexInvalid and not HexBox:IsFocused() then
+					HexBox.Text = Persist.ColorRgb.FormatHex(Theme.GetAccent())
+				end
+			end)
+
+			local Glass = Parts.Card(Page)
+
+			Parts.Slider(Parts.Row(Glass, "Transparency", "", UDim.new(0.5, 0)), 0, 100, Theme.GetTransparency, function(percent)
+				Theme.SetTransparency(percent, false)
+			end, function(percent)
+				Theme.SetTransparency(percent, true, screenGui)
+			end)
+
+			Parts.Check(Parts.Row(Glass, "Blur", "Softens the game behind the menu", UDim.new(0, 44)), "blur", Page, Theme.GetBlur, function(on)
+				Theme.SetBlur(on, screenGui)
 			end)
 		end
 
-		Parts.WatermarkUi = { Show = {}, Spots = {} }
+		do
+			local Page = Parts.Page("Window")
+			local Card = Parts.Card(Page)
+
+			Parts.Segments(Parts.Row(Card, "Layout", "Full uses your whole screen", UDim.new(0, 156)), { "Window", "Full" }, "layout", Page, function(name)
+				return (name == "Full") == Theme.IsFullMax()
+			end, function(name)
+				Theme.SetFullMax(name == "Full", screenGui)
+			end)
+
+			Parts.Slider(Parts.Row(Card, "Size", "", UDim.new(0.5, 0)), ThemeData.ScaleMin * 100, ThemeData.ScaleMax * 100, function()
+				return math.floor(ThemeData.Current.Scale * 100 + 0.5)
+			end, function(percent)
+				Theme.SetScale(percent / 100, false)
+			end, function(percent)
+				Theme.SetScale(percent / 100)
+			end)
+
+			Parts.MenuToggleRow = Parts.Row(Card, "Open and close key", "Click it, then press the key you like", UDim.new(0, 48))
+		end
 
 		do
-			local WatermarkCard = Parts.Card("Watermark", "Shows the site, FPS, ping, and the time on screen. Turn it off or pick where it sits.", 12)
+			local Page = Parts.Page("On screen")
+			local Card = Parts.Card(Page)
+			local Stage, Ghost = Parts.Stage(Card)
+			local HasWatermark = not (window and type(window.config) == "table" and window.config.Watermark == false)
 
-			if window and type(window.config) == "table" and window.config.Watermark == false then
-				WatermarkCard.Visible = false
-			end
+			Parts.StageItem(Stage, Ghost, "Notices", UDim2.fromOffset(104, 32), {
+				{ Name = "TopLeft", X = 0, Y = 0 },
+				{ Name = "TopRight", X = 1, Y = 0 },
+				{ Name = "BottomRight", X = 1, Y = 1 },
+				{ Name = "BottomLeft", X = 0, Y = 1 },
+			}, "notice", Page, function()
+				local Corner = Theme.GetNoticeCorner()
+				local On, WatermarkCorner = Theme.GetWatermark()
 
-			local ShowRow = Parts.Row(WatermarkCard, 3, 40)
+				return Corner, true, HasWatermark and On and WatermarkCorner == Corner and 34 or 0
+			end, function(name)
+				Theme.SetNoticeCorner(name, screenGui)
+			end, MenuIcons.Notification)
 
-			local ShowLabel = Instance.new("TextLabel")
-			ShowLabel.BackgroundTransparency = 1
-			ShowLabel.FontFace = BodyFace
-			ShowLabel.Text = "Show"
-			ShowLabel.TextSize = 16
-			ShowLabel.TextXAlignment = Enum.TextXAlignment.Left
-			ShowLabel.Size = UDim2.new(0, 60, 1, 0)
-			ShowLabel.LayoutOrder = 0
-			ShowLabel.ZIndex = 10
-			ShowLabel.Parent = ShowRow
-			Parts.FlexFill(ShowLabel)
-			Parts.WatermarkUi.ShowLabel = ShowLabel
+			if HasWatermark then
+				Parts.StageItem(Stage, Ghost, "Watermark", UDim2.fromOffset(104, 28), {
+					{ Name = "TopLeft", X = 0, Y = 0 },
+					{ Name = "Center", X = 0.5, Y = 0 },
+					{ Name = "TopRight", X = 1, Y = 0 },
+					{ Name = "BottomRight", X = 1, Y = 1 },
+					{ Name = "BottomLeft", X = 0, Y = 1 },
+				}, "watermarkspot", Page, function()
+					local On, Corner = Theme.GetWatermark()
 
-			for index, Name in { "On", "Off" } do
-				local Button, Stroke = Parts.ChoiceButton(ShowRow, Name, index, "watermark:" .. Name)
-
-				Parts.WatermarkUi.Show[Name] = {
-					Button = Button,
-					Stroke = Stroke,
-				}
-
-				Button.MouseButton1Click:Connect(function()
-					Theme.SetWatermark(Name == "On")
-					Refresh()
+					return Corner, On, 0
+				end, function(name)
+					Theme.SetWatermark(true, name)
 				end)
 			end
 
-			local SpotRow = Parts.Row(WatermarkCard, 4, 68)
+			Parts.Row(Card, "Move things around", HasWatermark and "Drag Notices or Watermark to where you want them" or "Drag Notices to where you want them", UDim.new(0, 0), 0)
 
-			local SpotLabel = Instance.new("TextLabel")
-			SpotLabel.BackgroundTransparency = 1
-			SpotLabel.FontFace = BodyFace
-			SpotLabel.Text = "Position"
-			SpotLabel.TextSize = 16
-			SpotLabel.TextXAlignment = Enum.TextXAlignment.Left
-			SpotLabel.Size = UDim2.new(1, -106, 1, 0)
-			SpotLabel.LayoutOrder = 1
-			SpotLabel.ZIndex = 10
-			SpotLabel.Parent = SpotRow
-			Parts.FlexFill(SpotLabel)
-			Parts.WatermarkUi.SpotLabel = SpotLabel
+			if HasWatermark then
+				Parts.Check(Parts.Row(Card, "Show watermark", "A small bar that stays on your screen", UDim.new(0, 44)), "watermark", Page, function()
+					return (Theme.GetWatermark())
+				end, function(on)
+					Theme.SetWatermark(on)
+				end)
 
-			local SpotGrid = Instance.new("Frame")
-			SpotGrid.BackgroundTransparency = 1
-			SpotGrid.BorderSizePixel = 0
-			SpotGrid.Size = UDim2.fromOffset(96, 62)
-			SpotGrid.LayoutOrder = 2
-			SpotGrid.ZIndex = 10
-			SpotGrid.Parent = SpotRow
+				local PickControl, _, ShowPick = Parts.Row(Card, "What it shows", "Pick one or a few", UDim.new(0, 164))
+				local Pick = nil
 
-			local SpotGridLayout = Instance.new("UIGridLayout")
-			SpotGridLayout.CellPadding = UDim2.fromOffset(6, 6)
-			SpotGridLayout.CellSize = UDim2.fromOffset(28, 28)
-			SpotGridLayout.FillDirectionMaxCells = 3
-			SpotGridLayout.SortOrder = Enum.SortOrder.LayoutOrder
-			SpotGridLayout.Parent = SpotGrid
+				-- Linh: fake section, CreateMiniDropdown crashes without one
+				Pick = Library.CreateMiniDropdown({
+					Actions = {},
+					AddAction = function() end,
+					ColorPickerOverlayGui = window.ColorPickerOverlayGui,
+					ParentObject = { config = { IsSelected = true } },
+					References = { Actions = PickControl },
+				}, {
+					-- Linh: keep Text empty or Reset features clears this too
+					Text = "",
+					AllText = "Everything",
+					ControlWidth = 164,
+					MultiSelect = true,
+					Options = Theme.GetWatermarkParts(),
+					Order = Theme.WatermarkParts,
+					Callback = function(name, _, shown)
+						if not table.find({ shown.Name, shown.FPS, shown.Ping, shown.Time }, true) then
+							Pick:SetSelected(name, false)
+							return
+						end
 
-			-- Each button is a tiny screen with the pill drawn where the watermark goes.
-			local SpotOrder = {
-				{ Name = "TopLeft", Anchor = Vector2.new(0, 0), Position = UDim2.fromOffset(5, 6) },
-				{ Name = "Center", Anchor = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 6) },
-				{ Name = "TopRight", Anchor = Vector2.new(1, 0), Position = UDim2.new(1, -5, 0, 6) },
-				{ Name = "BottomLeft", Anchor = Vector2.new(0, 1), Position = UDim2.new(0, 5, 1, -6) },
-				false,
-				{ Name = "BottomRight", Anchor = Vector2.new(1, 1), Position = UDim2.new(1, -5, 1, -6) },
-			}
+						Theme.SetWatermarkParts(shown)
+					end,
+				})
 
-			for index = 1, #SpotOrder do
-				local Entry = SpotOrder[index]
+				local PickRow, PickChip = table.unpack(Pick.References)
+				PickRow.AnchorPoint = Vector2.new(0, 0.5)
+				PickRow.Position = UDim2.fromScale(0, 0.5)
+				PickRow.Title.Visible = false
+				PickChip.Position = UDim2.fromScale(1, 0.5)
+				PickChip.Caption.TextSize = 16
 
-				if not Entry then
-					local Spacer = Instance.new("Frame")
-					Spacer.BackgroundTransparency = 1
-					Spacer.BorderSizePixel = 0
-					Spacer.LayoutOrder = index
-					Spacer.Parent = SpotGrid
-					continue
-				end
+				Parts.OnPaint(function()
+					ShowPick((Theme.GetWatermark()))
+				end)
 
-				local Button = Instance.new("TextButton")
-				Button.AutoButtonColor = false
-				Button.Text = ""
-				Button.Size = UDim2.fromOffset(28, 28)
-				Button.LayoutOrder = index
-				Button.ZIndex = 10
-				Button.Parent = SpotGrid
-
-				local ButtonCorner = Instance.new("UICorner")
-				ButtonCorner.CornerRadius = UDim.new(0, 8)
-				ButtonCorner.Parent = Button
-
-				local Stroke = Instance.new("UIStroke")
-				Stroke.Thickness = 1
-				Stroke.Parent = Button
-
-				local Dot = Instance.new("Frame")
-				Dot.Active = false
-				Dot.BorderSizePixel = 0
-				Dot.AnchorPoint = Entry.Anchor
-				Dot.Position = Entry.Position
-				Dot.Size = UDim2.fromOffset(10, 4)
-				Dot.ZIndex = 11
-				Dot.Parent = Button
-
-				local DotCorner = Instance.new("UICorner")
-				DotCorner.CornerRadius = UDim.new(1, 0)
-				DotCorner.Parent = Dot
-
-				Parts.WatermarkUi.Spots[Entry.Name] = {
-					Button = Button,
-					Stroke = Stroke,
-					Dot = Dot,
-				}
-
-				Parts.RegisterHit(Button, "wmspot:" .. Entry.Name)
-
-				Button.MouseButton1Click:Connect(function()
-					Theme.SetWatermark(true, Entry.Name)
-					Refresh()
+				Parts.Panel.Destroying:Connect(function()
+					for _, Signal in Pick.Signals do
+						Signal:Disconnect()
+					end
 				end)
 			end
 		end
 
 		Persist.LoadAutoSave()
 
-		Parts.SaveNoted = false
+		do
+			local Page = Parts.Page("Saving")
+			local Card = Parts.Card(Page)
 
-		Parts.SaveCard = Parts.Card("Save", "Controls save as you change them. Menu colors always save. Reset puts every feature back to its default.", 8)
+			Parts.Check(Parts.Row(Card, "Auto save", "Remembers your features, your colors are always saved", UDim.new(0, 44)), "autosave", Page, function()
+				return Persist.AutoSaveOn
+			end, Persist.SetAutoSave)
 
-		Parts.AutoRow = Parts.Row(Parts.SaveCard, 3, 40)
+			local SaveControl, SaveBody, ShowSave = Parts.Row(Card, "Save now", "", UDim.new(0, 88))
+			local SaveButton, SaveGradient = Helpers.GradientButton(SaveControl, "Save")
+			SaveButton.AnchorPoint = Vector2.new(0, 0.5)
+			SaveButton.Position = UDim2.fromScale(0, 0.5)
+			SaveButton.Size = UDim2.new(1, 0, 0, 32)
+			SaveButton.ZIndex = 10
 
-		Parts.AutoLabel = Instance.new("TextLabel")
-		Parts.AutoLabel.BackgroundTransparency = 1
-		Parts.AutoLabel.FontFace = BodyFace
-		Parts.AutoLabel.Text = "Auto Save"
-		Parts.AutoLabel.TextSize = 16
-		Parts.AutoLabel.TextXAlignment = Enum.TextXAlignment.Left
-		Parts.AutoLabel.Size = UDim2.new(1, 0, 1, 0)
-		Parts.AutoLabel.LayoutOrder = 1
-		Parts.AutoLabel.ZIndex = 10
-		Parts.AutoLabel.Parent = Parts.AutoRow
-		Parts.FlexFill(Parts.AutoLabel)
+			local Noted = false
+			local NoteToken = 0
 
-		Parts.AutoButton = Instance.new("TextButton")
-		Parts.AutoButton.AutoButtonColor = false
-		Parts.AutoButton.FontFace = BodyFace
-		Parts.AutoButton.Text = "Off"
-		Parts.AutoButton.TextSize = 16
-		Parts.AutoButton.Size = UDim2.fromOffset(88, 40)
-		Parts.AutoButton.LayoutOrder = 2
-		Parts.AutoButton.ZIndex = 10
-		Parts.AutoButton.Parent = Parts.AutoRow
+			SaveButton.MouseButton1Click:Connect(function()
+				Persist.SaveFeatureConfig()
+				Noted = true
+				NoteToken += 1
+				Refresh()
 
-		Parts.AutoCorner = Instance.new("UICorner")
-		Parts.AutoCorner.CornerRadius = UDim.new(0, 8)
-		Parts.AutoCorner.Parent = Parts.AutoButton
+				local Token = NoteToken
 
-		Parts.AutoStroke = Instance.new("UIStroke")
-		Parts.AutoStroke.Thickness = 1
-		Parts.AutoStroke.Parent = Parts.AutoButton
+				task.delay(1.6, function()
+					if Token ~= NoteToken then
+						return
+					end
 
-		Parts.AutoFlex = Instance.new("UIFlexItem")
-		Parts.AutoFlex.FlexMode = Enum.UIFlexMode.None
-		Parts.AutoFlex.Parent = Parts.AutoButton
-		Parts.RegisterHit(Parts.AutoButton, "autosave")
+					Noted = false
 
-		Parts.SaveNowRow = Parts.Row(Parts.SaveCard, 4, 40)
+					if Parts.Panel.Parent then
+						Refresh()
+					end
+				end)
+			end)
 
-		Parts.SaveNowLabel = Instance.new("TextLabel")
-		Parts.SaveNowLabel.BackgroundTransparency = 1
-		Parts.SaveNowLabel.FontFace = BodyFace
-		Parts.SaveNowLabel.Text = "Save now"
-		Parts.SaveNowLabel.TextSize = 16
-		Parts.SaveNowLabel.TextXAlignment = Enum.TextXAlignment.Left
-		Parts.SaveNowLabel.Size = UDim2.new(1, 0, 1, 0)
-		Parts.SaveNowLabel.LayoutOrder = 1
-		Parts.SaveNowLabel.ZIndex = 10
-		Parts.SaveNowLabel.Parent = Parts.SaveNowRow
-		Parts.FlexFill(Parts.SaveNowLabel)
+			local ResetControl, ResetBody = Parts.Row(Card, "Reset features", "", UDim.new(0, 88))
 
-		Parts.SaveNowButton = Instance.new("TextButton")
-		Parts.SaveNowButton.AutoButtonColor = false
-		Parts.SaveNowButton.FontFace = BodyFace
-		Parts.SaveNowButton.Text = "Save"
-		Parts.SaveNowButton.TextSize = 16
-		Parts.SaveNowButton.Size = UDim2.fromOffset(88, 40)
-		Parts.SaveNowButton.LayoutOrder = 2
-		Parts.SaveNowButton.ZIndex = 10
-		Parts.SaveNowButton.Parent = Parts.SaveNowRow
+			local ResetButton = Parts.Button(ResetControl, "resetscript", Page)
 
-		Parts.SaveNowCorner = Instance.new("UICorner")
-		Parts.SaveNowCorner.CornerRadius = UDim.new(0, 8)
-		Parts.SaveNowCorner.Parent = Parts.SaveNowButton
+			local ResetStep = nil
+			local ResetToken = 0
 
-		Parts.SaveNowFlex = Instance.new("UIFlexItem")
-		Parts.SaveNowFlex.FlexMode = Enum.UIFlexMode.None
-		Parts.SaveNowFlex.Parent = Parts.SaveNowButton
-		Parts.RegisterHit(Parts.SaveNowButton, "savenow")
+			local SetResetStep = function(step, duration)
+				ResetStep = step
+				ResetToken += 1
+				Refresh()
 
-		Parts.ResetNoted = false
-		Parts.ResetRow = Parts.Row(Parts.SaveCard, 5, 40)
+				local Token = ResetToken
 
-		Parts.ResetLabel = Instance.new("TextLabel")
-		Parts.ResetLabel.BackgroundTransparency = 1
-		Parts.ResetLabel.FontFace = BodyFace
-		Parts.ResetLabel.Text = "Reset script"
-		Parts.ResetLabel.TextSize = 16
-		Parts.ResetLabel.TextXAlignment = Enum.TextXAlignment.Left
-		Parts.ResetLabel.Size = UDim2.new(1, 0, 1, 0)
-		Parts.ResetLabel.LayoutOrder = 1
-		Parts.ResetLabel.ZIndex = 10
-		Parts.ResetLabel.Parent = Parts.ResetRow
-		Parts.FlexFill(Parts.ResetLabel)
+				task.delay(duration, function()
+					if Token ~= ResetToken then
+						return
+					end
 
-		Parts.ResetButton = Instance.new("TextButton")
-		Parts.ResetButton.AutoButtonColor = false
-		Parts.ResetButton.FontFace = BodyFace
-		Parts.ResetButton.Text = "Reset"
-		Parts.ResetButton.TextSize = 16
-		Parts.ResetButton.Size = UDim2.fromOffset(88, 40)
-		Parts.ResetButton.LayoutOrder = 2
-		Parts.ResetButton.ZIndex = 10
-		Parts.ResetButton.Parent = Parts.ResetRow
+					ResetStep = nil
 
-		Parts.ResetCorner = Instance.new("UICorner")
-		Parts.ResetCorner.CornerRadius = UDim.new(0, 8)
-		Parts.ResetCorner.Parent = Parts.ResetButton
+					if Parts.Panel.Parent then
+						Refresh()
+					end
+				end)
+			end
 
-		Parts.ResetFlex = Instance.new("UIFlexItem")
-		Parts.ResetFlex.FlexMode = Enum.UIFlexMode.None
-		Parts.ResetFlex.Parent = Parts.ResetButton
-		Parts.RegisterHit(Parts.ResetButton, "resetscript")
-
-		Parts.SaveStatus = Instance.new("TextLabel")
-		Parts.SaveStatus.BackgroundTransparency = 1
-		Parts.SaveStatus.FontFace = BodyFace
-		Parts.SaveStatus.Text = "Changes write as you edit them."
-		Parts.SaveStatus.TextSize = 16
-		Parts.SaveStatus.TextWrapped = true
-		Parts.SaveStatus.TextXAlignment = Enum.TextXAlignment.Left
-		Parts.SaveStatus.TextYAlignment = Enum.TextYAlignment.Top
-		Parts.SaveStatus.Size = UDim2.new(1, 0, 0, 0)
-		Parts.SaveStatus.AutomaticSize = Enum.AutomaticSize.Y
-		Parts.SaveStatus.LayoutOrder = 6
-		Parts.SaveStatus.ZIndex = 10
-		Parts.SaveStatus.Parent = Parts.SaveCard
-
-		Parts.AutoButton.MouseButton1Click:Connect(function()
-			Persist.SetAutoSave(not Persist.AutoSaveOn)
-		end)
-
-		Parts.SaveNoteToken = 0
-
-		Parts.SaveNowButton.MouseButton1Click:Connect(function()
-			-- state.json is the library's own; a BindState store (flushed inside) is optional
-			Persist.SaveFeatureConfig()
-			Parts.SaveNoted = true
-			Parts.SaveNoteToken += 1
-			Refresh()
-
-			local Token = Parts.SaveNoteToken
-
-			task.delay(1.2, function()
-				if Token ~= Parts.SaveNoteToken then
+			ResetButton.MouseButton1Click:Connect(function()
+				if not window or type(Save.ResetWindow) ~= "function" then
 					return
 				end
 
-				Parts.SaveNoted = false
+				if ResetStep ~= "Ask" then
+					SetResetStep("Ask", 4)
+					return
+				end
 
-				if Parts.Panel.Parent then
-					Refresh()
+				Save.ResetWindow(window)
+				SetResetStep("Done", 1.6)
+			end)
+
+			Parts.OnPaint(function(palette)
+				local Asking = ResetStep == "Ask"
+				local Hovered = HoverKey == "resetscript"
+
+				SaveGradient.Color = Helpers.AccentGradient()
+
+				SaveBody.Text = Noted and "Saved, you're all good" or "Please save before you leave, or your changes are lost"
+				SaveBody.Visible = true
+				ShowSave(not Persist.AutoSaveOn)
+
+				ResetButton.Text = Asking and "Yes, reset" or "Reset"
+				ResetButton.TextColor3 = Asking and Theme.Ink(Color3.new(1, 1, 1)) or palette.Text
+				ResetButton.BackgroundColor3 = Asking and Parts.InvalidColor or Theme.Ink(Color3.new(1, 1, 1))
+				ResetButton.BackgroundTransparency = Asking and (Hovered and 0.1 or 0.25) or (Hovered and 0.86 or 0.91)
+
+				if Asking then
+					ResetBody.Text = "Are you sure? This can't be undone, press again to reset"
+				elseif ResetStep == "Done" then
+					ResetBody.Text = "Done, everything is back to normal"
+				else
+					ResetBody.Text = "Puts everything back to normal, your colors stay"
 				end
 			end)
-		end)
 
-		Parts.ResetButton.MouseButton1Click:Connect(function()
-			if not window or type(Save.ResetWindow) ~= "function" then
-				return
+			local AutoExecute = Parts.Card(Page)
+			local Supported = Persist.CanAutoExecute
+			local OwnScript = window and window.config and window.config.AutoExecute
+
+			local OwnPart = type(OwnScript) == "string" and "task.spawn(function()\n" .. OwnScript .. "\nend)\n" or nil
+			local Extra = Persist.GetAutoExecute()
+			local Reopens = OwnPart ~= nil and string.sub(Extra, 1, #OwnPart) == OwnPart
+
+			if Reopens then
+				Extra = string.sub(Extra, #OwnPart + 1)
 			end
 
-			Save.ResetWindow(window)
-			Parts.ResetNoted = true
-			Refresh()
+			local SaveAutoExecute = function()
+				Persist.SetAutoExecute((Reopens and OwnPart or "") .. Extra)
+			end
 
-			task.delay(1.2, function()
-				Parts.ResetNoted = false
+			if OwnPart and Supported then
+				Parts.Check(Parts.Row(AutoExecute, "Open again by itself", "Your menu comes back when you switch servers", UDim.new(0, 44)), "reopen", Page, function()
+					return Reopens
+				end, function(on)
+					Reopens = on
+					SaveAutoExecute()
+				end)
+			end
 
-				if Parts.Panel.Parent then
-					Refresh()
+			local ExtraControl, ExtraBody = Parts.Row(AutoExecute, "Run another script", "", UDim.new(0, 88))
+			local ExtraButton = Parts.Button(ExtraControl, "extrascript", Page)
+			local ExtraBlock = Parts.Block(AutoExecute, 72, 4)
+			local ExtraBox, ExtraStroke = Parts.Field(ExtraBlock, "Paste your script here")
+			ExtraBox.MultiLine = true
+			ExtraBox.Size = UDim2.fromScale(1, 1)
+			ExtraBox.Text = Extra
+			ExtraBox.TextWrapped = true
+			ExtraBox.TextXAlignment = Enum.TextXAlignment.Left
+			ExtraBox.TextYAlignment = Enum.TextYAlignment.Top
+			Helpers.New("UIPadding", {
+				PaddingLeft = UDim.new(0, 12),
+				PaddingRight = UDim.new(0, 12),
+				PaddingTop = UDim.new(0, 9),
+				PaddingBottom = UDim.new(0, 9),
+			}, ExtraBox)
+
+			local ExtraOpen = false
+			local ExtraInvalid = Supported and not loadstring(Extra)
+
+			if ExtraInvalid then
+				Extra = ""
+			end
+
+			Persist.QueueAutoExecute()
+
+			ExtraButton.MouseButton1Click:Connect(function()
+				ExtraOpen = not ExtraOpen
+				Refresh()
+			end)
+
+			ExtraBox.FocusLost:Connect(function()
+				ExtraInvalid = not loadstring(ExtraBox.Text)
+
+				-- Linh: one typo in here and the menu won't reopen either
+				if not ExtraInvalid then
+					Extra = string.match(ExtraBox.Text, "%S") and ExtraBox.Text or ""
+					SaveAutoExecute()
 				end
+
+				Refresh()
 			end)
-		end)
 
-		Parts.LiveEnabled = false
-		Parts.LiveUrlEditing = false
-		Parts.LiveEnabledChanged = nil
-		Parts.LiveUrlChanged = nil
+			Parts.OnPaint(function()
+				ExtraControl.Visible = Supported
+				ExtraBlock.Visible = Supported and ExtraOpen
+				ExtraButton.Text = ExtraOpen and "Done" or (Extra == "" and "Add" or "Edit")
+				Parts.PaintField(ExtraStroke, ExtraInvalid)
 
-		Parts.LayoutCard = Parts.Card("Layout", "Window keeps the sidebar. Full uses the whole screen, with tabs across the top and up to three columns.", 10)
-		Parts.LayoutRow = Parts.Row(Parts.LayoutCard, 3, 40, true)
-		Parts.LayoutButtons = {}
+				if not Supported then
+					ExtraBody.Text = "Sorry, your executor doesn't support this one"
+				elseif ExtraInvalid then
+					ExtraBody.Text = "Sorry, this code has a mistake so it isn't saved"
+				elseif Extra ~= "" then
+					ExtraBody.Text = "Yours runs when you switch servers"
+				else
+					ExtraBody.Text = "Runs when you switch servers"
+				end
 
-		Parts.LayoutNames = { "Window", "Full" }
-
-		for index = 1, #Parts.LayoutNames do
-			local Name = Parts.LayoutNames[index]
-			local Button, Stroke = Parts.ChoiceButton(Parts.LayoutRow, Name, index, "layout:" .. Name)
-
-			Parts.LayoutButtons[Name] = {
-				Button = Button,
-				Stroke = Stroke,
-			}
-
-			Button.MouseButton1Click:Connect(function()
-				Theme.SetFullMax(Name == "Full", screenGui)
+				ExtraBody.Visible = true
 			end)
-		end
 
-		Parts.LiveCard = Parts.Card("Live", "Edit these settings from the panel while you are in game. The menu updates when the panel does.", 9)
-		Parts.SyncRow = Parts.Row(Parts.LiveCard, 3, 40)
-
-		Parts.SyncLabel = Instance.new("TextLabel")
-		Parts.SyncLabel.BackgroundTransparency = 1
-		Parts.SyncLabel.FontFace = BodyFace
-		Parts.SyncLabel.Text = "Live Sync"
-		Parts.SyncLabel.TextSize = 16
-		Parts.SyncLabel.TextXAlignment = Enum.TextXAlignment.Left
-		Parts.SyncLabel.Size = UDim2.new(1, 0, 1, 0)
-		Parts.SyncLabel.LayoutOrder = 1
-		Parts.SyncLabel.ZIndex = 10
-		Parts.SyncLabel.Parent = Parts.SyncRow
-		Parts.FlexFill(Parts.SyncLabel)
-
-		Parts.SyncButton = Instance.new("TextButton")
-		Parts.SyncButton.AutoButtonColor = false
-		Parts.SyncButton.FontFace = BodyFace
-		Parts.SyncButton.Text = "Off"
-		Parts.SyncButton.TextSize = 16
-		Parts.SyncButton.Size = UDim2.fromOffset(88, 40)
-		Parts.SyncButton.LayoutOrder = 2
-		Parts.SyncButton.ZIndex = 10
-		Parts.SyncButton.Parent = Parts.SyncRow
-
-		Parts.SyncCorner = Instance.new("UICorner")
-		Parts.SyncCorner.CornerRadius = UDim.new(0, 8)
-		Parts.SyncCorner.Parent = Parts.SyncButton
-
-		Parts.SyncStroke = Instance.new("UIStroke")
-		Parts.SyncStroke.Thickness = 1
-		Parts.SyncStroke.Parent = Parts.SyncButton
-
-		Parts.SyncFlex = Instance.new("UIFlexItem")
-		Parts.SyncFlex.FlexMode = Enum.UIFlexMode.None
-		Parts.SyncFlex.Parent = Parts.SyncButton
-		Parts.RegisterHit(Parts.SyncButton, "live")
-
-		Parts.UrlRow = Parts.Row(Parts.LiveCard, 4, 40)
-
-		Parts.UrlBox = Instance.new("TextBox")
-		Parts.UrlBox.PlaceholderText = "Panel URL"
-		Parts.UrlBox.Text = ""
-		Parts.UrlBox.ClearTextOnFocus = false
-		Parts.UrlBox.FontFace = BodyFace
-		Parts.UrlBox.TextSize = 16
-		Parts.UrlBox.TextXAlignment = Enum.TextXAlignment.Left
-		Parts.UrlBox.Size = UDim2.new(1, 0, 1, 0)
-		Parts.UrlBox.LayoutOrder = 1
-		Parts.UrlBox.ZIndex = 10
-		Parts.UrlBox:SetAttribute("ThemeFixed", true)
-		Parts.UrlBox.Parent = Parts.UrlRow
-
-		Parts.UrlPad = Instance.new("UIPadding")
-		Parts.UrlPad.PaddingLeft = UDim.new(0, 12)
-		Parts.UrlPad.PaddingRight = UDim.new(0, 12)
-		Parts.UrlPad.Parent = Parts.UrlBox
-
-		Parts.UrlCorner = Instance.new("UICorner")
-		Parts.UrlCorner.CornerRadius = UDim.new(0, 8)
-		Parts.UrlCorner.Parent = Parts.UrlBox
-
-		Parts.UrlStroke = Instance.new("UIStroke")
-		Parts.UrlStroke.Thickness = 1
-		Parts.UrlStroke.Parent = Parts.UrlBox
-		Parts.FlexFill(Parts.UrlBox)
-
-		-- first, and across both columns: a loader line is long
-		Parts.AutoExecuteCard = Parts.Card("Auto Execute", "", 0)
-		Parts.AutoExecuteCard.LayoutOrder = -1
-		Parts.AutoExecuteCard.Parent = Parts.Scroll
-		Parts.AutoExecuteHint = Cards[#Cards].Body
-		Parts.AutoExecuteRow = Parts.Row(Parts.AutoExecuteCard, 3, 72)
-
-		Parts.AutoExecuteBox = Parts.UrlBox:Clone()
-		Parts.AutoExecuteBox.PlaceholderText = 'loadstring(game:HttpGet("..."))()'
-		Parts.AutoExecuteBox.MultiLine = true
-		Parts.AutoExecuteBox.TextWrapped = true
-		Parts.AutoExecuteBox.Text = Persist.GetAutoExecute()
-		Parts.AutoExecuteBox.Parent = Parts.AutoExecuteRow
-
-		Parts.CheckAutoExecute = function()
-			Parts.AutoExecuteInvalid = Persist.CanAutoExecute and not loadstring(Parts.AutoExecuteBox.Text)
-		end
-
-		Parts.CheckAutoExecute()
-		Persist.QueueAutoExecute()
-
-		Parts.AutoExecuteBox.FocusLost:Connect(function()
-			Persist.SetAutoExecute(Parts.AutoExecuteBox.Text)
-			Parts.CheckAutoExecute()
-			Refresh()
-		end)
-
-		Parts.Status = Instance.new("TextLabel")
-		Parts.Status.BackgroundTransparency = 1
-		Parts.Status.FontFace = BodyFace
-		Parts.Status.Text = "Live sync is off."
-		Parts.Status.TextSize = 16
-		Parts.Status.TextWrapped = true
-		Parts.Status.TextXAlignment = Enum.TextXAlignment.Left
-		Parts.Status.TextYAlignment = Enum.TextYAlignment.Top
-		Parts.Status.Size = UDim2.new(1, 0, 0, 0)
-		Parts.Status.AutomaticSize = Enum.AutomaticSize.Y
-		Parts.Status.LayoutOrder = 5
-		Parts.Status.ZIndex = 10
-		Parts.Status.Parent = Parts.LiveCard
-
-		Parts.SyncButton.MouseButton1Click:Connect(function()
-			Parts.LiveEnabled = not Parts.LiveEnabled
-			Refresh()
-
-			if Parts.LiveEnabledChanged then
-				Parts.LiveEnabledChanged(Parts.LiveEnabled)
-			end
-		end)
-
-		Parts.UrlBox.Focused:Connect(function()
-			Parts.LiveUrlEditing = true
-		end)
-
-		Parts.UrlBox.FocusLost:Connect(function()
+			Parts.LiveCard = Parts.Card(Page)
+			Parts.LiveCard.Visible = false
+			Parts.LiveEnabled = false
 			Parts.LiveUrlEditing = false
+			Parts.LiveEnabledChanged = nil
+			Parts.LiveUrlChanged = nil
 
-			if Parts.LiveUrlChanged then
-				Parts.LiveUrlChanged(Parts.UrlBox.Text)
-			end
-		end)
+			local LiveControl, LiveBody = Parts.Row(Parts.LiveCard, "Live sync", "Live sync is off", UDim.new(0, 44))
+			Parts.Status = LiveBody
+			Parts.Check(LiveControl, "live", Page, function()
+				return Parts.LiveEnabled
+			end, function(on)
+				Parts.LiveEnabled = on
 
-		Parts.PaintChoice = function(button, stroke, label, selected, hovered, palette, accent)
-			local Well = palette.Window:Lerp(palette.Page, 0.42)
-			local Fill = Well
-			local TextColor = palette.Text:Lerp(palette.Muted, 0.35)
+				if Parts.LiveEnabledChanged then
+					Parts.LiveEnabledChanged(on)
+				end
+			end)
 
-			if selected then
-				Fill = accent:Lerp(Well, 0.9)
-				TextColor = accent:Lerp(palette.Text, 0.5)
-			elseif hovered then
-				Fill = Well:Lerp(palette.Text, 0.06)
-				TextColor = palette.Text
-			end
+			Parts.UrlBox = Parts.Field(Parts.Block(Parts.LiveCard, 36), "Panel URL")
+			Parts.UrlBox.Size = UDim2.fromScale(1, 1)
+			Parts.UrlBox.TextXAlignment = Enum.TextXAlignment.Left
+			Helpers.New("UIPadding", { PaddingLeft = UDim.new(0, 12), PaddingRight = UDim.new(0, 12) }, Parts.UrlBox)
 
-			button.BackgroundColor3 = Fill
-			button.BackgroundTransparency = Theme.Transparency(0.22)
-			button.TextColor3 = TextColor
-			stroke.Transparency = 1
+			Parts.UrlBox.Focused:Connect(function()
+				Parts.LiveUrlEditing = true
+			end)
 
-			if label then
-				label.TextColor3 = TextColor
-			end
+			Parts.UrlBox.FocusLost:Connect(function()
+				Parts.LiveUrlEditing = false
+
+				if Parts.LiveUrlChanged then
+					Parts.LiveUrlChanged(Parts.UrlBox.Text)
+				end
+			end)
 		end
 
 		Refresh = function()
@@ -6107,185 +6759,9 @@ end
 			Parts.Close.BackgroundTransparency = 1
 			Parts.Close.TextColor3 = HoverKey == "close" and Accent or Palette.Text:Lerp(Palette.Muted, 0.35)
 			Parts.CloseStroke.Transparency = 1
-			Parts.HexBox.TextColor3 = Palette.Text
-			Parts.HexBox.BackgroundColor3 = HexInvalid and Color3.fromRGB(92, 46, 52) or Palette.Window:Lerp(Palette.Page, 0.35)
-			Parts.HexBox.BackgroundTransparency = Theme.Transparency(0.22)
-			Parts.HexStroke.Transparency = 1
-			Parts.ApplyHex.BackgroundColor3 = Accent
-			Parts.ApplyHex.BackgroundTransparency = Theme.Transparency(HoverKey == "apply" and 0.12 or 0)
-			Parts.ApplyHex.TextColor3 = Color3.fromRGB(255, 255, 255)
 
-			for index = 1, #Cards do
-				local Entry = Cards[index]
-				Entry.Frame.BackgroundColor3 = Palette.Section
-				Entry.Frame.BackgroundTransparency = Theme.Transparency(Palette.SectionTransparency)
-				Entry.Title.TextColor3 = Palette.Text
-				Entry.Body.TextColor3 = Palette.Text:Lerp(Palette.Muted, 0.45)
-				if Theme.IsGlass() then
-					Entry.Stroke.Color = Color3.new(1, 1, 1)
-					Entry.Stroke.Transparency = 0.92
-				else
-					Entry.Stroke.Color = Palette.SectionStroke
-					Entry.Stroke.Transparency = 0
-				end
-			end
-
-			for index = 1, #Parts.ShortcutsLabels do
-				Parts.ShortcutsLabels[index].TextColor3 = Palette.Text
-			end
-
-			for name, Entry in Parts.ThemeButtons do
-				Parts.PaintChoice(Entry.Button, Entry.Stroke, nil, name == ThemeData.Current.Theme, HoverKey == "theme:" .. name, Palette, Accent)
-			end
-
-			for name, Entry in Parts.PrimaryButtons do
-				Parts.PaintChoice(Entry.Button, Entry.Stroke, Entry.Label, name == ThemeData.Current.Primary, HoverKey == "primary:" .. name, Palette, Accent)
-			end
-
-			for name, Entry in Parts.AccentButtons do
-				Parts.PaintChoice(Entry.Button, Entry.Stroke, Entry.Label, name == ThemeData.Current.Accent, HoverKey == "accent:" .. name, Palette, Accent)
-			end
-
-			for name, Entry in Parts.OpacityButtons do
-				Parts.PaintChoice(Entry.Button, Entry.Stroke, nil, name == ThemeData.Current.Opacity, HoverKey == "opacity:" .. name, Palette, Accent)
-			end
-
-			Parts.BlurLabel.TextColor3 = Palette.Text
-
-			for name, Entry in Parts.BlurButtons do
-				Parts.PaintChoice(Entry.Button, Entry.Stroke, nil, (name == "On") == Theme.GetBlur(), HoverKey == "blur:" .. name, Palette, Accent)
-			end
-
-			for name, Entry in Parts.LayoutButtons do
-				local Selected = (name == "Full") == ThemeData.Current.FullMax
-
-				Parts.PaintChoice(Entry.Button, Entry.Stroke, nil, Selected, HoverKey == "layout:" .. name, Palette, Accent)
-			end
-
-			Parts.NoticeLabel.TextColor3 = Palette.Text
-
-			for name, Entry in Parts.NoticeButtons do
-				local Selected = name == ThemeData.Current.NoticeCorner
-
-				Parts.PaintChoice(Entry.Button, Entry.Stroke, nil, Selected, HoverKey == "notice:" .. name, Palette, Accent)
-				Entry.Dot.BackgroundColor3 = Selected and Accent or Palette.Muted
-				Entry.Dot.BackgroundTransparency = Selected and 0 or 0.45
-
-				if Selected then
-					local Well = Palette.Window:Lerp(Palette.Page, 0.42)
-					Entry.Button.BackgroundColor3 = Accent:Lerp(Well, 0.62)
-				end
-			end
-
-			do
-				local WatermarkOn, WatermarkCorner = Theme.GetWatermark()
-
-				Parts.WatermarkUi.ShowLabel.TextColor3 = Palette.Text
-				Parts.WatermarkUi.SpotLabel.TextColor3 = Palette.Text
-
-				for name, Entry in Parts.WatermarkUi.Show do
-					Parts.PaintChoice(Entry.Button, Entry.Stroke, nil, (name == "On") == WatermarkOn, HoverKey == "watermark:" .. name, Palette, Accent)
-				end
-
-				for name, Entry in Parts.WatermarkUi.Spots do
-					local Selected = WatermarkOn and name == WatermarkCorner
-
-					Parts.PaintChoice(Entry.Button, Entry.Stroke, nil, Selected, HoverKey == "wmspot:" .. name, Palette, Accent)
-					Entry.Dot.BackgroundColor3 = Selected and Accent or Palette.Muted
-					Entry.Dot.BackgroundTransparency = Selected and 0 or 0.45
-
-					if Selected then
-						Entry.Button.BackgroundColor3 = Accent:Lerp(Palette.Window:Lerp(Palette.Page, 0.42), 0.62)
-					end
-				end
-			end
-
-			local ScaleAlpha = (ThemeData.Current.Scale - ThemeData.ScaleMin) / (ThemeData.ScaleMax - ThemeData.ScaleMin)
-
-			Parts.ScaleTrack.BackgroundColor3 = Palette.Control
-			Parts.ScaleTrack.BackgroundTransparency = Theme.Transparency(0.35)
-			Parts.ScaleFill.BackgroundColor3 = Accent
-			Parts.ScaleFill.Size = UDim2.new(ScaleAlpha, 0, 1, 0)
-			Parts.ScaleKnob.BackgroundColor3 = Palette.Text
-			Parts.ScaleKnob.Position = UDim2.new(ScaleAlpha, 0, 0.5, 0)
-			Parts.ScaleBox.TextColor3 = Palette.Text
-			Parts.ScaleBox.BackgroundColor3 = Palette.Window:Lerp(Palette.Page, 0.35)
-			Parts.ScaleBox.BackgroundTransparency = Theme.Transparency(0.22)
-			Parts.ScaleBoxStroke.Color = Palette.SectionStroke
-			Parts.ScaleBoxStroke.Transparency = 0.35
-
-			if not Parts.ScaleEditing then
-				Parts.ScaleBox.Text = tostring(math.floor(ThemeData.Current.Scale * 100 + 0.5)) .. "%"
-			end
-
-			local TransAlpha = math.clamp(ThemeData.Current.Transparency / 100, 0, 1)
-
-			Parts.Trans.Track.BackgroundColor3 = Palette.Control
-			Parts.Trans.Track.BackgroundTransparency = Theme.Transparency(0.35)
-			Parts.Trans.Fill.BackgroundColor3 = Accent
-			Parts.Trans.Fill.Size = UDim2.new(TransAlpha, 0, 1, 0)
-			Parts.Trans.Knob.BackgroundColor3 = Palette.Text
-			Parts.Trans.Knob.Position = UDim2.new(TransAlpha, 0, 0.5, 0)
-			Parts.Trans.Box.TextColor3 = Palette.Text
-			Parts.Trans.Box.BackgroundColor3 = Palette.Window:Lerp(Palette.Page, 0.35)
-			Parts.Trans.Box.BackgroundTransparency = Theme.Transparency(0.22)
-			Parts.Trans.BoxStroke.Color = Palette.SectionStroke
-			Parts.Trans.BoxStroke.Transparency = 0.35
-
-			if not Parts.Trans.Editing then
-				Parts.Trans.Box.Text = tostring(ThemeData.Current.Transparency) .. "%"
-			end
-
-			Parts.AutoLabel.TextColor3 = Palette.Text
-			Parts.SaveNowLabel.TextColor3 = Palette.Text
-			Parts.ResetLabel.TextColor3 = Palette.Text
-			Parts.AutoButton.Text = Persist.AutoSaveOn and "On" or "Off"
-			Parts.PaintChoice(Parts.AutoButton, Parts.AutoStroke, nil, Persist.AutoSaveOn, HoverKey == "autosave", Palette, Accent)
-			Parts.SaveNowButton.BackgroundColor3 = Accent
-			Parts.SaveNowButton.BackgroundTransparency = Theme.Transparency(HoverKey == "savenow" and 0.12 or 0)
-			Parts.SaveNowButton.TextColor3 = Color3.fromRGB(255, 255, 255)
-			Parts.ResetButton.BackgroundColor3 = Accent
-			Parts.ResetButton.BackgroundTransparency = Theme.Transparency(HoverKey == "resetscript" and 0.12 or 0)
-			Parts.ResetButton.TextColor3 = Color3.fromRGB(255, 255, 255)
-			Parts.SaveStatus.TextColor3 = Palette.Text:Lerp(Palette.Muted, 0.45)
-
-			if Parts.ResetNoted then
-				Parts.SaveStatus.Text = "Features are back to default."
-			elseif Parts.SaveNoted then
-				Parts.SaveStatus.Text = "Saved."
-			elseif Persist.AutoSaveOn then
-				Parts.SaveStatus.Text = "Changes write as you edit them."
-			else
-				Parts.SaveStatus.Text = "Changes last until you leave, unless you press Save."
-			end
-
-			Parts.SyncLabel.TextColor3 = Palette.Text
-			Parts.Status.TextColor3 = Palette.Text:Lerp(Palette.Muted, 0.45)
-			Parts.SyncButton.Text = Parts.LiveEnabled and "On" or "Off"
-			Parts.PaintChoice(Parts.SyncButton, Parts.SyncStroke, nil, Parts.LiveEnabled, HoverKey == "live", Palette, Accent)
-
-			for _, Box in { Parts.UrlBox, Parts.AutoExecuteBox } do
-				Box.TextColor3 = Palette.Text
-				Box.PlaceholderColor3 = Palette.Muted
-				Box.BackgroundColor3 = Palette.Window:Lerp(Palette.Page, 0.35)
-				Box.BackgroundTransparency = Theme.Transparency(0.22)
-				Box.UIStroke.Color = Palette.SectionStroke
-				Box.UIStroke.Transparency = 0.35
-			end
-
-			if not Persist.CanAutoExecute then
-				Parts.AutoExecuteHint.Text = "This executor cannot queue code for a teleport, so nothing runs from here."
-			elseif Parts.AutoExecuteInvalid then
-				Parts.AutoExecuteHint.Text = "This is not valid Lua, so it will not run."
-				Parts.AutoExecuteBox.BackgroundColor3 = Color3.fromRGB(92, 46, 52)
-			else
-				Parts.AutoExecuteHint.Text = "Runs this code again after you hop servers or rejoin. Clear the box to stop."
-			end
-
-			-- not while the user is typing in it: every hover change runs Refresh, and Apply would
-			-- then read back the old color instead of the one just typed
-			if ThemeData.Current.Accent == "Custom" and ThemeData.Current.Custom and not Parts.HexBox:IsFocused() then
-				Parts.HexBox.Text = Persist.ColorRgb.FormatHex(ThemeData.Current.Custom)
+			for index = 1, #Parts.Painters do
+				Parts.Painters[index](Palette, Accent)
 			end
 		end
 
@@ -6299,6 +6775,11 @@ end
 		Parts.SyncHover = function(x, y)
 			local Next = nil
 
+			-- Linh: don't lock this on touch, phones scroll the page from here
+			if not Parts.Drag then
+				Parts.Scroll.ScrollingEnabled = UserInputService:GetLastInputType() == Enum.UserInputType.Touch or not Parts.OverThemes(x, y)
+			end
+
 			if Parts.Panel.Visible then
 				local BestArea = math.huge
 
@@ -6306,11 +6787,11 @@ end
 					local Hit = Parts.HitTargets[index]
 					local Gui = Hit.Gui
 
-					if not Gui.Visible then
+					if not Gui.Visible or (Hit.Page and not Hit.Page.Visible) then
 						continue
 					end
 
-					if Gui:IsDescendantOf(Parts.Scroll) and not Parts.Contains(Parts.Scroll, x, y) then
+					if Gui:IsDescendantOf(Hit.Clip) and not Parts.Contains(Hit.Clip, x, y) then
 						continue
 					end
 
@@ -6347,6 +6828,11 @@ end
 		end
 
 		Parts.HoverInput = Runtime.TrackInterfaceConnection(UserInputService.InputChanged:Connect(function(input)
+			if input.UserInputType == Enum.UserInputType.MouseWheel then
+				Parts.Wheel(input.Position.Z)
+				return
+			end
+
 			if input.UserInputType ~= Enum.UserInputType.MouseMovement and input.UserInputType ~= Enum.UserInputType.Touch then
 				return
 			end
@@ -6355,101 +6841,42 @@ end
 			Parts.PointerY = input.Position.Y
 			Parts.SyncHover(Parts.PointerX, Parts.PointerY)
 
-			if Parts.Trans.Dragging then
-				Theme.SetTransparency(Parts.Trans.PercentFromX(input.Position.X), false)
-				Refresh()
+			if Parts.Drag then
+				Parts.Drag.Move(input.Position)
 			end
 
-			if not Parts.ScaleDragging then
-				return
-			end
+			for index = 1, #Parts.Sliders do
+				local Slider = Parts.Sliders[index]
 
-			Theme.SetScale(Parts.ScalePercentFromX(input.Position.X) / 100, false)
-			Refresh()
-		end))
-
-		Parts.ScaleEndInput = Runtime.TrackInterfaceConnection(UserInputService.InputEnded:Connect(function(input)
-			if input.UserInputType ~= Enum.UserInputType.MouseButton1 and input.UserInputType ~= Enum.UserInputType.Touch then
-				return
-			end
-
-			if Parts.ScaleDragging then
-				Parts.ScaleDragging = false
-				Parts.ScaleDragTrack = nil
-				-- written once on release, not on every step of the drag
-				Theme.SetScale(Theme.GetScale())
-			end
-
-			if Parts.Trans.Dragging then
-				Parts.Trans.Dragging = false
-				-- saved, and every control repainted, once on release
-				Theme.SetTransparency(Theme.GetTransparency(), true, screenGui)
+				if Slider.Dragging then
+					Slider.Preview(Slider.PercentFromX(input.Position.X))
+					Refresh()
+				end
 			end
 		end))
 
-		Parts.ScaleHit.InputBegan:Connect(function(input)
+		Parts.SliderEndInput = Runtime.TrackInterfaceConnection(UserInputService.InputEnded:Connect(function(input)
 			if input.UserInputType ~= Enum.UserInputType.MouseButton1 and input.UserInputType ~= Enum.UserInputType.Touch then
 				return
 			end
 
-			Parts.ScaleDragging = true
-			Parts.ScaleDragTrack = {
-				Left = Parts.ScaleTrack.AbsolutePosition.X,
-				Width = Parts.ScaleTrack.AbsoluteSize.X,
-			}
-			Theme.SetScale(Parts.ScalePercentFromX(input.Position.X) / 100, false)
-			Refresh()
-		end)
-
-		Parts.ScaleBox.Focused:Connect(function()
-			Parts.ScaleEditing = true
-			Parts.ScaleBox.Text = tostring(math.floor(ThemeData.Current.Scale * 100 + 0.5))
-			Parts.ScaleBox.CursorPosition = #Parts.ScaleBox.Text + 1
-		end)
-
-		Parts.ScaleBox.FocusLost:Connect(function()
-			Parts.ScaleEditing = false
-
-			local Number = tonumber((Parts.ScaleBox.Text:gsub("[^%d%.]", "")))
-
-			if Number then
-				Theme.SetScale(Number / 100)
+			if Parts.Drag then
+				Parts.Drag.Drop()
 			end
 
-			Refresh()
-		end)
+			for index = 1, #Parts.Sliders do
+				local Slider = Parts.Sliders[index]
 
-		Parts.Trans.Hit.InputBegan:Connect(function(input)
-			if input.UserInputType ~= Enum.UserInputType.MouseButton1 and input.UserInputType ~= Enum.UserInputType.Touch then
-				return
+				if Slider.Dragging then
+					Slider.Dragging = false
+					Slider.Commit(Slider.Get())
+				end
 			end
-
-			Parts.Trans.Dragging = true
-			Theme.SetTransparency(Parts.Trans.PercentFromX(input.Position.X), false)
-			Refresh()
-		end)
-
-		Parts.Trans.Box.Focused:Connect(function()
-			Parts.Trans.Editing = true
-			Parts.Trans.Box.Text = tostring(Theme.GetTransparency())
-			Parts.Trans.Box.CursorPosition = #Parts.Trans.Box.Text + 1
-		end)
-
-		Parts.Trans.Box.FocusLost:Connect(function()
-			Parts.Trans.Editing = false
-
-			local Number = tonumber((Parts.Trans.Box.Text:gsub("[^%d%.]", "")))
-
-			if Number then
-				Theme.SetTransparency(Number, true, screenGui)
-			end
-
-			Refresh()
-		end)
+		end))
 
 		Parts.Panel.Destroying:Connect(function()
 			Parts.HoverInput:Disconnect()
-			Parts.ScaleEndInput:Disconnect()
+			Parts.SliderEndInput:Disconnect()
 		end)
 
 		Parts.Scroll:GetPropertyChangedSignal("CanvasPosition"):Connect(Parts.ResyncHover)
@@ -6458,27 +6885,11 @@ end
 			Parts.ResyncHover()
 
 			if not Parts.Panel.Visible then
+				Library.CloseOpenMiniDropdown()
 				return
 			end
 
 			task.defer(Parts.ResyncHover)
-		end)
-
-		Parts.ApplyHex.MouseButton1Click:Connect(function()
-			local Color = Persist.ColorRgb.ParseHex(Parts.HexBox.Text)
-
-			if not Color then
-				HexInvalid = true
-				Refresh()
-				task.delay(0.7, function()
-					HexInvalid = false
-					Refresh()
-				end)
-				return
-			end
-
-			HexInvalid = false
-			Theme.SetCustomAccent(Color, screenGui)
 		end)
 
 		Parts.Close.MouseButton1Click:Connect(function()
@@ -6507,6 +6918,7 @@ end
 		end)
 
 		Parts.StopRefreshTheme = Theme.Listen(Refresh)
+		Parts.Content:GetPropertyChangedSignal("AbsoluteSize"):Connect(Parts.LayoutPanel)
 		Parts.Panel.Destroying:Connect(Parts.StopRefreshTheme)
 		Refresh()
 
@@ -6552,9 +6964,11 @@ end
 				end,
 				OnEnabled = function(callback)
 					Parts.LiveEnabledChanged = callback
+					Parts.LiveCard.Visible = true
 				end,
 				OnUrl = function(callback)
 					Parts.LiveUrlChanged = callback
+					Parts.LiveCard.Visible = true
 				end,
 			},
 		}
@@ -6577,6 +6991,8 @@ end
 
 		return 1
 	end
+
+	Helpers.LayoutScale = LayoutScale
 
 	local LayoutOffset = function(gui, pixels)
 		return pixels / LayoutScale(gui)
@@ -6815,7 +7231,7 @@ end
 		label.FontSize = Enum.FontSize.Size14
 		label.Text = text
 		label.RichText = true
-		label.TextColor3 = Color3.fromRGB(255, 255, 255)
+		label.TextColor3 = Theme.Ink(Color3.fromRGB(255, 255, 255))
 		label.TextScaled = false
 		label.TextSize = Rows.ActionRowTitleTextSize
 		label.TextWrap = false
@@ -6865,7 +7281,7 @@ end
 				Description.TextXAlignment = Enum.TextXAlignment.Left
 				Description.TextYAlignment = Enum.TextYAlignment.Center
 				Description.TextTruncate = Enum.TextTruncate.AtEnd
-				Description.TextColor3 = Color3.fromRGB(255, 235, 235)
+				Description.TextColor3 = Theme.Ink(Color3.fromRGB(255, 235, 235))
 				Description.TextTransparency = 0.60
 				Description.ZIndex = titleLabel.ZIndex
 				Description.Parent = row
@@ -6882,7 +7298,7 @@ end
 				end)
 
 				row.Destroying:Connect(Theme.Listen(function()
-					Description.TextColor3 = Color3.fromRGB(255, 235, 235)
+					Description.TextColor3 = Theme.Ink(Color3.fromRGB(255, 235, 235))
 					Description.TextTransparency = 0.60
 				end))
 			end
@@ -7005,7 +7421,7 @@ end
 		Badge.Name = "Badge"
 		Badge.AutomaticSize = Enum.AutomaticSize.XY
 		Badge.AnchorPoint = IsToggleHost and Vector2.new(1, 0.5) or Vector2.new(0.5, 0.5)
-		Badge.BackgroundColor3 = Color3.new(1, 1, 1)
+		Badge.BackgroundColor3 = Theme.Ink(Color3.new(1, 1, 1))
 		Badge.BackgroundTransparency = 0.94
 		Badge.BorderSizePixel = 0
 		Badge.Position = IsToggleHost and UDim2.new(1, -(Rows.ActionRowTitleRightInset + Rows.ActionRowToggleControlWidth + 10), 0.5, 0) or UDim2.fromScale(0.5, 0.5)
@@ -7017,7 +7433,7 @@ end
 		BadgeCorner.Parent = Badge
 
 		local BadgeStroke = Instance.new("UIStroke")
-		BadgeStroke.Color = Color3.new(1, 1, 1)
+		BadgeStroke.Color = Theme.Ink(Color3.new(1, 1, 1))
 		BadgeStroke.Thickness = 1
 		BadgeStroke.Transparency = 0.92
 		BadgeStroke.Parent = Badge
@@ -7119,9 +7535,9 @@ end
 
 			Veil.BackgroundColor3 = Palette.Control
 			if Theme.IsGlass() then
-				Badge.BackgroundColor3 = Color3.new(1, 1, 1)
+				Badge.BackgroundColor3 = Theme.Ink(Color3.new(1, 1, 1))
 				Badge.BackgroundTransparency = 0.94
-				BadgeStroke.Color = Color3.new(1, 1, 1)
+				BadgeStroke.Color = Theme.Ink(Color3.new(1, 1, 1))
 				BadgeStroke.Transparency = 0.92
 			else
 				Badge.BackgroundColor3 = Palette.Popover or Palette.Section
@@ -7129,11 +7545,11 @@ end
 				BadgeStroke.Color = Palette.SectionStroke
 				BadgeStroke.Transparency = 0.5
 			end
-			ShackleStroke.Color = Color3.fromRGB(255, 235, 235)
+			ShackleStroke.Color = Theme.Ink(Color3.fromRGB(255, 235, 235))
 			ShackleStroke.Transparency = 0.25
-			Body.BackgroundColor3 = Color3.fromRGB(255, 235, 235)
+			Body.BackgroundColor3 = Theme.Ink(Color3.fromRGB(255, 235, 235))
 			Body.BackgroundTransparency = 0.25
-			ReasonLabel.TextColor3 = Color3.fromRGB(255, 235, 235)
+			ReasonLabel.TextColor3 = Theme.Ink(Color3.fromRGB(255, 235, 235))
 			ReasonLabel.TextTransparency = 0.32
 		end
 
@@ -7358,7 +7774,6 @@ end
 		}
 	end
 
-	local Library = {}
 	Library.__index = Library
 	Library.OnWindowVisibilityChanged = Rows.CreateSignal()
 
@@ -7371,11 +7786,31 @@ end
 	end
 
 	local AccentSecond = function()
-		return AccentColor():Lerp(Color3.fromRGB(255, 196, 107), 0.42)
+		local End = Theme.GetPalette().AccentEnd
+
+		return End and AccentColor():Lerp(End, 0.42) or AccentColor():Lerp(Color3.new(1, 1, 1), 0.18)
+	end
+
+	Helpers.Fade = function(color)
+		local End = Theme.GetPalette().AccentEnd
+
+		return End and ColorSequence.new(color, color:Lerp(End, 0.42)) or ColorSequence.new(color)
 	end
 
 	local AccentGradient = function()
-		return ColorSequence.new(AccentColor(), AccentSecond())
+		return Helpers.Fade(AccentColor())
+	end
+
+	Helpers.AccentGradient = AccentGradient
+
+	Helpers.PaintOnAccent = function(item, property)
+		local Paint = function()
+			item[property] = Theme.OnAccent()
+		end
+
+		Paint()
+		item:SetAttribute("ThemeFixed", true)
+		item.Destroying:Connect(Theme.Listen(Paint))
 	end
 
 	-- Acrylic (2026-12-15): blurs the 3D world behind a window, like the mockup's backdrop blur.
@@ -7680,6 +8115,7 @@ end
 			-- the window's own fade instead of on a timer of its own that lagged behind.
 			local Follow = gui:IsA("CanvasGroup")
 			local Plates = {}
+			local MoveParts, MoveOffsets, MoveTargets = {}, {}, {}
 			local Wanted = false
 			local Bound = false
 			local Dead = false
@@ -7808,12 +8244,30 @@ end
 				return Tilt ~= 0 and Tilt or GlintTilt
 			end
 
+			local MovePlates = function(cf)
+				for index = 1, #MoveParts do
+					MoveTargets[index] = cf * MoveOffsets[index]
+				end
+
+				workspace:BulkMoveTo(MoveParts, MoveTargets, Enum.BulkMoveMode.FireCFrameChanged)
+			end
+
+			local AnyPlateDead = function()
+				for index = 1, #MoveParts do
+					if Plates[index].Dead then
+						return true
+					end
+				end
+
+				return false
+			end
+
 			-- One plate per screen rectangle, a hair in front of the camera. Tilted plates are cut
 			-- into strips: each strip's corners sit on the rays through its screen corners, so up
 			-- close a tilted strip still covers exactly its rectangle.
 			-- On a board the rectangles are gui pixels on the part, and the rays go through the part.
 			local PlaceRects = function(camera, rects, tilt, board)
-				local Cf = board and board.Frame or camera.CFrame
+				local Cf = board and board.Frame or CFrame.identity
 				local Slice = StripHeight * (board and board.Zoom or 1)
 				local Right = Cf.XVector
 				local Normal = tilt == 0 and Cf.ZVector or (Cf * CFrame.Angles(tilt, 0, 0)).ZVector
@@ -7821,10 +8275,15 @@ end
 				local Count = 0
 
 				-- where the ray through x, y starts, and its direction
-				local RayAt = board and board.RayAt or function(x, y)
-					local Ray = camera:ViewportPointToRay(x, y)
+				local View = camera.ViewportSize
+				local Tall = math.tan(math.rad(camera.FieldOfView) / 2)
+				local Wide = Tall * View.X / View.Y
+				local Near = camera.NearPlaneZ
 
-					return Ray.Origin, Ray.Direction
+				local RayAt = board and board.RayAt or function(x, y)
+					local Direction = Vector3.new((x / View.X * 2 - 1) * Wide, (1 - y / View.Y * 2) * Tall, -1)
+
+					return Direction * -Near, Direction.Unit
 				end
 
 				local Hit = function(x, y, origin)
@@ -7878,7 +8337,8 @@ end
 
 							local Scale = Vector3.new(math.abs((PRight - PLeft):Dot(Right)), math.abs((PTop - PBottom):Dot(Up)), 0)
 
-							Plate.Part.CFrame = CFrame.fromMatrix((PTop + PBottom) * 0.5, Right, Up, Normal)
+							MoveParts[Count] = Plate.Part
+							MoveOffsets[Count] = CFrame.fromMatrix((PTop + PBottom) * 0.5, Right, Up, Normal)
 
 							-- a moving camera moves the plates and keeps their size
 							if not Plate.Scale or not Plate.Scale:FuzzyEq(Scale, 0.000001) then
@@ -7897,7 +8357,11 @@ end
 					if not Plates[index].Dead then
 						Plates[index].Part.Parent = nil
 					end
+
+					MoveParts[index], MoveOffsets[index], MoveTargets[index] = nil, nil, nil
 				end
+
+				MovePlates(board and CFrame.identity or camera.CFrame)
 			end
 
 			local Render = function()
@@ -7985,8 +8449,16 @@ end
 				local Frame = Board and Board.Frame
 				local NextTilt = ChooseTilt(Camera, Board and Board.Pos or Pos, Board and Board.Size or Size, Lighting:GetSunDirection(), Lighting:GetMoonDirection())
 
-				if NextTilt == LastTilt and Cf == LastCf and Pos == LastPos and Size == LastSize and View == LastView and Fov == LastFov and Radius == LastRadius and Frame == LastBoard and First and First.Part.Parent == Camera then
-					return
+				if NextTilt == LastTilt and Pos == LastPos and Size == LastSize and View == LastView and Fov == LastFov and Radius == LastRadius and Frame == LastBoard and First and First.Part.Parent == Camera then
+					if Cf == LastCf then
+						return
+					end
+
+					if not Board and not AnyPlateDead() then
+						LastCf = Cf
+						MovePlates(Cf)
+						return
+					end
 				end
 
 				Tilt = NextTilt
@@ -8030,6 +8502,9 @@ end
 				end
 
 				table.clear(Plates)
+				table.clear(MoveParts)
+				table.clear(MoveOffsets)
+				table.clear(MoveTargets)
 			end
 
 			local StopImmediately = function()
@@ -8151,7 +8626,7 @@ end
 	end
 
 	Helpers.TabWash = function()
-		return Theme.GetPalette().Page:Lerp(Color3.new(1, 1, 1), 0.78)
+		return Theme.GetPalette().Page:Lerp(Theme.Ink(Color3.new(1, 1, 1)), 0.78)
 	end
 
 	-- Theme.Listen tied to a node: the listener is removed when the node is destroyed (Library.Destroy
@@ -8250,7 +8725,7 @@ end
 					References["Frame_13"].Visible = false
 					References["Frame_13"].Parent = References["Notifications"] -- StarterGui.ScreenGui.Notifications.Frame
 					do
-						References["UIStroke_17"].Color = Color3.fromRGB(255, 255, 255)
+						References["UIStroke_17"].Color = Theme.Ink(Color3.fromRGB(255, 255, 255))
 						References["UIStroke_17"].Transparency = 0.5
 						References["UIStroke_17"].Parent = References["Frame_13"] -- StarterGui.ScreenGui.Notifications.Frame.UIStroke
 						do
@@ -8284,7 +8759,7 @@ end
 						References["TextLabel_15"].FontSize = Enum.FontSize.Size14
 						References["TextLabel_15"].LineHeight = 1.25
 						References["TextLabel_15"].Text = "      dont think we found the pet, maybe its somewhere else?"
-						References["TextLabel_15"].TextColor3 = Color3.fromRGB(243.00000071525574, 245.00000059604645, 247.00000047683716)
+						References["TextLabel_15"].TextColor3 = Theme.Ink(Color3.fromRGB(243.00000071525574, 245.00000059604645, 247.00000047683716))
 						References["TextLabel_15"].TextSize = 14
 						References["TextLabel_15"].TextStrokeColor3 = Color3.fromRGB(255, 255, 255)
 						References["TextLabel_15"].TextWrap = true
@@ -8357,7 +8832,7 @@ end
 							References["BrandText"].FontSize = Enum.FontSize.Size18
 							References["BrandText"].Text = config.BrandText or "NATIVE"
 							References["BrandText"].RichText = true
-							References["BrandText"].TextColor3 = Color3.fromRGB(243.00000071525574, 245.00000059604645, 247.00000047683716)
+							References["BrandText"].TextColor3 = Theme.Ink(Color3.fromRGB(243.00000071525574, 245.00000059604645, 247.00000047683716))
 							References["BrandText"].TextScaled = true
 							References["BrandText"].TextSize = 16
 							References["BrandText"].TextStrokeColor3 = Color3.fromRGB(255, 255, 255)
@@ -8397,7 +8872,7 @@ end
 							References["VersionText"].FontSize = Enum.FontSize.Size18
 							References["VersionText"].Text = config.VersionText or "v1.0.0"
 							References["VersionText"].RichText = true
-							References["VersionText"].TextColor3 = Color3.fromRGB(243.00000071525574, 245.00000059604645, 247.00000047683716)
+							References["VersionText"].TextColor3 = Theme.Ink(Color3.fromRGB(243.00000071525574, 245.00000059604645, 247.00000047683716))
 							References["VersionText"].TextScaled = true
 							References["VersionText"].TextSize = 16
 							References["VersionText"].TextStrokeColor3 = Color3.fromRGB(255, 255, 255)
@@ -8418,7 +8893,7 @@ end
 						do
 							References["ImageLabel_14"].ImageContent = Content.fromUri(MenuIcons.Brand)
 							References["ImageLabel_14"].ImageTransparency = 0
-							References["ImageLabel_14"].ImageColor3 = Color3.fromRGB(255, 255, 255)
+							References["ImageLabel_14"].ImageColor3 = Theme.Ink(Color3.fromRGB(255, 255, 255))
 							References["ImageLabel_14"].AnchorPoint = Vector2.new(0, 0.5)
 							References["ImageLabel_14"].BackgroundColor3 = Color3.fromRGB(255, 255, 255)
 							References["ImageLabel_14"].BackgroundTransparency = 1
@@ -8460,7 +8935,7 @@ end
 								References["TextBox"].PlaceholderColor3 = Theme.GetPalette().Muted
 								References["TextBox"].PlaceholderText = "Search..."
 								References["TextBox"].Text = ""
-								References["TextBox"].TextColor3 = Color3.fromRGB(255, 255, 255)
+								References["TextBox"].TextColor3 = Theme.Ink(Color3.fromRGB(255, 255, 255))
 								References["TextBox"].TextScaled = false
 								References["TextBox"].TextSize = 14
 								References["TextBox"].TextWrap = false
@@ -8633,7 +9108,7 @@ end
 								References["SettingsLabel"].TextSize = 16
 								References["SettingsLabel"].TextScaled = true
 								References["SettingsLabel"].TextXAlignment = Enum.TextXAlignment.Left
-								References["SettingsLabel"].TextColor3 = Color3.fromRGB(243, 245, 247)
+								References["SettingsLabel"].TextColor3 = Theme.Ink(Color3.fromRGB(243, 245, 247))
 								References["SettingsLabel"].AnchorPoint = Vector2.new(0, 0.5)
 								References["SettingsLabel"].Position = UDim2.new(0, 42, 0.5, 0)
 								References["SettingsLabel"].Size = UDim2.new(0.8, -16, 0, 16)
@@ -8673,7 +9148,7 @@ end
 						-- not Always: a touch overscroll left a gap above the sections, on the next tab too
 						References["ScrollingFrame_2"].ElasticBehavior = Enum.ElasticBehavior.Never
 						References["ScrollingFrame_2"].ScrollBarThickness = 3
-						References["ScrollingFrame_2"].ScrollBarImageColor3 = Color3.fromRGB(255, 255, 255)
+						References["ScrollingFrame_2"].ScrollBarImageColor3 = Theme.Ink(Color3.fromRGB(255, 255, 255))
 						References["ScrollingFrame_2"].ScrollBarImageTransparency = 0.86
 						References["ScrollingFrame_2"].ScrollingDirection = Enum.ScrollingDirection.Y
 						References["ScrollingFrame_2"].VerticalScrollBarInset = Enum.ScrollBarInset.Always
@@ -8735,7 +9210,7 @@ end
 				end
 				do
 					References["UIStroke_16"].BorderStrokePosition = Enum.BorderStrokePosition.Inner
-					References["UIStroke_16"].Color = Color3.fromRGB(255, 255, 255)
+					References["UIStroke_16"].Color = Theme.Ink(Color3.fromRGB(255, 255, 255))
 					References["UIStroke_16"].Thickness = 1
 					References["UIStroke_16"].Transparency = 0.82
 					References["UIStroke_16"].Parent = References["FloatingMaximize"] -- StarterGui.ScreenGui.FloatingMaximize.UIStroke
@@ -8810,7 +9285,7 @@ end
 				local Line = Instance.new("Frame")
 				Line.Active = false
 				Line.BorderSizePixel = 0
-				Line.BackgroundColor3 = Color3.new(1, 1, 1)
+				Line.BackgroundColor3 = Theme.Ink(Color3.new(1, 1, 1))
 				Line.BackgroundTransparency = 0.72
 				Line.AnchorPoint = Vector2.new(0.5, 0.5)
 				Line.Rotation = -45
@@ -8835,7 +9310,7 @@ end
 				Grip.Visible = UserInputService.MouseEnabled and not Theme.IsFullMax()
 
 				for index = 1, #GripLines do
-					GripLines[index].BackgroundColor3 = GripDrag and AccentColor() or Color3.new(1, 1, 1)
+					GripLines[index].BackgroundColor3 = GripDrag and AccentColor() or Theme.Ink(Color3.new(1, 1, 1))
 					SmoothTween(GripLines[index], EaseFast, {
 						BackgroundTransparency = (GripDrag and 0.1) or (GripHover and 0.38) or 0.72,
 					})
@@ -9119,7 +9594,7 @@ end
 		Status.TipMark.FontFace = TitleFace
 		Status.TipMark.Size = UDim2.fromScale(1, 1)
 		Status.TipMark.Text = "!"
-		Status.TipMark.TextColor3 = Color3.fromRGB(243, 245, 247)
+		Status.TipMark.TextColor3 = Theme.Ink(Color3.fromRGB(243, 245, 247))
 		Status.TipMark.TextSize = 12
 		Status.TipMark.Parent = Status.TipIcon
 
@@ -9333,7 +9808,7 @@ end
 		Status.VersionLabel.TextSize = 13
 		Status.VersionLabel.TextXAlignment = Enum.TextXAlignment.Left
 		Status.VersionLabel.TextTruncate = Enum.TextTruncate.AtEnd
-		Status.VersionLabel.TextColor3 = Color3.fromRGB(243, 245, 247)
+		Status.VersionLabel.TextColor3 = Theme.Ink(Color3.fromRGB(243, 245, 247))
 		Status.VersionLabel.Parent = Status.VersionPill
 
 		Status.VersionLimit = Instance.new("UISizeConstraint")
@@ -9354,8 +9829,9 @@ end
 		Status.PingLabel.Parent = Status.CenterCluster
 
 		Status.FitStatus = function()
-			local Width = Status.StatusBar.AbsoluteSize.X
-			local CenterWidth = Status.CenterCluster.AbsoluteSize.X
+			local Scale = Helpers.LayoutScale(Status.StatusBar)
+			local Width = Status.StatusBar.AbsoluteSize.X / Scale
+			local CenterWidth = Status.CenterCluster.AbsoluteSize.X / Scale
 
 			if CenterWidth < 1 then
 				CenterWidth = 150
@@ -9423,7 +9899,7 @@ end
 		Status.OverlayLabel.TextTruncate = Enum.TextTruncate.None
 		Status.OverlayLabel.TextXAlignment = Enum.TextXAlignment.Left
 		Status.OverlayLabel.TextYAlignment = Enum.TextYAlignment.Top
-		Status.OverlayLabel.TextColor3 = Color3.fromRGB(243, 245, 247)
+		Status.OverlayLabel.TextColor3 = Theme.Ink(Color3.fromRGB(243, 245, 247))
 		Status.OverlayLabel.AutomaticSize = Enum.AutomaticSize.Y
 		Status.OverlayLabel.Size = UDim2.fromOffset(16, 0)
 		Status.OverlayLabel.ZIndex = 41
@@ -9703,7 +10179,7 @@ end
 		Look.OutlineStroke = Instance.new("UIStroke")
 		Look.OutlineStroke.Name = "OutlineSweep"
 		Look.OutlineStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
-		Look.OutlineStroke.Color = Color3.new(1, 1, 1)
+		Look.OutlineStroke.Color = Theme.Ink(Color3.new(1, 1, 1))
 		Look.OutlineStroke.Thickness = 1.6
 		Look.OutlineStroke.Transparency = 1
 		Look.OutlineStroke.Parent = Look.OutlineReveal
@@ -9970,7 +10446,7 @@ end
 		Look.WindowStroke = Instance.new("UIStroke")
 		Look.WindowStroke.Name = "SkinStroke"
 		Look.WindowStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
-		Look.WindowStroke.Color = Color3.new(1, 1, 1)
+		Look.WindowStroke.Color = Theme.Ink(Color3.new(1, 1, 1))
 		Look.WindowStroke.Transparency = 0.90
 		Look.WindowStroke.Thickness = 1
 		Look.WindowStroke.Parent = Canvas
@@ -10010,7 +10486,7 @@ end
 		Look.TopSheen = Instance.new("Frame")
 		Look.TopSheen.Name = "SkinTopSheen"
 		Look.TopSheen.Active = false
-		Look.TopSheen.BackgroundColor3 = Color3.new(1, 1, 1)
+		Look.TopSheen.BackgroundColor3 = Theme.Ink(Color3.new(1, 1, 1))
 		Look.TopSheen.BackgroundTransparency = 0.93
 		Look.TopSheen.BorderSizePixel = 0
 		Look.TopSheen.Position = UDim2.fromOffset(0, 0)
@@ -10021,7 +10497,7 @@ end
 		Look.NavLine = Instance.new("Frame")
 		Look.NavLine.Name = "SkinDivider"
 		Look.NavLine.Active = false
-		Look.NavLine.BackgroundColor3 = Color3.new(1, 1, 1)
+		Look.NavLine.BackgroundColor3 = Theme.Ink(Color3.new(1, 1, 1))
 		Look.NavLine.BackgroundTransparency = 0.92
 		Look.NavLine.BorderSizePixel = 0
 		Look.NavLine.Size = UDim2.new(0, 1, 1, 0)
@@ -10057,7 +10533,7 @@ end
 		Look.Logo.Position = UDim2.fromScale(0.5, 0.5)
 		Look.Logo.SizeConstraint = Enum.SizeConstraint.RelativeXY
 		Look.Logo.Size = UDim2.fromOffset(18, 18)
-		Look.Logo.ImageColor3 = Color3.new(1, 1, 1)
+		Helpers.PaintOnAccent(Look.Logo, "ImageColor3")
 		Look.Logo.ZIndex = 3
 
 		Look.SkinBrandText = References["BrandText"]
@@ -10187,7 +10663,7 @@ end
 			local Button = Instance.new("ImageButton")
 			Button.Name = name
 			Button.AutoButtonColor = false
-			Button.BackgroundColor3 = Color3.new(1, 1, 1)
+			Button.BackgroundColor3 = Theme.Ink(Color3.new(1, 1, 1))
 			Button.BackgroundTransparency = 1
 			Button.BorderSizePixel = 0
 			Button.Image = ""
@@ -10249,7 +10725,7 @@ end
 
 			for index = 1, #Look.TopButtons do
 				local Entry = Look.TopButtons[index]
-				local Color = Entry.Hover and Palette.Text or Color3.fromRGB(255, 240, 240)
+				local Color = Entry.Hover and Palette.Text or Theme.Ink(Color3.fromRGB(255, 240, 240))
 				local Trans = Entry.Hover and 0 or 0.38
 
 				SmoothTween(Entry.Button, EaseFast, {
@@ -10498,15 +10974,15 @@ end
 				Canvas.BackgroundTransparency = 1
 			end
 
-			Look.UpdateTopLeftGlow(Accent, Glass, Palette.GlowAlpha or 0.44)
-			Look.UpdateBottomRightGlow(Second, Glass, Palette.GlowSecondAlpha or 0.14)
+			Look.UpdateTopLeftGlow(Accent, Glass, Palette.GlowAlpha)
+			Look.UpdateBottomRightGlow(Second, Glass, Palette.GlowSecondAlpha or 0)
 			Look.SyncBlur()
 
-			Look.MarkGradient.Color = ColorSequence.new(Accent, Second)
-			Look.SettingsGradient.Color = ColorSequence.new(Accent, Second)
+			Look.MarkGradient.Color = AccentGradient()
+			Look.SettingsGradient.Color = AccentGradient()
 
 			Look.SkinBrandText.TextColor3 = Palette.Text
-			Look.SkinVersionText.TextColor3 = Color3.fromRGB(255, 235, 235)
+			Look.SkinVersionText.TextColor3 = Theme.Ink(Color3.fromRGB(255, 235, 235))
 			Look.SkinVersionText.TextTransparency = 0.62
 			Look.SkinVersionText.Visible = not Full
 			Look.PageTitle.TextColor3 = Palette.Text
@@ -10550,9 +11026,9 @@ end
 				References["UIPadding_2"].PaddingRight = UDim.new(0, 8)
 			end
 
-			References["TextBoxFrame"].BackgroundColor3 = Color3.new(1, 1, 1)
+			References["TextBoxFrame"].BackgroundColor3 = Theme.Ink(Color3.new(1, 1, 1))
 			References["TextBoxFrame"].BackgroundTransparency = 0.94
-			References["UIStroke_2"].Color = Color3.new(1, 1, 1)
+			References["UIStroke_2"].Color = Theme.Ink(Color3.new(1, 1, 1))
 			References["UIStroke_2"].Transparency = 0.92
 			References["UIStroke_2"].Thickness = 1
 			References["TextBox"].TextColor3 = Palette.Text
@@ -10564,9 +11040,9 @@ end
 			-- tween, so the chip and its logo flipped between bright and dark red.
 			References["FloatingMaximize"].BackgroundColor3 = Palette.Chip
 			References["FloatingMaximize"].BackgroundTransparency = 0
-			References["UIStroke_16"].Color = Color3.new(1, 1, 1)
+			References["UIStroke_16"].Color = Theme.Ink(Color3.new(1, 1, 1))
 			References["UIStroke_16"].Transparency = 0.86
-			References["ImageLabel_13"].ImageColor3 = Color3.fromRGB(255, 240, 240)
+			References["ImageLabel_13"].ImageColor3 = Theme.Ink(Color3.fromRGB(255, 240, 240))
 			Look.ChipGradient.Enabled = false
 		end
 
@@ -10724,7 +11200,7 @@ end
 			References["Navigation"].BackgroundTransparency = 1
 			References["Page"].Size = UDim2.new(1, 0, 1, -116)
 			References["Page"].BackgroundTransparency = 1
-			Shell.DesignHost.Size = UDim2.fromScale(1, 1)
+			Shell.DesignHost.Size = UDim2.fromScale(1 / Theme.AppliedScale(), 1 / Theme.AppliedScale())
 			References["UICorner"].CornerRadius = UDim.new(0, 0)
 
 			Shell.BodyPad.PaddingTop = UDim.new(0, 12)
@@ -11274,7 +11750,7 @@ end
 					continue
 				end
 
-				Row.Button.BackgroundColor3 = Color3.new(1, 1, 1)
+				Row.Button.BackgroundColor3 = Theme.Ink(Color3.new(1, 1, 1))
 				Row.Button.BackgroundTransparency = index == Search.SelectedIndex and 0.93 or 1
 			end
 		end
@@ -11372,7 +11848,7 @@ end
 
 			local PillStroke = Instance.new("UIStroke")
 			PillStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
-			PillStroke.Color = Color3.new(1, 1, 1)
+			PillStroke.Color = Theme.Ink(Color3.new(1, 1, 1))
 			PillStroke.Transparency = 0
 			PillStroke.Parent = Pill
 
@@ -11420,6 +11896,8 @@ end
 			PillLayout.Padding = UDim.new(0, 11)
 			PillLayout.Parent = Pill
 
+			local InkParts = {}
+
 			local WatermarkText = function(name, order, weight, text)
 				local Label = Instance.new("TextLabel")
 				Label.Name = name
@@ -11430,21 +11908,23 @@ end
 				Label.RichText = true
 				Label.Size = UDim2.fromOffset(0, 20)
 				Label.Text = text
-				Label.TextColor3 = Color3.new(1, 1, 1)
+				Label.TextColor3 = Theme.Ink(Color3.new(1, 1, 1))
 				Label.TextSize = 13
 				Label.Parent = Pill
+				InkParts[Label] = "TextColor3"
 
 				return Label
 			end
 
 			local WatermarkDivider = function(order)
 				local Divider = Instance.new("Frame")
-				Divider.BackgroundColor3 = Color3.new(1, 1, 1)
+				Divider.BackgroundColor3 = Theme.Ink(Color3.new(1, 1, 1))
 				Divider.BackgroundTransparency = 0.76
 				Divider.BorderSizePixel = 0
 				Divider.LayoutOrder = order
 				Divider.Size = UDim2.fromOffset(1, 14)
 				Divider.Parent = Pill
+				InkParts[Divider] = "BackgroundColor3"
 
 				return Divider
 			end
@@ -11461,7 +11941,7 @@ end
 					return
 				end
 
-				local Rose = accent:Lerp(Color3.new(1, 1, 1), 0.62)
+				local Rose = accent:Lerp(Theme.Ink(Color3.new(1, 1, 1)), 0.62)
 
 				SiteLabel.Text = string.format(
 					'%s<font color="#%02X%02X%02X">%s</font>%s',
@@ -11473,12 +11953,18 @@ end
 					Tail
 				)
 			end
-			WatermarkDivider(3)
+			local FpsDivider = WatermarkDivider(3)
 			local FpsLabel = WatermarkText("Fps", 4, Enum.FontWeight.SemiBold, "")
-			WatermarkDivider(5)
+			local PingDivider = WatermarkDivider(5)
 			local PingLabel = WatermarkText("Ping", 6, Enum.FontWeight.SemiBold, "")
-			WatermarkDivider(7)
+			local TimeDivider = WatermarkDivider(7)
 			local TimeLabel = WatermarkText("Time", 8, Enum.FontWeight.SemiBold, "")
+			local WatermarkItems = {
+				{ Name = "Name", Label = SiteLabel },
+				{ Name = "FPS", Label = FpsLabel, Divider = FpsDivider },
+				{ Name = "Ping", Label = PingLabel, Divider = PingDivider },
+				{ Name = "Time", Label = TimeLabel, Divider = TimeDivider },
+			}
 
 			-- room for 3 digits so the pill does not twitch as the numbers change
 			for _, Pair in { { FpsLabel, 46 }, { PingLabel, 40 }, { TimeLabel, config.WatermarkClock == "24h" and 34 or 50 } } do
@@ -11503,6 +11989,19 @@ end
 				local TopRow = Inset > 0 and Inset / 2 or 0
 
 				WatermarkGui.Enabled = WatermarkAllowed and On
+
+				local Shown = Theme.GetWatermarkParts()
+				local HasLeft = false
+
+				for _, Item in WatermarkItems do
+					Item.Label.Visible = Shown[Item.Name]
+
+					if Item.Divider then
+						Item.Divider.Visible = Shown[Item.Name] and HasLeft
+					end
+
+					HasLeft = HasLeft or Shown[Item.Name]
+				end
 
 				if Corner == "TopLeft" then
 					-- under Roblox's buttons
@@ -11536,8 +12035,8 @@ end
 				local Dark = Palette.Popover or Palette.Navigation
 
 				PillGradient.Color = ColorSequence.new({
-					ColorSequenceKeypoint.new(0, Accent),
-					ColorSequenceKeypoint.new(0.45, Dark:Lerp(Accent, 0.1)),
+					ColorSequenceKeypoint.new(0, Palette.Halo and Accent or Dark),
+					ColorSequenceKeypoint.new(0.45, Palette.Halo and Dark:Lerp(Accent, 0.1) or Dark),
 					ColorSequenceKeypoint.new(1, Dark),
 				})
 				PillGradient.Transparency = NumberSequence.new({
@@ -11546,14 +12045,19 @@ end
 					NumberSequenceKeypoint.new(1, Theme.GetBlur() and 0.42 or 0.22),
 				})
 				Pill.BackgroundTransparency = 0
-				PillStroke.Color = Color3.new(1, 1, 1)
-				PillStrokeGradient.Color = ColorSequence.new(Accent:Lerp(Color3.new(1, 1, 1), 0.35), Color3.new(1, 1, 1))
+
+				for item, property in InkParts do
+					item[property] = Theme.Ink(Color3.new(1, 1, 1))
+				end
+
+				PillStroke.Color = Theme.Ink(Color3.new(1, 1, 1))
+				PillStrokeGradient.Color = ColorSequence.new(Accent:Lerp(Theme.Ink(Color3.new(1, 1, 1)), 0.35), Theme.Ink(Color3.new(1, 1, 1)))
 				PillStrokeGradient.Transparency = NumberSequence.new({
 					NumberSequenceKeypoint.new(0, 0.5),
 					NumberSequenceKeypoint.new(1, 0.82),
 				})
 				PillGlow.ImageColor3 = Accent
-				PillGlow.Visible = WatermarkGui.Enabled
+				PillGlow.Visible = WatermarkGui.Enabled and Palette.Halo == true
 				PaintSite(Accent)
 
 				WatermarkPlace()
@@ -11677,7 +12181,7 @@ end
 			local ColorPickerEdge = function(parent, transparency, thickness)
 				local Stroke = Instance.new("UIStroke")
 				Stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
-				Stroke.Color = Color3.new(1, 1, 1)
+				Stroke.Color = Theme.Ink(Color3.new(1, 1, 1))
 				Stroke.Transparency = transparency
 				Stroke.Thickness = thickness or 1
 				Stroke.Parent = parent
@@ -11878,7 +12382,7 @@ end
 			ColorPickerHash.BackgroundTransparency = 1
 			ColorPickerHash.FontFace = Font.new(ColorPickerFont, Enum.FontWeight.Bold, Enum.FontStyle.Normal)
 			ColorPickerHash.Text = "#"
-			ColorPickerHash.TextColor3 = Color3.fromRGB(255, 240, 240)
+			ColorPickerHash.TextColor3 = Theme.Ink(Color3.fromRGB(255, 240, 240))
 			ColorPickerHash.TextTransparency = 0.6
 			ColorPickerHash.TextSize = 12
 			ColorPickerHash.Position = UDim2.fromOffset(8, 0)
@@ -11892,7 +12396,7 @@ end
 			ColorPickerHexBox.ClearTextOnFocus = false
 			ColorPickerHexBox.FontFace = Font.new(ColorPickerFont, Enum.FontWeight.Bold, Enum.FontStyle.Normal)
 			ColorPickerHexBox.Text = "FFFFFF"
-			ColorPickerHexBox.TextColor3 = Color3.fromRGB(255, 255, 255)
+			ColorPickerHexBox.TextColor3 = Theme.Ink(Color3.fromRGB(255, 255, 255))
 			ColorPickerHexBox.TextSize = 13
 			ColorPickerHexBox.TextXAlignment = Enum.TextXAlignment.Left
 			ColorPickerHexBox.Position = UDim2.fromOffset(22, 0)
@@ -11929,7 +12433,7 @@ end
 				ChannelBox.FontFace = Font.new(ColorPickerFont, Enum.FontWeight.Bold, Enum.FontStyle.Normal)
 				ChannelBox.PlaceholderText = ColorPickerChannelLabels[ChannelIndex]
 				ChannelBox.Text = "0"
-				ChannelBox.TextColor3 = Color3.fromRGB(255, 255, 255)
+				ChannelBox.TextColor3 = Theme.Ink(Color3.fromRGB(255, 255, 255))
 				ChannelBox.TextSize = 13
 				ChannelBox.BackgroundTransparency = 1
 				ChannelBox.BorderSizePixel = 0
@@ -11952,7 +12456,7 @@ end
 			ColorPickerModeChip.BorderSizePixel = 0
 			ColorPickerModeChip.FontFace = Font.new(ColorPickerFont, Enum.FontWeight.Bold, Enum.FontStyle.Normal)
 			ColorPickerModeChip.Text = "RGB"
-			ColorPickerModeChip.TextColor3 = Color3.fromRGB(255, 240, 240)
+			ColorPickerModeChip.TextColor3 = Theme.Ink(Color3.fromRGB(255, 240, 240))
 			ColorPickerModeChip.TextTransparency = 0.4
 			ColorPickerModeChip.TextSize = 11
 			ColorPickerModeChip.Position = UDim2.fromOffset(ColorPickerPad + ColorPickerInner - 52, ColorPickerRowTop)
@@ -12118,7 +12622,7 @@ end
 				Picker.PopoverRoot.BackgroundTransparency = Theme.Transparency(Theme.GetBlur() and 0.2 or 0.04)
 				ColorPickerBlur.SetEnabled(Picker.PopoverRoot.Visible and Theme.GetBlur())
 				ColorPickerTint.BackgroundColor3 = Theme.GetAccent()
-				ColorPickerPopoverStroke.Color = Color3.new(1, 1, 1)
+				ColorPickerPopoverStroke.Color = Theme.Ink(Color3.new(1, 1, 1))
 				ColorPickerHexBox.TextColor3 = Palette.Text
 
 				for index = 1, #Picker.ChannelBoxes do
@@ -12239,7 +12743,7 @@ end
 
 		Search.SuggestStroke = Instance.new("UIStroke")
 		Search.SuggestStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
-		Search.SuggestStroke.Color = Color3.new(1, 1, 1)
+		Search.SuggestStroke.Color = Theme.Ink(Color3.new(1, 1, 1))
 		Search.SuggestStroke.Transparency = 0.9
 		Search.SuggestStroke.Thickness = 1
 		Search.SuggestStroke.Parent = Search.SuggestPanel
@@ -12248,7 +12752,7 @@ end
 			local Palette = Theme.GetPalette()
 
 			Search.SuggestPanel.BackgroundColor3 = Palette.Popover or Palette.Navigation
-			Search.SuggestStroke.Color = Color3.new(1, 1, 1)
+			Search.SuggestStroke.Color = Theme.Ink(Color3.new(1, 1, 1))
 			Search.SuggestStroke.Transparency = 0.9
 		end)
 
@@ -12423,7 +12927,7 @@ end
 					local RowIndex = index
 					local Button = Instance.new("TextButton")
 					Button.AutoButtonColor = false
-					Button.BackgroundColor3 = Color3.new(1, 1, 1)
+					Button.BackgroundColor3 = Theme.Ink(Color3.new(1, 1, 1))
 					Button.BackgroundTransparency = 1
 					Button.BorderSizePixel = 0
 					Button.Size = UDim2.new(1, 0, 0, Search.SuggestRowHeight())
@@ -12731,6 +13235,7 @@ end
 
 		Object.CleanUp = function(self)
 			Theme.ReturnCursorLease(Object)
+			ContextActionService:UnbindAction(self.WheelAction)
 			Search.Teardown = true
 			self:SearchHideSuggestions()
 			self:HideColorPickerPopover()
@@ -12781,6 +13286,19 @@ end
 				self.Minimize = Search.WindowMinimize
 			end
 		end
+
+		Object.WheelAction = "NativeWheel_" .. HttpService:GenerateGUID(false)
+		ContextActionService:BindActionAtPriority(Object.WheelAction, function(_, _, input)
+			local Canvas = References["CanvasGroup"]
+			local Open = Helpers.OpenMiniDropdown
+			local X, Y = input.Position.X, input.Position.Y
+
+			if Canvas.Visible and Helpers.Inside(Canvas, X, Y) or Open and Helpers.Inside(Open.References[3], X, Y) then
+				return Enum.ContextActionResult.Sink
+			end
+
+			return Enum.ContextActionResult.Pass
+		end, false, Enum.ContextActionPriority.High.Value + 1, Enum.UserInputType.MouseWheel)
 
 		Object.Signals[#Object.Signals + 1] = RunService.PreRender:Connect(function()
 			Search.RefreshSuggestPosition()
@@ -13070,7 +13588,7 @@ end
 				Key.BackgroundTransparency = 1
 				Key.FontFace = Font.new(SpotFont, Enum.FontWeight.Bold, Enum.FontStyle.Normal)
 				Key.Text = text
-				Key.TextColor3 = Color3.fromRGB(255, 240, 240)
+				Key.TextColor3 = Theme.Ink(Color3.fromRGB(255, 240, 240))
 				Key.TextTransparency = 0.45
 				Key.TextSize = 11
 				Key.Size = UDim2.fromOffset(0, 20)
@@ -13088,7 +13606,7 @@ end
 
 				local Stroke = Instance.new("UIStroke")
 				Stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
-				Stroke.Color = Color3.new(1, 1, 1)
+				Stroke.Color = Theme.Ink(Color3.new(1, 1, 1))
 				Stroke.Transparency = 0.84
 				Stroke.Parent = Key
 
@@ -13097,7 +13615,7 @@ end
 
 			local SpotLine = function(parent, y, anchorBottom)
 				local Line = Instance.new("Frame")
-				Line.BackgroundColor3 = Color3.new(1, 1, 1)
+				Line.BackgroundColor3 = Theme.Ink(Color3.new(1, 1, 1))
 				Line.BackgroundTransparency = 0.92
 				Line.BorderSizePixel = 0
 				Line.Position = anchorBottom and UDim2.new(0, 0, 1, y) or UDim2.fromOffset(0, y)
@@ -13144,7 +13662,7 @@ end
 
 			local SpotStroke = Instance.new("UIStroke")
 			SpotStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
-			SpotStroke.Color = Color3.new(1, 1, 1)
+			SpotStroke.Color = Theme.Ink(Color3.new(1, 1, 1))
 			SpotStroke.Transparency = 0.88
 			SpotStroke.Parent = SpotPanel
 
@@ -13311,7 +13829,7 @@ end
 
 				row.Fill.BackgroundColor3 = Accent
 				row.Track.BackgroundTransparency = locked and 0.96 or 0.93
-				row.TrackStroke.Color = on and Accent or Color3.new(1, 1, 1)
+				row.TrackStroke.Color = on and Accent or Theme.Ink(Color3.new(1, 1, 1))
 				row.TrackStroke.Transparency = locked and 0.92 or (on and 0.4 or 0.86)
 
 				if animate then
@@ -13321,7 +13839,7 @@ end
 				end
 
 				for index = 1, #row.TickBars do
-					row.TickBars[index].BackgroundColor3 = Accent:Lerp(Color3.new(1, 1, 1), 0.55)
+					row.TickBars[index].BackgroundColor3 = Accent:Lerp(Theme.Ink(Color3.new(1, 1, 1)), 0.55)
 
 					if animate then
 						SmoothTween(row.TickBars[index], Info, { BackgroundTransparency = TickTarget })
@@ -13368,7 +13886,7 @@ end
 				Button.Name = "Result"
 				Button.AutoButtonColor = false
 				Button.Text = ""
-				Button.BackgroundColor3 = Color3.new(1, 1, 1)
+				Button.BackgroundColor3 = Theme.Ink(Color3.new(1, 1, 1))
 				Button.BackgroundTransparency = 1
 				Button.BorderSizePixel = 0
 				Button.LayoutOrder = index
@@ -13412,7 +13930,7 @@ end
 				Go.BackgroundTransparency = 1
 				Go.FontFace = Font.new(SpotFont, Enum.FontWeight.Bold, Enum.FontStyle.Normal)
 				Go.Text = "Open  \u{203A}"
-				Go.TextColor3 = Color3.fromRGB(255, 240, 240)
+				Go.TextColor3 = Theme.Ink(Color3.fromRGB(255, 240, 240))
 				Go.TextTransparency = 0.5
 				Go.TextSize = 12
 				Go.TextXAlignment = Enum.TextXAlignment.Right
@@ -13425,7 +13943,7 @@ end
 				local Track = Instance.new("Frame")
 				Track.Name = "Switch"
 				Track.AnchorPoint = Vector2.new(1, 0.5)
-				Track.BackgroundColor3 = Color3.new(1, 1, 1)
+				Track.BackgroundColor3 = Theme.Ink(Color3.new(1, 1, 1))
 				Track.BackgroundTransparency = 0.86
 				Track.BorderSizePixel = 0
 				Track.Position = UDim2.new(1, -14, 0.5, 0)
@@ -13438,7 +13956,7 @@ end
 
 				local TrackStroke = Instance.new("UIStroke")
 				TrackStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
-				TrackStroke.Color = Color3.new(1, 1, 1)
+				TrackStroke.Color = Theme.Ink(Color3.new(1, 1, 1))
 				TrackStroke.Transparency = 0.86
 				TrackStroke.Parent = Track
 				TrackCorner.Parent = Track
@@ -13475,7 +13993,7 @@ end
 					local Bar = Instance.new("Frame")
 					Bar.BorderSizePixel = 0
 					Bar.AnchorPoint = Vector2.new(0, 0)
-					Bar.BackgroundColor3 = Color3.new(1, 1, 1)
+					Bar.BackgroundColor3 = Theme.Ink(Color3.new(1, 1, 1))
 					Bar.BackgroundTransparency = 1
 					Bar.Size = BarIndex == 1 and UDim2.fromOffset(6, 2) or UDim2.fromOffset(11, 2)
 					Bar.Position = BarIndex == 1 and UDim2.fromOffset(1, 8) or UDim2.fromOffset(3, 6)
@@ -13559,7 +14077,7 @@ end
 			local SpotRender = function(animate)
 				local Query = SpotBox.Text
 				local Entries = Query ~= "" and Object:SearchCollectSuggestions(Query) or {}
-				local Hex = Theme.GetAccent():Lerp(Color3.new(1, 1, 1), 0.3):ToHex()
+				local Hex = Theme.GetAccent():Lerp(Theme.Ink(Color3.new(1, 1, 1)), 0.3):ToHex()
 				local Accent = Theme.GetAccent()
 				local Second = AccentSecond()
 
@@ -13617,7 +14135,7 @@ end
 				local Palette = Theme.GetPalette()
 
 				SpotPanel.BackgroundColor3 = Palette.Popover or Palette.Section
-				SpotIcon.ImageColor3 = Theme.GetAccent():Lerp(Color3.new(1, 1, 1), 0.25)
+				SpotIcon.ImageColor3 = Theme.GetAccent():Lerp(Theme.Ink(Color3.new(1, 1, 1)), 0.25)
 				SpotBox.TextColor3 = Palette.Text
 				SpotBox.PlaceholderColor3 = Palette.Muted
 				SpotEmpty.TextColor3 = Palette.Muted
@@ -13786,7 +14304,7 @@ end
 
 				local GhostStroke = Instance.new("UIStroke")
 				GhostStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
-				GhostStroke.Color = Color3.new(1, 1, 1)
+				GhostStroke.Color = Theme.Ink(Color3.new(1, 1, 1))
 				GhostStroke.Transparency = 0.92
 				GhostStroke.Parent = Ghost
 
@@ -13795,7 +14313,7 @@ end
 				GhostLabel.BackgroundTransparency = 1
 				GhostLabel.FontFace = Font.new(SpotFont, Enum.FontWeight.SemiBold, Enum.FontStyle.Normal)
 				GhostLabel.Text = "Search"
-				GhostLabel.TextColor3 = Color3.fromRGB(255, 240, 240)
+				GhostLabel.TextColor3 = Theme.Ink(Color3.fromRGB(255, 240, 240))
 				GhostLabel.TextTransparency = 0.45
 				GhostLabel.TextSize = 14
 				GhostLabel.TextXAlignment = Enum.TextXAlignment.Left
@@ -13842,7 +14360,7 @@ end
 		for _, signal in {HoverEvent(References["InputBox_14"], function(isHovering, x ,y)
 			if isHovering then
 				Chrome.FrameTweenObject.TweenProperty({
-					BackgroundColor3 = Theme.GetPalette().Chip:Lerp(Color3.new(1, 1, 1), 0.08);
+					BackgroundColor3 = Theme.GetPalette().Chip:Lerp(Theme.Ink(Color3.new(1, 1, 1)), 0.08);
 					Size = UDim2.new(0, 46, 0, 46)
 				})
 			else
@@ -13903,7 +14421,7 @@ end
 		})
 
 		SettingsUi.RememberedTab = nil
-		SettingsUi.TabText = Color3.fromRGB(243, 245, 247)
+		SettingsUi.TabText = Theme.Ink(Color3.fromRGB(243, 245, 247))
 
 		SettingsUi.DeselectTabs = function()
 			SettingsUi.RememberedTab = nil
@@ -13934,10 +14452,10 @@ end
 		SettingsUi.PaintSettingsButton = function()
 			local Accent = Theme.GetAccent()
 			local Palette = Theme.GetPalette()
-			local Background = Color3.new(1, 1, 1)
+			local Background = Theme.Ink(Color3.new(1, 1, 1))
 			local Transparency = 1
-			local IconColor = Color3.fromRGB(255, 240, 240)
-			local TabText = Color3.fromRGB(255, 240, 240)
+			local IconColor = Theme.Ink(Color3.fromRGB(255, 240, 240))
+			local TabText = Theme.Ink(Color3.fromRGB(255, 240, 240))
 			local ContentTrans = 0.42
 
 			local Skin = Object.Skin
@@ -13970,14 +14488,14 @@ end
 			Skin.SettingsStroke.Color = Accent
 			SmoothTween(Skin.SettingsStroke, EaseSmooth, { Transparency = SettingsUi.SettingsOpen and 0.5 or 1 })
 			Skin.SettingsGlow.ImageColor3 = Accent
-			SmoothTween(Skin.SettingsGlow, EaseSmooth, { ImageTransparency = SettingsUi.SettingsOpen and 0.8 or 1 })
+			SmoothTween(Skin.SettingsGlow, EaseSmooth, { ImageTransparency = SettingsUi.SettingsOpen and Theme.GetPalette().Halo and 0.8 or 1 })
 			References["SettingsLabel"].FontFace = Font.new("rbxasset://fonts/families/Nunito.json", SettingsUi.SettingsOpen and Enum.FontWeight.ExtraBold or Enum.FontWeight.SemiBold, Enum.FontStyle.Normal)
 
 			if SettingsUi.SettingsOpen then
 				Background = Accent
 				Transparency = 0.8
-				IconColor = Accent:Lerp(Color3.new(1, 1, 1), 0.4)
-				TabText = Color3.new(1, 1, 1)
+				IconColor = Accent:Lerp(Theme.Ink(Color3.new(1, 1, 1)), 0.4)
+				TabText = Theme.Ink(Color3.new(1, 1, 1))
 				ContentTrans = 0
 				Object.SetPageTitle("Settings")
 			elseif SettingsUi.SettingsHover then
@@ -14304,7 +14822,7 @@ end
 					References["TextLabel_16"].FontSize = Enum.FontSize.Size14
 					References["TextLabel_16"].Text = config.CallbackText or "Try again"
 					References["TextLabel_16"].RichText = true
-					References["TextLabel_16"].TextColor3 = Color3.fromRGB(255, 255, 255)
+					References["TextLabel_16"].TextColor3 = Theme.Ink(Color3.fromRGB(255, 255, 255))
 					References["TextLabel_16"].TextScaled = true
 					References["TextLabel_16"].TextSize = 14
 					References["TextLabel_16"].TextWrap = true
@@ -14320,7 +14838,7 @@ end
 				end
 			end
 			do
-				References["UIStroke_18"].Color = Color3.fromRGB(255, 255, 255)
+				References["UIStroke_18"].Color = Theme.Ink(Color3.fromRGB(255, 255, 255))
 				References["UIStroke_18"].Enabled = false
 				References["UIStroke_18"].Thickness = 4
 				References["UIStroke_18"].Transparency = 0.44999998807907104
@@ -14355,7 +14873,7 @@ end
 					References["UIGradient_6"].Parent = References["AccentStrip"] -- StarterGui.ScreenGui.Notifications.Notification.AccentStrip.UIGradient
 				end
 				do
-					References["UIStroke_19"].Color = Color3.fromRGB(255, 255, 255)
+					References["UIStroke_19"].Color = Theme.Ink(Color3.fromRGB(255, 255, 255))
 					References["UIStroke_19"].Enabled = false
 					References["UIStroke_19"].Thickness = 4
 					References["UIStroke_19"].Transparency = 0.44999998807907104
@@ -14428,7 +14946,7 @@ end
 			Close.Position = UDim2.new(1, -10, 0, 31)
 			Close.Size = UDim2.fromOffset(22, 22)
 			Close.Text = ""
-			Close.TextColor3 = Color3.fromRGB(255, 235, 235)
+			Close.TextColor3 = Theme.Ink(Color3.fromRGB(255, 235, 235))
 			Close.TextSize = 16
 			Close.ZIndex = 3
 			Close.Parent = References["Notification"]
@@ -14441,7 +14959,7 @@ end
 				L.Size = UDim2.fromOffset(11, 2)
 				L.Rotation = rot
 				L.BorderSizePixel = 0
-				L.BackgroundColor3 = Color3.fromRGB(255, 235, 235)
+				L.BackgroundColor3 = Theme.Ink(Color3.fromRGB(255, 235, 235))
 				L.BackgroundTransparency = 0.58
 				L.ZIndex = 4
 				L.Parent = Close
@@ -14467,7 +14985,7 @@ end
 				References["Title"].FontSize = Enum.FontSize.Size14
 				References["Title"].RichText = true
 				References["Title"].Text = config.Title or "Pet not found"
-				References["Title"].TextColor3 = Color3.fromRGB(255, 245, 245)
+				References["Title"].TextColor3 = Theme.Ink(Color3.fromRGB(255, 245, 245))
 				References["Title"].TextScaled = false
 				References["Title"].TextSize = 18
 				References["Title"].TextWrap = false
@@ -14491,7 +15009,7 @@ end
 				References["Description"].FontSize = Enum.FontSize.Size14
 				References["Description"].RichText = true
 				References["Description"].Text = config.Description or "WE couldn't find that pet. Try checking another AREA!"
-				References["Description"].TextColor3 = Color3.fromRGB(255, 240, 240)
+				References["Description"].TextColor3 = Theme.Ink(Color3.fromRGB(255, 240, 240))
 				References["Description"].TextTransparency = 0.38
 				References["Description"].TextScaled = false
 				References["Description"].TextSize = 16
@@ -14545,7 +15063,7 @@ end
 		local DurationTrack = Instance.new("Frame")
 		DurationTrack.Name = "Duration"
 		DurationTrack.AnchorPoint = Vector2.new(0, 1)
-		DurationTrack.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+		DurationTrack.BackgroundColor3 = Theme.Ink(Color3.fromRGB(255, 255, 255))
 		DurationTrack.BackgroundTransparency = 0.92
 		DurationTrack.BorderSizePixel = 0
 		DurationTrack.Position = UDim2.new(0, 16, 1, -8)
@@ -14616,11 +15134,11 @@ end
 			References["Notification"].BackgroundColor3 = Palette.Popover or Palette.Chip
 			References["Notification"].BackgroundTransparency = 0.06
 			References["Title"].TextColor3 = Palette.Text
-			References["Description"].TextColor3 = Color3.fromRGB(255, 240, 240)
+			References["Description"].TextColor3 = Theme.Ink(Color3.fromRGB(255, 240, 240))
 			References["Description"].TextTransparency = 0.38
 			References["UIStroke_18"].Enabled = true
 			References["UIStroke_18"].ApplyStrokeMode = Enum.ApplyStrokeMode.Border
-			References["UIStroke_18"].Color = Theme.IsGlass() and Color3.new(1, 1, 1) or Palette.SectionStroke
+			References["UIStroke_18"].Color = Theme.IsGlass() and Theme.Ink(Color3.new(1, 1, 1)) or Palette.SectionStroke
 			References["UIStroke_18"].Thickness = 1
 			References["UIStroke_18"].Transparency = Theme.IsGlass() and 0.90 or 0.45
 			References["UIGradient_5"].Enabled = false
@@ -14630,7 +15148,7 @@ end
 			References["AccentStrip"].Visible = false
 			References["AccentStrip"].BackgroundColor3 = Strip
 			References["ImageLabel_16"].ImageColor3 = Strip
-			ToastGlow(Strip, Theme.IsGlass(), 0.42)
+			ToastGlow(Strip, Theme.IsGlass(), Palette.Halo and 0.42 or 0.12)
 
 			if IconTile then
 				local TileGradient = IconTile:FindFirstChild("TileGradient")
@@ -14644,8 +15162,9 @@ end
 
 				IconTile.BackgroundColor3 = Color3.new(1, 1, 1)
 				IconTile.BackgroundTransparency = 0
-				TileGradient.Color = ColorSequence.new(Strip, Strip:Lerp(Color3.fromRGB(255, 196, 107), 0.42))
-				References["ImageLabel_16"].ImageColor3 = Color3.new(1, 1, 1)
+				TileGradient.Color = Helpers.Fade(Strip)
+				References["ImageLabel_16"].ImageColor3 = Theme.OnAccent(Strip)
+				References["ImageLabel_16"]:SetAttribute("ThemeFixed", true)
 			end
 
 			if Divider then
@@ -14668,7 +15187,7 @@ end
 			end
 
 			DurationFill.BackgroundColor3 = Color3.new(1, 1, 1)
-			FillGradient.Color = ColorSequence.new(Strip, Strip:Lerp(Color3.fromRGB(255, 196, 107), 0.42))
+			FillGradient.Color = Helpers.Fade(Strip)
 
 			if HoverState.Hovering then
 				return
@@ -14865,7 +15384,7 @@ end
 				References["TextLabel"].FontFace = Font.new("rbxasset://fonts/families/Nunito.json", Enum.FontWeight.SemiBold, Enum.FontStyle.Normal)
 				References["TextLabel"].FontSize = Enum.FontSize.Size18
 				References["TextLabel"].Text = config.Text or "Native"
-				References["TextLabel"].TextColor3 = Color3.fromRGB(243.00000071525574, 245.00000059604645, 247.00000047683716)
+				References["TextLabel"].TextColor3 = Theme.Ink(Color3.fromRGB(243.00000071525574, 245.00000059604645, 247.00000047683716))
 				References["TextLabel"].TextScaled = true
 				References["TextLabel"].TextSize = 16
 				References["TextLabel"].RichText = true
@@ -14931,7 +15450,7 @@ end
 		local TabSheen = Instance.new("Frame")
 		TabSheen.Name = "ActiveSheen"
 		TabSheen.Active = false
-		TabSheen.BackgroundColor3 = Color3.new(1, 1, 1)
+		TabSheen.BackgroundColor3 = Theme.Ink(Color3.new(1, 1, 1))
 		TabSheen.BackgroundTransparency = 1
 		TabSheen.BorderSizePixel = 0
 		TabSheen.Position = UDim2.new(0, 8, 0, 0)
@@ -15004,7 +15523,7 @@ end
 
 			local Palette = Theme.GetPalette()
 			local Accent = AccentColor()
-			local Wash = config.IsSelected and Accent or Color3.new(1, 1, 1)
+			local Wash = config.IsSelected and Accent or Theme.Ink(Color3.new(1, 1, 1))
 			local Transparency = config.IsSelected and 0.8 or 1
 
 			TabGradient.Enabled = false
@@ -15014,7 +15533,7 @@ end
 			})
 			TabGlow.ImageColor3 = Accent
 			SmoothTween(TabGlow, EaseSmooth, {
-				ImageTransparency = config.IsSelected and 0.8 or 1,
+				ImageTransparency = config.IsSelected and Palette.Halo and 0.8 or 1,
 			})
 			SmoothTween(TabSheen, EaseSmooth, {
 				BackgroundTransparency = config.IsSelected and 0.86 or 1,
@@ -15023,11 +15542,11 @@ end
 			if config.IsSelected then
 				References["TextLabel"].FontFace = TabFontActive
 				SmoothTween(References["ImageLabel_2"], EaseSmooth, {
-					ImageColor3 = Accent:Lerp(Color3.new(1, 1, 1), 0.4),
+					ImageColor3 = Accent:Lerp(Theme.Ink(Color3.new(1, 1, 1)), 0.4),
 					ImageTransparency = 0,
 				})
 				SmoothTween(References["TextLabel"], EaseSmooth, {
-					TextColor3 = Color3.new(1, 1, 1),
+					TextColor3 = Theme.Ink(Color3.new(1, 1, 1)),
 					TextTransparency = 0,
 				})
 				References["Bar"].BackgroundTransparency = 0
@@ -15038,11 +15557,11 @@ end
 			else
 				References["TextLabel"].FontFace = TabFontIdle
 				SmoothTween(References["ImageLabel_2"], EaseSmooth, {
-					ImageColor3 = Color3.fromRGB(255, 240, 240),
+					ImageColor3 = Theme.Ink(Color3.fromRGB(255, 240, 240)),
 					ImageTransparency = 0.38,
 				})
 				SmoothTween(References["TextLabel"], EaseSmooth, {
-					TextColor3 = Color3.fromRGB(255, 240, 240),
+					TextColor3 = Theme.Ink(Color3.fromRGB(255, 240, 240)),
 					TextTransparency = 0.38,
 				})
 				References["Bar"].BackgroundTransparency = 1
@@ -15089,7 +15608,7 @@ end
 		for _, signal in {HoverEvent(References["InputBox_12"], function(isHovering, x ,y)
 			if isHovering then
 				local HoverProps = {
-					BackgroundColor3 = config.IsSelected and AccentColor() or Color3.new(1, 1, 1);
+					BackgroundColor3 = config.IsSelected and AccentColor() or Theme.Ink(Color3.new(1, 1, 1));
 					BackgroundTransparency = config.IsSelected and 0.74 or 0.955;
 				}
 
@@ -15112,7 +15631,7 @@ end
 				end
 			elseif Theme.IsFullMax() then
 				TabTweenObject.TweenProperty({
-					BackgroundColor3 = config.IsSelected and AccentColor() or Color3.new(1, 1, 1);
+					BackgroundColor3 = config.IsSelected and AccentColor() or Theme.Ink(Color3.new(1, 1, 1));
 					BackgroundTransparency = config.IsSelected and 0.8 or 1;
 				})
 				References["Tab"].Size = FullTabSize
@@ -15574,7 +16093,7 @@ end
 
 	-- the menu's quiet text: readable on the glow too, where the gray one is not
 	Helpers.Quiet = function(label)
-		label.TextColor3 = Color3.fromRGB(255, 240, 240)
+		label.TextColor3 = Theme.Ink(Color3.fromRGB(255, 240, 240))
 		label.TextTransparency = 0.36
 	end
 
@@ -15600,6 +16119,7 @@ end
 			TextColor3 = Color3.new(1, 1, 1),
 			TextSize = 16,
 		}, Button)
+		Helpers.PaintOnAccent(Label, "TextColor3")
 
 		Button.MouseEnter:Connect(function()
 			SmoothTween(Button, EaseFast, { BackgroundColor3 = Color3.fromRGB(232, 232, 232) })
@@ -15669,7 +16189,7 @@ end
 				PaintGlow(AccentColor(), Glass, Palette.GlowAlpha)
 				panel.BackgroundColor3 = Stage.Open and Color3.new(1, 1, 1) or Palette.Section
 				panel.BackgroundTransparency = Theme.Transparency(Blurred and Palette.BlurTransparency or Stage.Open and Palette.WindowTransparency or Palette.SectionTransparency or 0) * Stage.Clear
-				Stroke.Color = Glass and Color3.new(1, 1, 1) or Palette.SectionStroke
+				Stroke.Color = Glass and Theme.Ink(Color3.new(1, 1, 1)) or Palette.SectionStroke
 				Stroke.Transparency = Glass and (Stage.Open and 0.9 or 0.92) or 0
 			end, Glow
 		end
@@ -15787,7 +16307,7 @@ end
 			PaintGreeting(Stage.GreetingHidden)
 			Helpers.Quiet(Hello)
 			Who.TextColor3 = Theme.GetPalette().Text
-			PaintFloor(AccentColor())
+			PaintFloor(AccentColor(), true, Theme.GetPalette().Halo and 0.5 or 0.18)
 		end
 
 		Stage.Greet = function()
@@ -16158,7 +16678,7 @@ end
 
 			local Bar = New("Frame", {
 				Name = "Bar",
-				BackgroundColor3 = Color3.new(1, 1, 1),
+				BackgroundColor3 = Theme.Ink(Color3.new(1, 1, 1)),
 				BackgroundTransparency = 0.9,
 				BorderSizePixel = 0,
 				Size = UDim2.new(1, 0, 0, 4),
@@ -16471,13 +16991,13 @@ end
 
 			local MarkGradient = New("UIGradient", { Rotation = 45 }, Mark)
 
-			New("ImageLabel", {
+			Helpers.PaintOnAccent(New("ImageLabel", {
 				AnchorPoint = Vector2.new(0.5, 0.5),
 				BackgroundTransparency = 1,
 				Image = MenuIcons.Brand,
 				Position = UDim2.fromScale(0.5, 0.5),
 				Size = UDim2.fromOffset(18, 18),
-			}, Mark)
+			}, Mark), "ImageColor3")
 
 			local BrandName = New("TextLabel", {
 				AutomaticSize = Enum.AutomaticSize.X,
@@ -16497,7 +17017,7 @@ end
 					Name = "DockButton",
 					AutoButtonColor = false,
 					AutomaticSize = Enum.AutomaticSize.X,
-					BackgroundColor3 = Color3.new(1, 1, 1),
+					BackgroundColor3 = Theme.Ink(Color3.new(1, 1, 1)),
 					BackgroundTransparency = 1,
 					BorderSizePixel = 0,
 					LayoutOrder = order,
@@ -16576,15 +17096,15 @@ end
 
 				-- the sidebar's tab colors
 				for _, Entry in DockButtons do
-					Entry.Button.BackgroundColor3 = Entry.Chosen and AccentColor() or Color3.new(1, 1, 1)
+					Entry.Button.BackgroundColor3 = Entry.Chosen and AccentColor() or Theme.Ink(Color3.new(1, 1, 1))
 					Entry.Button.BackgroundTransparency = Entry.Chosen and 0.8 or 1
 					Entry.Stroke.Color = AccentColor()
 					Entry.Stroke.Transparency = Entry.Chosen and 0.5 or 1
-					Entry.Label.TextColor3 = Entry.Chosen and Color3.new(1, 1, 1) or Color3.fromRGB(255, 240, 240)
+					Entry.Label.TextColor3 = Entry.Chosen and Theme.Ink(Color3.new(1, 1, 1)) or Theme.Ink(Color3.fromRGB(255, 240, 240))
 					Entry.Label.TextTransparency = Entry.Chosen and 0 or 0.38
 
 					if Entry.Icon then
-						Entry.Icon.ImageColor3 = Entry.Chosen and AccentColor():Lerp(Color3.new(1, 1, 1), 0.4) or Color3.fromRGB(255, 240, 240)
+						Entry.Icon.ImageColor3 = Entry.Chosen and AccentColor():Lerp(Theme.Ink(Color3.new(1, 1, 1)), 0.4) or Theme.Ink(Color3.fromRGB(255, 240, 240))
 						Entry.Icon.ImageTransparency = Entry.Chosen and 0 or 0.38
 					end
 				end
@@ -17079,13 +17599,13 @@ end
 
 		local MarkGradient = New("UIGradient", { Rotation = 45 }, Mark)
 
-		New("ImageLabel", {
+		Helpers.PaintOnAccent(New("ImageLabel", {
 			AnchorPoint = Vector2.new(0.5, 0.5),
 			BackgroundTransparency = 1,
 			Image = MenuIcons.Brand,
 			Position = UDim2.fromScale(0.5, 0.5),
 			Size = UDim2.fromOffset(17, 17),
-		}, Mark)
+		}, Mark), "ImageColor3")
 
 		local Brand = Line(Main, "Brand", TitleFace, 18, 30)
 		Brand.Position = UDim2.fromOffset(40, config.Site and 10 or 18)
@@ -17147,7 +17667,7 @@ end
 			Name = "Close",
 			AnchorPoint = Vector2.new(1, 0),
 			AutoButtonColor = false,
-			BackgroundColor3 = White,
+			BackgroundColor3 = Theme.Ink(White),
 			BackgroundTransparency = 1,
 			BorderSizePixel = 0,
 			FontFace = Rows.ActionRowTitleFont,
@@ -17168,7 +17688,7 @@ end
 
 		-- the look of CreateInput
 		local FieldSlab = MakeSlab(Deck, Pad + 6, 130, FormWidth - 12, 48)
-		local Field = New("Frame", { Name = "Field", BackgroundColor3 = White, BackgroundTransparency = 0.9, BorderSizePixel = 0, Size = UDim2.fromScale(1, 1) }, FieldSlab.Face.Root)
+		local Field = New("Frame", { Name = "Field", BackgroundColor3 = Theme.Ink(White), BackgroundTransparency = 0.9, BorderSizePixel = 0, Size = UDim2.fromScale(1, 1) }, FieldSlab.Face.Root)
 		local FieldStroke = Helpers.Stroke(Field, 0.84)
 		Helpers.Corner(Field, UDim.new(0, 8))
 
@@ -17225,7 +17745,7 @@ end
 			Link.Button = New("TextButton", {
 				Name = "Link",
 				AutoButtonColor = false,
-				BackgroundColor3 = spec.Color or White,
+				BackgroundColor3 = spec.Color or Theme.Ink(White),
 				BackgroundTransparency = spec.Color and 0 or 0.88,
 				BorderSizePixel = 0,
 				Size = UDim2.fromScale(1, 1),
@@ -17418,11 +17938,11 @@ end
 			Quiet(Status)
 
 			if Color then
-				Status.TextColor3 = Color:Lerp(Color3.new(1, 1, 1), 0.35)
+				Status.TextColor3 = Color:Lerp(Theme.Ink(Color3.new(1, 1, 1)), 0.35)
 				Status.TextTransparency = 0
 			end
 
-			FieldStroke.Color = Color or Box:IsFocused() and AccentColor() or Color3.new(1, 1, 1)
+			FieldStroke.Color = Color or Box:IsFocused() and AccentColor() or Theme.Ink(Color3.new(1, 1, 1))
 			FieldStroke.Transparency = (Color or Box:IsFocused()) and 0.4 or 0.84
 		end
 
@@ -17718,7 +18238,7 @@ end
 				References["TextButton"].FontSize = Enum.FontSize.Size14
 				References["TextButton"].Text = config.Text or "Farm"
 				References["TextButton"].RichText = true
-				References["TextButton"].TextColor3 = Color3.fromRGB(255, 255, 255)
+				References["TextButton"].TextColor3 = Theme.Ink(Color3.fromRGB(255, 255, 255))
 				References["TextButton"].TextSize = 15
 				References["TextButton"].BackgroundColor3 = Color3.fromRGB(255, 255, 255)
 				References["TextButton"].BackgroundTransparency = 1
@@ -17780,7 +18300,7 @@ end
 			if config.IsSelected then
 				References["TextButton"].FontFace = OptionFontActive
 				SmoothTween(References["TextButton"], EaseSmooth, {
-					TextColor3 = Color3.new(1, 1, 1),
+					TextColor3 = Theme.Ink(Color3.new(1, 1, 1)),
 					TextTransparency = 0,
 				})
 			elseif hover then
@@ -17792,7 +18312,7 @@ end
 			else
 				References["TextButton"].FontFace = OptionFontIdle
 				SmoothTween(References["TextButton"], EaseSmooth, {
-					TextColor3 = Color3.fromRGB(255, 240, 240),
+					TextColor3 = Theme.Ink(Color3.fromRGB(255, 240, 240)),
 					TextTransparency = 0.38,
 				})
 			end
@@ -17839,7 +18359,7 @@ end
 				OptionTweenObject.RestoreProperty()
 			else
 				OptionTweenObject.SetProperty({
-					BackgroundColor3 = Color3.new(1, 1, 1);
+					BackgroundColor3 = Theme.Ink(Color3.new(1, 1, 1));
 					BackgroundTransparency = 0.955;
 				})
 
@@ -17935,12 +18455,12 @@ end
 
 			if isHovering then
 				OptionTweenObject.SetProperty({
-					BackgroundColor3 = config.IsSelected and AccentColor() or Color3.new(1, 1, 1);
+					BackgroundColor3 = config.IsSelected and AccentColor() or Theme.Ink(Color3.new(1, 1, 1));
 					BackgroundTransparency = config.IsSelected and 0.8 or 0.955;
 				})
 
 				OptionTweenObject.TweenProperty({
-					BackgroundColor3 = config.IsSelected and AccentColor() or Color3.new(1, 1, 1);
+					BackgroundColor3 = config.IsSelected and AccentColor() or Theme.Ink(Color3.new(1, 1, 1));
 					BackgroundTransparency = config.IsSelected and 0.74 or 0.92;
 					Size = UDim2.new(0, 0, 0, 30);
 				})
@@ -18042,7 +18562,7 @@ end
 				References["TextLabel_14"].FontSize = Enum.FontSize.Size14
 				References["TextLabel_14"].Text = config.Header or "Actions"
 				References["TextLabel_14"].RichText = true
-				References["TextLabel_14"].TextColor3 = Color3.fromRGB(255, 255, 255)
+				References["TextLabel_14"].TextColor3 = Theme.Ink(Color3.fromRGB(255, 255, 255))
 				References["TextLabel_14"].TextScaled = false
 				References["TextLabel_14"].TextSize = 19
 				References["TextLabel_14"].TextWrap = true
@@ -18078,7 +18598,7 @@ end
 				end
 				do
 					References["UIStroke_14"].ApplyStrokeMode = Enum.ApplyStrokeMode.Border
-					References["UIStroke_14"].Color = Color3.new(1, 1, 1)
+					References["UIStroke_14"].Color = Theme.Ink(Color3.new(1, 1, 1))
 					References["UIStroke_14"].Transparency = 0.92
 					References["UIStroke_14"].Parent = References["Frame_11"] -- StarterGui.ScreenGui.CanvasGroup.Page.ScrollingFrame.SectionFrame.Actions.ActionLabel.Frame.UIStroke
 				end
@@ -18139,7 +18659,7 @@ end
 				References["Frame_11"].BackgroundColor3 = Palette.Section
 				References["Frame_11"].BackgroundTransparency = Theme.Transparency(Palette.SectionTransparency or 0)
 				if IsNativeTheme then
-					References["UIStroke_14"].Color = Color3.new(1, 1, 1)
+					References["UIStroke_14"].Color = Theme.Ink(Color3.new(1, 1, 1))
 					References["UIStroke_14"].Transparency = 0.92
 				else
 					References["UIStroke_14"].Color = Palette.SectionStroke
@@ -18147,7 +18667,7 @@ end
 				end
 				References["Separator"].BackgroundColor3 = Palette.SectionStroke
 				References["Separator"].Visible = false
-				References["TextLabel1"].TextColor3 = Color3.fromRGB(255, 235, 235)
+				References["TextLabel1"].TextColor3 = Theme.Ink(Color3.fromRGB(255, 235, 235))
 				References["TextLabel1"].TextTransparency = 0.58
 				References["TextLabel_14"].TextColor3 = Palette.Text
 				References["ImageLabel_9"].ImageColor3 = Palette.Muted
@@ -18175,7 +18695,7 @@ end
 		LabelCount.Name = "Count"
 		LabelCount.AnchorPoint = Vector2.new(0, 0.5)
 		LabelCount.AutomaticSize = Enum.AutomaticSize.X
-		LabelCount.BackgroundColor3 = Color3.new(1, 1, 1)
+		LabelCount.BackgroundColor3 = Theme.Ink(Color3.new(1, 1, 1))
 		LabelCount.BackgroundTransparency = 0.94
 		LabelCount.BorderSizePixel = 0
 		LabelCount.FontFace = Font.new("rbxasset://fonts/families/Nunito.json", Enum.FontWeight.ExtraBold, Enum.FontStyle.Normal)
@@ -18232,7 +18752,7 @@ end
 			local Palette = Theme.GetPalette()
 			local Count = #Object.Actions
 
-			LabelCount.TextColor3 = Color3.fromRGB(255, 235, 235)
+			LabelCount.TextColor3 = Theme.Ink(Color3.fromRGB(255, 235, 235))
 			LabelCount.TextTransparency = 0.58
 			LabelCount.Text = tostring(Count)
 			LabelCount.Visible = Count > 0
@@ -18245,7 +18765,7 @@ end
 			end
 
 			for index = 1, #ChevronLines do
-				ChevronLines[index].BackgroundColor3 = Color3.fromRGB(255, 240, 240)
+				ChevronLines[index].BackgroundColor3 = Theme.Ink(Color3.fromRGB(255, 240, 240))
 				ChevronLines[index].BackgroundTransparency = 0.38
 			end
 		end
@@ -18511,7 +19031,7 @@ end
 
 				local PaintRowLine = function()
 					if Theme.IsGlass() then
-						RowLine.BackgroundColor3 = Color3.new(1, 1, 1)
+						RowLine.BackgroundColor3 = Theme.Ink(Color3.new(1, 1, 1))
 						RowLine.BackgroundTransparency = 0.93
 					else
 						RowLine.BackgroundColor3 = Theme.GetPalette().SectionStroke
@@ -18736,6 +19256,7 @@ end
 							References["TextLabel_4"].FontSize = Enum.FontSize.Size14
 							References["TextLabel_4"].Text = ButtonFaceText
 							References["TextLabel_4"].TextColor3 = Color3.fromRGB(255, 255, 255)
+							Helpers.PaintOnAccent(References["TextLabel_4"], "TextColor3")
 							References["TextLabel_4"].TextScaled = false
 							References["TextLabel_4"].TextSize = 17
 							References["TextLabel_4"].TextWrap = false
@@ -19068,7 +19589,7 @@ end
 
 			CheckStroke = Instance.new("UIStroke")
 			CheckStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
-			CheckStroke.Color = Color3.new(1, 1, 1)
+			CheckStroke.Color = Theme.Ink(Color3.new(1, 1, 1))
 			CheckStroke.Transparency = 0.86
 			CheckStroke.Parent = References["Frame_4"]
 
@@ -19103,7 +19624,7 @@ end
 				Bar.Active = false
 				Bar.BorderSizePixel = 0
 				Bar.AnchorPoint = Vector2.new(0, 0)
-				Bar.BackgroundColor3 = Color3.new(1, 1, 1)
+				Bar.BackgroundColor3 = Theme.Ink(Color3.new(1, 1, 1))
 				Bar.BackgroundTransparency = 1
 				Bar.Size = index == 1 and UDim2.fromOffset(6, 2) or UDim2.fromOffset(11, 2)
 				Bar.Position = index == 1 and UDim2.fromOffset(1, 8) or UDim2.fromOffset(3, 6)
@@ -19127,26 +19648,26 @@ end
 			if CheckboxStyle then
 				local Accent = AccentColor()
 				local On = config.State == true
-				local Rose = Accent:Lerp(Color3.new(1, 1, 1), 0.55)
+				local Rose = Accent:Lerp(Theme.Ink(Color3.new(1, 1, 1)), 0.55)
 				local Rest = Locked and 0.96 or ((ToggleHover and not On) and 0.89 or 0.93)
 
 				ToggleFill.BackgroundColor3 = Accent
 				SmoothTween(ToggleFill, EaseSmooth, { BackgroundTransparency = On and (Locked and 0.86 or 0.7) or 1 })
 				FrameTweenObject.SetProperty({
-					BackgroundColor3 = Color3.new(1, 1, 1);
+					BackgroundColor3 = Theme.Ink(Color3.new(1, 1, 1));
 					BackgroundTransparency = Locked and 0.96 or 0.93;
 				})
 				FrameTweenObject.TweenProperty({
-					BackgroundColor3 = Color3.new(1, 1, 1);
+					BackgroundColor3 = Theme.Ink(Color3.new(1, 1, 1));
 					BackgroundTransparency = Rest;
 				})
 
-				CheckStroke.Color = On and Accent or Color3.new(1, 1, 1)
+				CheckStroke.Color = On and Accent or Theme.Ink(Color3.new(1, 1, 1))
 				SmoothTween(CheckStroke, EaseSmooth, {
 					Transparency = Locked and 0.92 or (On and 0.4 or (ToggleHover and 0.78 or 0.86)),
 				})
 				CheckGlow.ImageColor3 = Accent
-				SmoothTween(CheckGlow, EaseSmooth, { ImageTransparency = (On and not Locked) and 0.64 or 1 })
+				SmoothTween(CheckGlow, EaseSmooth, { ImageTransparency = (On and not Locked and Theme.GetPalette().Halo) and 0.64 or 1 })
 
 				for index = 1, #CheckBars do
 					CheckBars[index].BackgroundColor3 = Rose
@@ -19169,11 +19690,11 @@ end
 
 				local TrackTrans = Locked and 0.93 or 0.88
 				FrameTweenObject.SetProperty({
-					BackgroundColor3 = Color3.new(1, 1, 1);
+					BackgroundColor3 = Theme.Ink(Color3.new(1, 1, 1));
 					BackgroundTransparency = TrackTrans;
 				})
 				FrameTweenObject.TweenProperty({
-					BackgroundColor3 = Color3.new(1, 1, 1);
+					BackgroundColor3 = Theme.Ink(Color3.new(1, 1, 1));
 					BackgroundTransparency = TrackTrans;
 				})
 
@@ -19189,11 +19710,11 @@ end
 
 				local TargetTrans = Locked and 0.93 or (ToggleHover and 0.82 or 0.88)
 				FrameTweenObject.SetProperty({
-					BackgroundColor3 = Color3.new(1, 1, 1);
+					BackgroundColor3 = Theme.Ink(Color3.new(1, 1, 1));
 					BackgroundTransparency = Locked and 0.93 or 0.88;
 				})
 				FrameTweenObject.TweenProperty({
-					BackgroundColor3 = Color3.new(1, 1, 1);
+					BackgroundColor3 = Theme.Ink(Color3.new(1, 1, 1));
 					BackgroundTransparency = TargetTrans;
 				})
 	
@@ -19436,7 +19957,7 @@ end
 				References["InputBox_6"].Parent = References["ActionSlider"] -- StarterGui.ScreenGui.CanvasGroup.Page.ScrollingFrame.SectionFrame.Actions.ActionSlider.InputBox
 				do
 					References["BarFrame"].AnchorPoint = Vector2.new(1, 0.5)
-					References["BarFrame"].BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+					References["BarFrame"].BackgroundColor3 = Theme.Ink(Color3.fromRGB(255, 255, 255))
 					References["BarFrame"].BackgroundTransparency = 0.8999999761581421
 					References["BarFrame"].BorderColor3 = Color3.fromRGB(0, 0, 0)
 					References["BarFrame"].BorderSizePixel = 0
@@ -19714,7 +20235,7 @@ end
 		end)
 
 		Object.Signals[#Object.Signals + 1] = References["TextBox_4"].Focused:Connect(function()
-			References["TextBox_4"].TextColor3 = Color3.fromRGB(255, 255, 255)
+			References["TextBox_4"].TextColor3 = Theme.Ink(Color3.fromRGB(255, 255, 255))
 		end)
 
 		Object.CleanUp = function(self)
@@ -19908,7 +20429,7 @@ end
 				References["InputBox_5"].Parent = References["ActionInput"] -- StarterGui.ScreenGui.CanvasGroup.Page.ScrollingFrame.SectionFrame.Actions.ActionInput.InputBox
 				do
 					References["TextBoxFrame_3"].AnchorPoint = Vector2.new(1, 0.5)
-					References["TextBoxFrame_3"].BackgroundColor3 = Color3.new(1, 1, 1)
+					References["TextBoxFrame_3"].BackgroundColor3 = Theme.Ink(Color3.new(1, 1, 1))
 					References["TextBoxFrame_3"].BackgroundTransparency = 0.93
 					References["TextBoxFrame_3"].BorderColor3 = Color3.fromRGB(0, 0, 0)
 					References["TextBoxFrame_3"].BorderSizePixel = 0
@@ -19922,7 +20443,7 @@ end
 						References["UICorner_13"].Parent = References["TextBoxFrame_3"] -- StarterGui.ScreenGui.CanvasGroup.Page.ScrollingFrame.SectionFrame.Actions.ActionInput.InputBox.TextBoxFrame.UICorner
 						local InputStroke = Instance.new("UIStroke")
 						InputStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
-						InputStroke.Color = Color3.new(1, 1, 1)
+						InputStroke.Color = Theme.Ink(Color3.new(1, 1, 1))
 						InputStroke.Thickness = 1
 						InputStroke.Transparency = 0.93
 						InputStroke.Parent = References["TextBoxFrame_3"]
@@ -19946,7 +20467,7 @@ end
 						References["TextBox_3"].FontSize = Enum.FontSize.Size14
 						References["TextBox_3"].PlaceholderColor3 = Color3.fromRGB(106.00000128149986, 114.0000008046627, 128.0000075697899)
 						References["TextBox_3"].PlaceholderText = config.PlaceholderText or "Input..."
-						References["TextBox_3"].TextColor3 = Color3.fromRGB(255, 255, 255)
+						References["TextBox_3"].TextColor3 = Theme.Ink(Color3.fromRGB(255, 255, 255))
 						References["TextBox_3"].TextScaled = false
 						References["TextBox_3"].Text = config.Value or ""
 						References["TextBox_3"].TextSize = 16
@@ -20108,7 +20629,7 @@ end
 		Title.FontFace = Rows.ActionRowTitleFont
 		Title.Text = config.Text or "Status"
 		Title.RichText = true
-		Title.TextColor3 = Color3.fromRGB(255, 255, 255)
+		Title.TextColor3 = Theme.Ink(Color3.fromRGB(255, 255, 255))
 		Title.TextSize = Rows.ActionRowTitleTextSize
 		Title.TextScaled = false
 		Title.TextWrapped = false
@@ -20126,7 +20647,7 @@ end
 		Body.FontFace = BodyFace
 		Body.Text = Text
 		Body.RichText = true
-		Body.TextColor3 = Color3.fromRGB(255, 255, 255)
+		Body.TextColor3 = Theme.Ink(Color3.fromRGB(255, 255, 255))
 		Body.TextSize = 14
 		Body.TextScaled = false
 		Body.TextWrapped = true
@@ -20309,7 +20830,7 @@ end
 			References["UICorner_31"].Parent = References["ColorSwatchButton"]
 
 			References["UIStroke_20"].ApplyStrokeMode = Enum.ApplyStrokeMode.Border
-			References["UIStroke_20"].Color = Color3.fromRGB(255, 255, 255)
+			References["UIStroke_20"].Color = Theme.Ink(Color3.fromRGB(255, 255, 255))
 			References["UIStroke_20"].Transparency = 0.80
 			References["UIStroke_20"].Thickness = 1
 			References["UIStroke_20"].Parent = References["ColorSwatchButton"]
@@ -20327,7 +20848,7 @@ end
 			References["UICorner_32"].CornerRadius = UDim.new(0, 10)
 			References["UICorner_32"].Parent = References["TextBoxFrame_20"]
 
-			References["UIStroke_21"].Color = Color3.fromRGB(255, 255, 255)
+			References["UIStroke_21"].Color = Theme.Ink(Color3.fromRGB(255, 255, 255))
 			References["UIStroke_21"].Transparency = 1
 			References["UIStroke_21"].Thickness = 1
 			References["UIStroke_21"].Parent = References["TextBoxFrame_20"]
@@ -20335,7 +20856,7 @@ end
 			References["TextBox_20"].ClearTextOnFocus = false
 			References["TextBox_20"].FontFace = Font.new("rbxasset://fonts/families/Nunito.json", Enum.FontWeight.SemiBold, Enum.FontStyle.Normal)
 			References["TextBox_20"].PlaceholderColor3 = Helpers.ColorPickerMuted
-			References["TextBox_20"].TextColor3 = Color3.fromRGB(255, 240, 240)
+			References["TextBox_20"].TextColor3 = Theme.Ink(Color3.fromRGB(255, 240, 240))
 			References["TextBox_20"].TextTransparency = 0.38
 			References["TextBox_20"].TextXAlignment = Enum.TextXAlignment.Right
 			References["TextBox_20"].TextSize = 16
@@ -21316,7 +21837,7 @@ end
 				do
 					References["TextBoxFrame_2"].AnchorPoint = Vector2.new(1, 0.5)
 					-- light glass field, same as the CreateMiniDropdown chip
-					References["TextBoxFrame_2"].BackgroundColor3 = Color3.new(1, 1, 1)
+					References["TextBoxFrame_2"].BackgroundColor3 = Theme.Ink(Color3.new(1, 1, 1))
 					References["TextBoxFrame_2"].BackgroundTransparency = 0.93
 					References["TextBoxFrame_2"].BorderColor3 = Color3.fromRGB(0, 0, 0)
 					References["TextBoxFrame_2"].BorderSizePixel = 0
@@ -21348,7 +21869,7 @@ end
 						References["TextBox_2"].PlaceholderColor3 = Theme.GetPalette().Muted
 						References["TextBox_2"].PlaceholderText = config.PlaceholderText or "Option"
 						References["TextBox_2"].Text = ""
-						References["TextBox_2"].TextColor3 = Color3.fromRGB(255, 255, 255)
+						References["TextBox_2"].TextColor3 = Theme.Ink(Color3.fromRGB(255, 255, 255))
 						References["TextBox_2"].TextScaled = false
 						References["TextBox_2"].TextSize = 17
 						References["TextBox_2"].TextWrap = false
@@ -21372,7 +21893,7 @@ end
 				References["ScrollingFrame_3"].CanvasSize = UDim2.new(0, 0, 0, 0)
 				References["ScrollingFrame_3"].ElasticBehavior = Enum.ElasticBehavior.Always
 				References["ScrollingFrame_3"].ScrollBarThickness = 3
-				References["ScrollingFrame_3"].ScrollBarImageColor3 = Color3.new(1, 1, 1)
+				References["ScrollingFrame_3"].ScrollBarImageColor3 = Theme.Ink(Color3.new(1, 1, 1))
 				References["ScrollingFrame_3"].ScrollBarImageTransparency = 0.72
 				References["ScrollingFrame_3"].ScrollingDirection = Enum.ScrollingDirection.Y
 				References["ScrollingFrame_3"].VerticalScrollBarInset = Enum.ScrollBarInset.Always
@@ -21431,7 +21952,7 @@ end
 						References["TextLabel_13"].FontFace = Font.new("rbxasset://fonts/families/Nunito.json", Enum.FontWeight.SemiBold, Enum.FontStyle.Normal)
 						References["TextLabel_13"].FontSize = Enum.FontSize.Size14
 						References["TextLabel_13"].Text = "Unselect All"
-						References["TextLabel_13"].TextColor3 = Color3.fromRGB(255, 255, 255)
+						References["TextLabel_13"].TextColor3 = Theme.Ink(Color3.fromRGB(255, 255, 255))
 						References["TextLabel_13"].TextScaled = false
 						References["TextLabel_13"].TextSize = 12
 						References["TextLabel_13"].TextWrap = false
@@ -21478,7 +21999,7 @@ end
 				local PanelStroke = Instance.new("UIStroke")
 				PanelStroke.Name = "PanelStroke"
 				PanelStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
-				PanelStroke.Color = Color3.new(1, 1, 1)
+				PanelStroke.Color = Theme.Ink(Color3.new(1, 1, 1))
 				PanelStroke.Transparency = 0.9
 				PanelStroke.Parent = References["ActionDropdown2"]
 
@@ -21573,7 +22094,7 @@ end
 
 				local Stroke = Instance.new("UIStroke")
 				Stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
-				Stroke.Color = Color3.new(1, 1, 1)
+				Stroke.Color = Theme.Ink(Color3.new(1, 1, 1))
 				Stroke.Transparency = 0.86
 				Stroke.Parent = References["Frame_4"]
 
@@ -21609,7 +22130,7 @@ end
 					Bar.Active = false
 					Bar.BorderSizePixel = 0
 					Bar.AnchorPoint = Vector2.new(0, 0)
-					Bar.BackgroundColor3 = Color3.new(1, 1, 1)
+					Bar.BackgroundColor3 = Theme.Ink(Color3.new(1, 1, 1))
 					Bar.BackgroundTransparency = 1
 					Bar.Size = index == 1 and UDim2.fromOffset(6, 2) or UDim2.fromOffset(11, 2)
 					Bar.Position = index == 1 and UDim2.fromOffset(1, 8) or UDim2.fromOffset(3, 6)
@@ -21645,7 +22166,7 @@ end
 					local Accent = AccentColor()
 					local On = config.State == true
 					local Locked = config.Locked == true
-					local Rose = Accent:Lerp(Color3.new(1, 1, 1), 0.55)
+					local Rose = Accent:Lerp(Theme.Ink(Color3.new(1, 1, 1)), 0.55)
 					local Rest = Locked and 0.96 or ((Check.Hover and not On) and 0.89 or 0.93)
 
 					References["ActionDropdown2"].GroupTransparency = On and 0 or 0.5
@@ -21654,20 +22175,20 @@ end
 					Check.Fill.BackgroundColor3 = Accent
 					SmoothTween(Check.Fill, EaseSmooth, { BackgroundTransparency = On and (Locked and 0.86 or 0.7) or 1 })
 					FrameTweenObject.SetProperty({
-						BackgroundColor3 = Color3.new(1, 1, 1);
+						BackgroundColor3 = Theme.Ink(Color3.new(1, 1, 1));
 						BackgroundTransparency = Locked and 0.96 or 0.93;
 					})
 					FrameTweenObject.TweenProperty({
-						BackgroundColor3 = Color3.new(1, 1, 1);
+						BackgroundColor3 = Theme.Ink(Color3.new(1, 1, 1));
 						BackgroundTransparency = Rest;
 					})
 
-					Check.Stroke.Color = On and Accent or Color3.new(1, 1, 1)
+					Check.Stroke.Color = On and Accent or Theme.Ink(Color3.new(1, 1, 1))
 					SmoothTween(Check.Stroke, EaseSmooth, {
 						Transparency = Locked and 0.92 or (On and 0.4 or (Check.Hover and 0.78 or 0.86)),
 					})
 					Check.Glow.ImageColor3 = Accent
-					SmoothTween(Check.Glow, EaseSmooth, { ImageTransparency = (On and not Locked) and 0.72 or 1 })
+					SmoothTween(Check.Glow, EaseSmooth, { ImageTransparency = (On and not Locked and Theme.GetPalette().Halo) and 0.72 or 1 })
 
 					for index = 1, #Check.Bars do
 						Check.Bars[index].BackgroundColor3 = Rose
@@ -22219,7 +22740,7 @@ end
 			local FieldStroke = Instance.new("UIStroke")
 			FieldStroke.Name = "FieldStroke"
 			FieldStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
-			FieldStroke.Color = Color3.new(1, 1, 1)
+			FieldStroke.Color = Theme.Ink(Color3.new(1, 1, 1))
 			FieldStroke.Thickness = 1
 			FieldStroke.Transparency = 0.93
 			FieldStroke.Parent = References["TextBoxFrame_2"]
@@ -22503,7 +23024,7 @@ end
 						References["ImageButton_6"].Interactable = false
 						References["ImageButton_6"].Active = false
 						References["ImageButton_6"].ImageContent = Content.fromUri(ResolveAsset("rbxassetid://78369572108119"))
-						References["ImageButton_6"].ImageColor3 = Color3.fromRGB(255, 255, 255)
+						References["ImageButton_6"].ImageColor3 = Theme.Ink(Color3.fromRGB(255, 255, 255))
 						References["ImageButton_6"].ImageTransparency = 1
 						References["ImageButton_6"].AnchorPoint = Vector2.new(0.5, 0.5)
 						References["ImageButton_6"].BackgroundColor3 = Color3.fromRGB(255, 255, 255)
@@ -22518,7 +23039,7 @@ end
 					do
 						References["UIStroke_11"].ApplyStrokeMode = Enum.ApplyStrokeMode.Border
 						References["UIStroke_11"].BorderStrokePosition = Enum.BorderStrokePosition.Inner
-						References["UIStroke_11"].Color = Color3.fromRGB(255, 255, 255)
+						References["UIStroke_11"].Color = Theme.Ink(Color3.fromRGB(255, 255, 255))
 						References["UIStroke_11"].Thickness = 2
 						References["UIStroke_11"].Transparency = 0.8999999761581421
 						References["UIStroke_11"].Parent = References["Frame_8"] -- StarterGui.ScreenGui.CanvasGroup.Page.ScrollingFrame.SectionFrame.Actions.ActionDropdown2.ScrollingFrame.ActionToggle.InputBox.Frame.UIStroke
@@ -22535,7 +23056,7 @@ end
 			Hit.Position = UDim2.new(0, 0, 0.5, 0)
 			Hit.Size = UDim2.new(1, 0, 1, 0)
 			Hit.AutoButtonColor = false
-			Hit.BackgroundColor3 = Color3.new(1, 1, 1)
+			Hit.BackgroundColor3 = Theme.Ink(Color3.new(1, 1, 1))
 			Hit.BackgroundTransparency = 1
 
 			local Corner = Instance.new("UICorner")
@@ -22546,7 +23067,7 @@ end
 			RowStroke.Name = "SoftStroke"
 			RowStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
 			RowStroke.BorderStrokePosition = Enum.BorderStrokePosition.Inner
-			RowStroke.Color = Color3.new(1, 1, 1)
+			RowStroke.Color = Theme.Ink(Color3.new(1, 1, 1))
 			RowStroke.Transparency = 1
 			RowStroke.Parent = Hit
 			References["SoftStroke"] = RowStroke
@@ -22742,7 +23263,7 @@ end
 			local Lit = On or Hovered
 			local Hit = References["InputBox_8"]
 
-			Hit.BackgroundColor3 = On and Accent or Color3.new(1, 1, 1)
+			Hit.BackgroundColor3 = On and Accent or Theme.Ink(Color3.new(1, 1, 1))
 
 			if Building then
 				Hit.BackgroundTransparency = On and 0.83 or 1
@@ -22755,13 +23276,13 @@ end
 			References["Frame_8"].Visible = On
 
 			for _, Bar in References["CheckBars"] do
-				Bar.BackgroundColor3 = Accent:Lerp(Color3.new(1, 1, 1), 0.35)
+				Bar.BackgroundColor3 = Accent:Lerp(Theme.Ink(Color3.new(1, 1, 1)), 0.35)
 			end
 
 			NameLabel.FontFace = On and OptionFontChosen or OptionFontIdle
-			NameLabel.TextColor3 = On and Color3.new(1, 1, 1) or (Lit and Theme.GetPalette().Text or Color3.fromRGB(255, 240, 240))
+			NameLabel.TextColor3 = On and Theme.Ink(Color3.new(1, 1, 1)) or (Lit and Theme.GetPalette().Text or Theme.Ink(Color3.fromRGB(255, 240, 240)))
 			NameLabel.TextTransparency = Lit and 0 or 0.32
-			SuffixLabel.TextColor3 = On and Color3.new(1, 1, 1) or Theme.GetPalette().Muted
+			SuffixLabel.TextColor3 = On and Theme.Ink(Color3.new(1, 1, 1)) or Theme.GetPalette().Muted
 		end
 
 		Object.Signals[#Object.Signals + 1] = References["InputBox_8"].MouseEnter:Connect(function()
@@ -23016,7 +23537,7 @@ end
 			References["ActionMode"].Parent = Parent
 	
 			TitleLabel = Instance.new("TextLabel")
-			TitleLabel.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+			TitleLabel.BackgroundColor3 = Theme.Ink(Color3.fromRGB(255, 255, 255))
 			TitleLabel.BackgroundTransparency = 1
 			TitleLabel.BorderColor3 = Color3.fromRGB(0, 0, 0)
 			TitleLabel.BorderSizePixel = 0
@@ -23045,7 +23566,7 @@ end
 
 			local ModeStripStroke = Instance.new("UIStroke")
 			ModeStripStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
-			ModeStripStroke.Color = Color3.new(1, 1, 1)
+			ModeStripStroke.Color = Theme.Ink(Color3.new(1, 1, 1))
 			ModeStripStroke.Transparency = 0.92
 			ModeStripStroke.Thickness = 1
 			ModeStripStroke.Parent = ModeStrip
@@ -23080,7 +23601,7 @@ end
 			local ThumbSheen = Instance.new("Frame")
 			ThumbSheen.Name = "Sheen"
 			ThumbSheen.Active = false
-			ThumbSheen.BackgroundColor3 = Color3.new(1, 1, 1)
+			ThumbSheen.BackgroundColor3 = Theme.Ink(Color3.new(1, 1, 1))
 			ThumbSheen.BackgroundTransparency = 0.72
 			ThumbSheen.BorderSizePixel = 0
 			ThumbSheen.Position = UDim2.fromOffset(7, 0)
@@ -23192,9 +23713,9 @@ end
 				local Glass = Theme.IsGlass()
 				local Locked = config.Locked == true
 
-				ModeStripStroke.Color = Glass and Color3.new(1, 1, 1) or Palette.SectionStroke
+				ModeStripStroke.Color = Glass and Theme.Ink(Color3.new(1, 1, 1)) or Palette.SectionStroke
 				ModeStripStroke.Transparency = Glass and 0.92 or 0
-				ModeStrip.BackgroundTransparency = Glass and 0.8 or 0.7
+				ModeStrip.BackgroundTransparency = Palette.Ink and 0.95 or Glass and 0.8 or 0.7
 
 				if Variant == "Solid" then
 					Thumb.BackgroundColor3 = Color3.new(1, 1, 1)
@@ -23222,7 +23743,7 @@ end
 
 					Segment.Label.FontFace = IsSelected and SegmentFontActive or SegmentFontIdle
 					SmoothTween(Segment.Label, EaseSmooth, {
-						TextColor3 = IsSelected and Color3.new(1, 1, 1) or Color3.fromRGB(255, 240, 240),
+						TextColor3 = IsSelected and (Variant == "Solid" and Theme.OnAccent() or Theme.Ink(Color3.new(1, 1, 1))) or Theme.Ink(Color3.fromRGB(255, 240, 240)),
 						TextTransparency = IsSelected and 0 or 0.38,
 					})
 
@@ -23248,7 +23769,7 @@ end
 				SegmentButton.AutoButtonColor = false
 				SegmentButton.ImageTransparency = 1
 				SegmentButton.AnchorPoint = Vector2.new(0, 0.5)
-				SegmentButton.BackgroundColor3 = Color3.new(1, 1, 1)
+				SegmentButton.BackgroundColor3 = Theme.Ink(Color3.new(1, 1, 1))
 				SegmentButton.BackgroundTransparency = 1
 				SegmentButton.BorderSizePixel = 0
 				SegmentButton.LayoutOrder = order
@@ -23264,7 +23785,7 @@ end
 
 				local SegmentStroke = Instance.new("UIStroke")
 				SegmentStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
-				SegmentStroke.Color = Color3.new(1, 1, 1)
+				SegmentStroke.Color = Theme.Ink(Color3.new(1, 1, 1))
 				SegmentStroke.Thickness = 1
 				SegmentStroke.Transparency = 1
 				SegmentStroke.Parent = SegmentButton
@@ -23273,7 +23794,7 @@ end
 				SegmentLabel.FontFace = SegmentFontIdle
 				SegmentLabel.Text = ModeName
 				SegmentLabel.RichText = true
-				SegmentLabel.TextColor3 = Color3.fromRGB(255, 240, 240)
+				SegmentLabel.TextColor3 = Theme.Ink(Color3.fromRGB(255, 240, 240))
 				SegmentLabel.TextTransparency = 0.38
 				SegmentLabel.TextScaled = false
 				SegmentLabel.TextSize = 17
@@ -23314,7 +23835,7 @@ end
 						return
 					end
 
-					SmoothTween(SegmentLabel, EaseFast, { TextColor3 = Color3.fromRGB(255, 240, 240), TextTransparency = 0.38 })
+					SmoothTween(SegmentLabel, EaseFast, { TextColor3 = Theme.Ink(Color3.fromRGB(255, 240, 240)), TextTransparency = 0.38 })
 				end)
 
 				for _, signal in {
@@ -23469,11 +23990,11 @@ end
 		Chip.AutoButtonColor = false
 		Chip.Text = ""
 		Chip.AnchorPoint = Vector2.new(1, 0.5)
-		Chip.BackgroundColor3 = Color3.new(1, 1, 1)
+		Chip.BackgroundColor3 = Theme.Ink(Color3.new(1, 1, 1))
 		Chip.BackgroundTransparency = 0.93
 		Chip.BorderSizePixel = 0
 		Chip.Position = UDim2.new(1, -Rows.ActionRowTitleRightInset, 0.5, 0)
-		Chip.Size = UDim2.fromOffset(Rows.ActionRowFieldControlWidth, 34)
+		Chip.Size = UDim2.fromOffset(config.ControlWidth or Rows.ActionRowFieldControlWidth, 34)
 		Chip.ZIndex = 3
 		Chip.Parent = Row
 
@@ -23483,7 +24004,7 @@ end
 
 		local ChipStroke = Instance.new("UIStroke")
 		ChipStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
-		ChipStroke.Color = Color3.new(1, 1, 1)
+		ChipStroke.Color = Theme.Ink(Color3.new(1, 1, 1))
 		ChipStroke.Thickness = 1
 		ChipStroke.Transparency = 0.93
 		ChipStroke.Parent = Chip
@@ -23517,7 +24038,7 @@ end
 
 		for index = 1, 2 do
 			local Bar = Instance.new("Frame")
-			Bar.BackgroundColor3 = Color3.fromRGB(255, 240, 240)
+			Bar.BackgroundColor3 = Theme.Ink(Color3.fromRGB(255, 240, 240))
 			Bar.BackgroundTransparency = 0.38
 			Bar.BorderSizePixel = 0
 			Bar.AnchorPoint = Vector2.new(0.5, 0.5)
@@ -23596,7 +24117,7 @@ end
 
 		local MenuStroke = Instance.new("UIStroke")
 		MenuStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
-		MenuStroke.Color = Color3.new(1, 1, 1)
+		MenuStroke.Color = Theme.Ink(Color3.new(1, 1, 1))
 		MenuStroke.Transparency = 0.90
 		MenuStroke.Thickness = 1
 		MenuStroke.Parent = Menu
@@ -23649,7 +24170,7 @@ end
 		-- Kept for scripts that look it up; the soft list uses a flat search bar, so it stays hidden.
 		local MenuSearchPill = Instance.new("Frame")
 		MenuSearchPill.Name = "SearchPill"
-		MenuSearchPill.BackgroundColor3 = Color3.new(1, 1, 1)
+		MenuSearchPill.BackgroundColor3 = Theme.Ink(Color3.new(1, 1, 1))
 		MenuSearchPill.BackgroundTransparency = 0.95
 		MenuSearchPill.BorderSizePixel = 0
 		MenuSearchPill.Position = UDim2.new(0, 8, 0, 8)
@@ -23664,13 +24185,13 @@ end
 
 		local MenuSearchPillStroke = Instance.new("UIStroke")
 		MenuSearchPillStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
-		MenuSearchPillStroke.Color = Color3.new(1, 1, 1)
+		MenuSearchPillStroke.Color = Theme.Ink(Color3.new(1, 1, 1))
 		MenuSearchPillStroke.Transparency = 0.93
 		MenuSearchPillStroke.Parent = MenuSearchPill
 
 		local MenuDivider = Instance.new("Frame")
 		MenuDivider.Name = "Divider"
-		MenuDivider.BackgroundColor3 = Color3.new(1, 1, 1)
+		MenuDivider.BackgroundColor3 = Theme.Ink(Color3.new(1, 1, 1))
 		MenuDivider.BackgroundTransparency = 0.93
 		MenuDivider.BorderSizePixel = 0
 		MenuDivider.Size = UDim2.new(1, 0, 0, 1)
@@ -23689,7 +24210,7 @@ end
 		Scroll.ScrollBarThickness = 3
 		Scroll.ScrollBarImageTransparency = 0.72
 		Scroll.VerticalScrollBarInset = Enum.ScrollBarInset.None
-		Scroll.ScrollBarImageColor3 = Color3.new(1, 1, 1)
+		Scroll.ScrollBarImageColor3 = Theme.Ink(Color3.new(1, 1, 1))
 		Scroll.ScrollingDirection = Enum.ScrollingDirection.Y
 		Scroll.Active = true
 		Scroll.ZIndex = 6
@@ -23791,6 +24312,10 @@ end
 				return "None"
 			end
 
+			if config.AllText and Count == #Names then
+				return config.AllText
+			end
+
 			if Count == 1 then
 				return Selected[1]
 			end
@@ -23814,13 +24339,13 @@ end
 
 			ChipLabel.Text = Caption
 			if Caption == "None" then
-				ChipLabel.TextColor3 = Color3.fromRGB(255, 235, 235)
+				ChipLabel.TextColor3 = Theme.Ink(Color3.fromRGB(255, 235, 235))
 				ChipLabel.TextTransparency = 0.62
 			else
 				ChipLabel.TextColor3 = Theme.GetPalette().Text
 				ChipLabel.TextTransparency = 0
 			end
-			Chip.Size = UDim2.fromOffset(Rows.ActionRowFieldControlWidth, 34)
+			Chip.Size = UDim2.fromOffset(config.ControlWidth or Rows.ActionRowFieldControlWidth, 34)
 			SyncTitle()
 		end
 
@@ -23832,49 +24357,50 @@ end
 
 			local Accent = AccentColor()
 
-			Chip.BackgroundColor3 = Color3.new(1, 1, 1)
+			Chip.BackgroundColor3 = Theme.Ink(Color3.new(1, 1, 1))
 			Chip.BackgroundTransparency = Menu.Visible and 0.90 or 0.93
-			ChipStroke.Color = Color3.new(1, 1, 1)
+			ChipStroke.Color = Theme.Ink(Color3.new(1, 1, 1))
 			ChipStroke.Transparency = Menu.Visible and 0.86 or 0.93
-			Menu.BackgroundColor3 = Palette.Popover or Palette.Navigation
+			Menu.BackgroundColor3 = Palette.Popover:Lerp(Palette.Control, 0.5)
 			Menu.BackgroundTransparency = Theme.GetBlur() and 0.06 or 0.03
 			MenuBlur.SetEnabled(Menu.Visible and Theme.GetBlur())
 			MenuTint.BackgroundColor3 = Accent
-			MenuStroke.Color = Color3.new(1, 1, 1)
+			MenuStroke.Color = Theme.Ink(Color3.new(1, 1, 1))
 			MenuStroke.Transparency = 0.90
-			MenuHeader.TextColor3 = Color3.fromRGB(255, 235, 235)
+			MenuHeader.TextColor3 = Theme.Ink(Color3.fromRGB(255, 235, 235))
 			MenuHeader.TextTransparency = 0.60
 			MenuSearch.TextColor3 = Palette.Text
 			MenuSearch.PlaceholderColor3 = Color3.fromRGB(165, 148, 152)
-			MenuSearchIcon.ImageColor3 = Color3.fromRGB(255, 235, 235)
+			MenuSearchIcon.ImageColor3 = Theme.Ink(Color3.fromRGB(255, 235, 235))
 			MenuSearchIcon.ImageTransparency = 0.60
 			TitleLabel.TextColor3 = Palette.Text
 			if ChipLabel.Text == "None" then
-				ChipLabel.TextColor3 = Color3.fromRGB(255, 235, 235)
+				ChipLabel.TextColor3 = Theme.Ink(Color3.fromRGB(255, 235, 235))
 				ChipLabel.TextTransparency = 0.62
 			else
 				ChipLabel.TextColor3 = Palette.Text
 				ChipLabel.TextTransparency = 0
 			end
-			Scroll.ScrollBarImageColor3 = Color3.new(1, 1, 1)
+			Scroll.ScrollBarImageColor3 = Theme.Ink(Color3.new(1, 1, 1))
 			SmoothTween(Glyph, EaseSmooth, { Rotation = Menu.Visible and 180 or 0 })
 
 			for index = 1, #Bars do
-				Bars[index].BackgroundColor3 = Color3.fromRGB(255, 240, 240)
+				Bars[index].BackgroundColor3 = Theme.Ink(Color3.fromRGB(255, 240, 240))
 				Bars[index].BackgroundTransparency = Menu.Visible and 0.15 or 0.38
 			end
 
 			for index = 1, #Object.Rows do
 				local Entry = Object.Rows[index]
 				local Selected = config.Options[Entry.Name] == true
+				local Filled = Selected and not config.MultiSelect
 
 				-- Soft list: idle rows have no fill or outline; the chosen row is a red glass wash.
-				Entry.Button.BackgroundColor3 = Selected and Accent or Color3.new(1, 1, 1)
-				Entry.Button.BackgroundTransparency = Selected and 0.83 or 1
+				Entry.Button.BackgroundColor3 = Filled and Accent or Theme.Ink(Color3.new(1, 1, 1))
+				Entry.Button.BackgroundTransparency = Filled and 0.83 or (Entry.Hovered and 0.945 or 1)
 
 				if Entry.Stroke then
 					Entry.Stroke.Color = Accent
-					Entry.Stroke.Transparency = Selected and 0.72 or 1
+					Entry.Stroke.Transparency = Filled and 0.72 or 1
 				end
 
 				Entry.NameLabel.Position = UDim2.new(0, 11, 0.5, 0)
@@ -23883,21 +24409,23 @@ end
 					Entry.SuffixLabel.Position = UDim2.new(0, 11 + Entry.NameWidth + 8, 0.5, 0)
 				end
 				Entry.NameLabel.FontFace = Selected and OptFontSel or OptFontIdle
-				Entry.NameLabel.TextColor3 = Selected and Color3.fromRGB(255, 255, 255) or Color3.fromRGB(255, 240, 240)
+				Entry.NameLabel.TextColor3 = Selected and Theme.Ink(Color3.fromRGB(255, 255, 255)) or Theme.Ink(Color3.fromRGB(255, 240, 240))
 				Entry.NameLabel.TextTransparency = Selected and 0 or 0.32
 
-				if Entry.Check then
+				if Entry.PaintBox then
+					Entry.PaintBox(Selected, Entry.Hovered, Accent)
+				else
 					Entry.Check.Visible = Selected
 
 					for _, Stroke in Entry.Check:GetChildren() do
 						if Stroke:IsA("Frame") then
-							Stroke.BackgroundColor3 = Accent:Lerp(Color3.new(1, 1, 1), 0.35)
+							Stroke.BackgroundColor3 = Accent:Lerp(Theme.Ink(Color3.new(1, 1, 1)), 0.35)
 						end
 					end
 				end
 
 				if Entry.SuffixLabel then
-					Entry.SuffixLabel.TextColor3 = Selected and Color3.fromRGB(255, 255, 255) or Palette.Muted
+					Entry.SuffixLabel.TextColor3 = Selected and Theme.Ink(Color3.fromRGB(255, 255, 255)) or Palette.Muted
 				end
 			end
 		end
@@ -23919,16 +24447,17 @@ end
 				end
 			end
 
-			Width = math.clamp(Width + 14, Rows.ActionRowFieldControlWidth, 290)
+			Width = config.ControlWidth and math.clamp(Width, config.ControlWidth, 290) or math.clamp(Width + 14, Rows.ActionRowFieldControlWidth, 290)
 
 			local Count = #names
 			local Searchable = Count >= 5
-			HeaderHeight = Searchable and 38 or 30
-			MenuHeader.Visible = not Searchable
+			local Titled = not Searchable and config.Text ~= ""
+			HeaderHeight = Searchable and 38 or (Titled and 30 or 0)
+			MenuHeader.Visible = Titled
 			MenuSearch.Visible = Searchable
 			MenuSearchIcon.Visible = Searchable
 			MenuSearchPill.Visible = false
-			MenuDivider.Visible = true
+			MenuDivider.Visible = HeaderHeight > 0
 			MenuDivider.Position = UDim2.new(0, 0, 0, HeaderHeight - 1)
 			Scroll.Position = UDim2.new(0, 0, 0, HeaderHeight)
 			Scroll.Size = UDim2.new(1, 0, 1, -HeaderHeight)
@@ -24118,7 +24647,7 @@ end
 				Button.AutoButtonColor = false
 				Button.Active = true
 				Button.Text = ""
-				Button.BackgroundColor3 = Color3.new(1, 1, 1)
+				Button.BackgroundColor3 = Theme.Ink(Color3.new(1, 1, 1))
 				Button.BackgroundTransparency = 1
 				Button.BorderSizePixel = 0
 				Button.LayoutOrder = index
@@ -24132,7 +24661,7 @@ end
 
 				local RowStroke = Instance.new("UIStroke")
 				RowStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
-				RowStroke.Color = Color3.new(1, 1, 1)
+				RowStroke.Color = Theme.Ink(Color3.new(1, 1, 1))
 				RowStroke.Transparency = 1
 				RowStroke.Parent = Button
 
@@ -24209,26 +24738,44 @@ end
 					NameLabel = NameLabel,
 					SuffixLabel = SuffixLabel,
 					Check = Check,
+					Hovered = false,
+					PaintBox = config.MultiSelect and Helpers.CheckBox(Button, UDim2.new(1, -7, 0.5, 0), 8) or nil,
 					Stroke = RowStroke,
 					NameWidth = NameWidth,
 				}
 
+				local Entry = Object.Rows[#Object.Rows]
+
 				-- not kept in Object.Signals: they close with the button, and every Rebuild makes new ones
 				Button.MouseEnter:Connect(function()
-					if config.Locked or config.Options[Name] == true then
+					Entry.Hovered = true
+
+					if config.Locked or (config.Options[Name] == true and not config.MultiSelect) then
 						return
 					end
-					Button.BackgroundColor3 = Color3.new(1, 1, 1)
+
+					if Entry.PaintBox then
+						Entry.PaintBox(config.Options[Name] == true, true, AccentColor())
+					end
+
+					Button.BackgroundColor3 = Theme.Ink(Color3.new(1, 1, 1))
 					SmoothTween(Button, EaseFast, { BackgroundTransparency = 0.945 })
 					SmoothTween(NameLabel, EaseFast, { TextColor3 = Theme.GetPalette().Text, TextTransparency = 0 })
 				end)
 
 				Button.MouseLeave:Connect(function()
+					Entry.Hovered = false
+
+					if Entry.PaintBox then
+						Entry.PaintBox(config.Options[Name] == true, false, AccentColor())
+						SmoothTween(Button, EaseFast, { BackgroundTransparency = 1 })
+					end
+
 					if config.Options[Name] == true then
 						return
 					end
 					SmoothTween(Button, EaseFast, { BackgroundTransparency = 1 })
-					SmoothTween(NameLabel, EaseFast, { TextColor3 = Color3.fromRGB(255, 240, 240), TextTransparency = 0.32 })
+					SmoothTween(NameLabel, EaseFast, { TextColor3 = Theme.Ink(Color3.fromRGB(255, 240, 240)), TextTransparency = 0.32 })
 				end)
 
 				ClickEvent(Button, function()
@@ -24492,6 +25039,52 @@ end
 		return Instance_
 	end
 
+	Helpers.Inside = function(gui, x, y)
+		local Position, Size = gui.AbsolutePosition, gui.AbsoluteSize
+
+		return x >= Position.X and x <= Position.X + Size.X and y >= Position.Y and y <= Position.Y + Size.Y
+	end
+
+	Helpers.CheckBox = function(parent, position, zIndex)
+		local Square = Helpers.New("Frame", {
+			Name = "Box",
+			Active = false,
+			AnchorPoint = Vector2.new(1, 0.5),
+			BorderSizePixel = 0,
+			Position = position,
+			Size = UDim2.fromOffset(22, 22),
+			ZIndex = zIndex,
+		}, parent)
+		Helpers.Corner(Square, UDim.new(0, 7))
+
+		local Stroke = Helpers.Stroke(Square)
+		local Bars = {}
+
+		for index = 1, 2 do
+			Bars[index] = Helpers.New("Frame", {
+				Active = false,
+				BorderSizePixel = 0,
+				Position = index == 1 and UDim2.fromOffset(5, 12) or UDim2.fromOffset(7, 10),
+				Rotation = index == 1 and 45 or -50,
+				Size = index == 1 and UDim2.fromOffset(6, 2) or UDim2.fromOffset(11, 2),
+				ZIndex = zIndex + 1,
+			}, Square)
+			Helpers.Corner(Bars[index], UDim.new(1, 0))
+		end
+
+		return function(on, hovered, accent)
+			Square.BackgroundColor3 = on and accent or Theme.Ink(Color3.new(1, 1, 1))
+			Square.BackgroundTransparency = on and 0.7 or (hovered and 0.89 or 0.93)
+			Stroke.Color = on and accent or Theme.Ink(Color3.new(1, 1, 1))
+			Stroke.Transparency = on and 0.4 or (hovered and 0.78 or 0.86)
+
+			for index = 1, #Bars do
+				Bars[index].BackgroundColor3 = accent:Lerp(Theme.Ink(Color3.new(1, 1, 1)), 0.55)
+				Bars[index].Visible = on
+			end
+		end
+	end
+
 	Helpers.Corner = function(parent, radius)
 		return Helpers.New("UICorner", { CornerRadius = radius or UDim.new(0, 10) }, parent)
 	end
@@ -24499,7 +25092,7 @@ end
 	Helpers.Stroke = function(parent, transparency)
 		return Helpers.New("UIStroke", {
 			ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
-			Color = Color3.new(1, 1, 1),
+			Color = Theme.Ink(Color3.new(1, 1, 1)),
 			Thickness = 1,
 			Transparency = transparency or 0.92,
 		}, parent)
@@ -24705,7 +25298,7 @@ end
 
 			Check.Frame = Pick.New("Frame", {
 				Name = "Check",
-				BackgroundColor3 = White,
+				BackgroundColor3 = Theme.Ink(White),
 				BackgroundTransparency = 0.93,
 				BorderSizePixel = 0,
 				Size = UDim2.fromOffset(size, size),
@@ -24739,7 +25332,7 @@ end
 			for index = 1, 2 do
 				local Bar = Pick.New("Frame", {
 					BorderSizePixel = 0,
-					BackgroundColor3 = White,
+					BackgroundColor3 = Theme.Ink(White),
 					BackgroundTransparency = 1,
 					Size = index == 1 and UDim2.fromOffset(6, 2) or UDim2.fromOffset(11, 2),
 					Position = index == 1 and UDim2.fromOffset(1, 8) or UDim2.fromOffset(3, 6),
@@ -24756,13 +25349,13 @@ end
 				local Accent = AccentColor()
 
 				Check.Fill.BackgroundColor3 = Accent
-				Check.Stroke.Color = on and Accent or White
+				Check.Stroke.Color = on and Accent or Theme.Ink(White)
 				Pick.Apply(Check.Fill, { BackgroundTransparency = on and 0.7 or 1 }, animate)
 				Pick.Apply(Check.Frame, { BackgroundTransparency = (hover and not on) and 0.89 or 0.93 }, animate)
 				Pick.Apply(Check.Stroke, { Transparency = on and 0.4 or (hover and 0.78 or 0.86) }, animate)
 
 				for index = 1, #Check.Bars do
-					Check.Bars[index].BackgroundColor3 = Accent:Lerp(White, 0.55)
+					Check.Bars[index].BackgroundColor3 = Accent:Lerp(Theme.Ink(White), 0.55)
 					Pick.Apply(Check.Bars[index], { BackgroundTransparency = on and 0 or 1 }, animate)
 				end
 
@@ -24805,7 +25398,7 @@ end
 			AutoButtonColor = false,
 			Text = "",
 			AnchorPoint = Vector2.new(1, 0.5),
-			BackgroundColor3 = White,
+			BackgroundColor3 = Theme.Ink(White),
 			BackgroundTransparency = 0.93,
 			BorderSizePixel = 0,
 			Position = UDim2.new(1, -Rows.ActionRowTitleRightInset, 0.5, 0),
@@ -24855,7 +25448,7 @@ end
 
 		for index = 1, 2 do
 			local Bar = Pick.New("Frame", {
-				BackgroundColor3 = Rose,
+				BackgroundColor3 = Theme.Ink(Rose),
 				BackgroundTransparency = 0.38,
 				BorderSizePixel = 0,
 				AnchorPoint = Vector2.new(0.5, 0.5),
@@ -24879,7 +25472,7 @@ end
 			local Open = Pick.IsOpen
 			local Hover = Pick.FieldHover and not config.Locked
 
-			FieldStroke.Color = Open and AccentColor() or White
+			FieldStroke.Color = Open and AccentColor() or Theme.Ink(White)
 			Pick.Apply(Field, { BackgroundTransparency = Open and 0.9 or (Hover and 0.89 or 0.93) }, animate)
 			Pick.Apply(FieldStroke, { Transparency = Open and 0.55 or (Hover and 0.84 or 0.93) }, animate)
 
@@ -24936,7 +25529,7 @@ end
 
 			if Count == 0 then
 				Caption.Text = "None"
-				Caption.TextColor3 = Color3.fromRGB(255, 235, 235)
+				Caption.TextColor3 = Theme.Ink(Color3.fromRGB(255, 235, 235))
 				Caption.TextTransparency = 0.62
 			else
 				Caption.Text = Picked and Pick.Escape(Picked.Name) or (Count .. " selected")
@@ -25077,7 +25670,7 @@ end
 				AutoButtonColor = false,
 				Text = "",
 				AnchorPoint = Vector2.new(1, 0),
-				BackgroundColor3 = White,
+				BackgroundColor3 = Theme.Ink(White),
 				BackgroundTransparency = 0.94,
 				BorderSizePixel = 0,
 				Position = UDim2.new(1, -16, 0, HeaderTop + 2),
@@ -25089,7 +25682,7 @@ end
 
 			for index = 1, 2 do
 				local Bar = Pick.New("Frame", {
-					BackgroundColor3 = Rose,
+					BackgroundColor3 = Theme.Ink(Rose),
 					BackgroundTransparency = 0.3,
 					BorderSizePixel = 0,
 					AnchorPoint = Vector2.new(0.5, 0.5),
@@ -25104,7 +25697,7 @@ end
 			Ui.Search = Pick.New("Frame", {
 				Name = "Search",
 				AnchorPoint = Vector2.new(1, 0),
-				BackgroundColor3 = White,
+				BackgroundColor3 = Theme.Ink(White),
 				BackgroundTransparency = 0.94,
 				BorderSizePixel = 0,
 				Position = UDim2.new(1, -58, 0, HeaderTop),
@@ -25116,7 +25709,7 @@ end
 			Ui.SearchIcon = Pick.New("ImageLabel", {
 				BackgroundTransparency = 1,
 				Image = MenuIcons.Search,
-				ImageColor3 = Rose,
+				ImageColor3 = Theme.Ink(Rose),
 				ImageTransparency = 0.45,
 				AnchorPoint = Vector2.new(0, 0.5),
 				Position = UDim2.new(0, 12, 0.5, 0),
@@ -25175,7 +25768,7 @@ end
 					RichText = true,
 					Text = Pick.HideDoneLabel,
 					TextSize = 15,
-					TextColor3 = Rose,
+					TextColor3 = Theme.Ink(Rose),
 					TextTransparency = 0.35,
 					AutomaticSize = Enum.AutomaticSize.X,
 					Size = UDim2.fromOffset(0, 34),
@@ -25195,7 +25788,7 @@ end
 				CanvasSize = UDim2.new(),
 				AutomaticCanvasSize = Enum.AutomaticSize.Y,
 				ScrollBarThickness = 3,
-				ScrollBarImageColor3 = White,
+				ScrollBarImageColor3 = Theme.Ink(White),
 				ScrollBarImageTransparency = 0.6,
 				ScrollingDirection = Enum.ScrollingDirection.Y,
 				ZIndex = 2,
@@ -25221,7 +25814,7 @@ end
 			-- footer: the count and Clear on the left, hide completed and Done on the right
 			Pick.New("Frame", {
 				Name = "Line",
-				BackgroundColor3 = White,
+				BackgroundColor3 = Theme.Ink(White),
 				BackgroundTransparency = 0.92,
 				BorderSizePixel = 0,
 				Position = UDim2.new(0, 0, 1, -FooterHeight),
@@ -25260,7 +25853,7 @@ end
 				FontFace = Pick.Fonts.Bold,
 				Text = "Clear",
 				TextSize = 16,
-				TextColor3 = AccentColor():Lerp(White, 0.35),
+				TextColor3 = AccentColor():Lerp(Theme.Ink(White), 0.35),
 				AutomaticSize = Enum.AutomaticSize.X,
 				Size = UDim2.fromOffset(0, 22),
 				LayoutOrder = 2,
@@ -25282,16 +25875,15 @@ end
 			-- the gradient tints its parent's text too, so the label is a child it does not reach
 			Ui.DoneGradient = Pick.New("UIGradient", { Rotation = 20, Color = AccentGradient() }, Ui.Done)
 			Ui.DoneScale = Pick.New("UIScale", {}, Ui.Done)
-			Pick.New("TextLabel", {
+			Helpers.PaintOnAccent(Pick.New("TextLabel", {
 				Name = "Label",
 				BackgroundTransparency = 1,
 				FontFace = Pick.Fonts.ExtraBold,
 				Text = "Done",
 				TextSize = 17,
-				TextColor3 = White,
 				Size = UDim2.fromScale(1, 1),
 				ZIndex = 5,
-			}, Ui.Done)
+			}, Ui.Done), "TextColor3")
 
 			-- events
 			local Track = function(signal)
@@ -25376,7 +25968,7 @@ end
 			end))
 
 			Track(Ui.Query.FocusLost:Connect(function()
-				Ui.SearchStroke.Color = White
+				Ui.SearchStroke.Color = Theme.Ink(White)
 				SmoothTween(Ui.SearchStroke, EaseFast, { Transparency = 0.92 })
 			end))
 
@@ -25396,7 +25988,7 @@ end
 				Name = "Chip",
 				AutoButtonColor = false,
 				Text = "",
-				BackgroundColor3 = White,
+				BackgroundColor3 = Theme.Ink(White),
 				BackgroundTransparency = 0.94,
 				BorderSizePixel = 0,
 				AutomaticSize = Enum.AutomaticSize.X,
@@ -25421,7 +26013,7 @@ end
 			for index = 1, 2 do
 				local Bar = Pick.New("Frame", {
 					BorderSizePixel = 0,
-					BackgroundColor3 = Rose,
+					BackgroundColor3 = Theme.Ink(Rose),
 					BackgroundTransparency = 0.45,
 					Size = index == 1 and UDim2.fromOffset(4, 2) or UDim2.fromOffset(8, 2),
 					Position = index == 1 and UDim2.fromOffset(0, 5) or UDim2.fromOffset(2, 4),
@@ -25437,7 +26029,7 @@ end
 				RichText = true,
 				Text = "",
 				TextSize = 13,
-				TextColor3 = Rose,
+				TextColor3 = Theme.Ink(Rose),
 				AutomaticSize = Enum.AutomaticSize.X,
 				Size = UDim2.fromOffset(0, 22),
 				LayoutOrder = 2,
@@ -25453,14 +26045,14 @@ end
 				local Note = ""
 
 				if option.Note and not Done then
-					Note = ('  <font color="#%s">%s</font>'):format((On and Accent:Lerp(White, 0.6) or Palette.Muted):ToHex(), Pick.Escape(option.Note))
+					Note = ('  <font color="#%s">%s</font>'):format((On and Accent:Lerp(Theme.Ink(White), 0.6) or Palette.Muted):ToHex(), Pick.Escape(option.Note))
 				end
 
 				Chip.Text.Text = Star .. Pick.Escape(option.Name or option.Id) .. Note
 				Chip.Tick.Visible = Done
 
 				if Done then
-					Chip.Stroke.Color = White
+					Chip.Stroke.Color = Theme.Ink(White)
 					Pick.Apply(Chip.Frame, { BackgroundTransparency = 1 }, animate)
 					Pick.Apply(Chip.Stroke, { Transparency = 0.92 }, animate)
 					Pick.Apply(Chip.Text, { TextColor3 = Palette.Muted, TextTransparency = 0.2 }, animate)
@@ -25469,13 +26061,13 @@ end
 					Chip.Stroke.Color = Accent
 					Pick.Apply(Chip.Frame, { BackgroundTransparency = 0.78 }, animate)
 					Pick.Apply(Chip.Stroke, { Transparency = 0.45 }, animate)
-					Pick.Apply(Chip.Text, { TextColor3 = White, TextTransparency = 0 }, animate)
+					Pick.Apply(Chip.Text, { TextColor3 = Theme.Ink(White), TextTransparency = 0 }, animate)
 				else
-					Chip.Frame.BackgroundColor3 = White
-					Chip.Stroke.Color = White
+					Chip.Frame.BackgroundColor3 = Theme.Ink(White)
+					Chip.Stroke.Color = Theme.Ink(White)
 					Pick.Apply(Chip.Frame, { BackgroundTransparency = Chip.Hovered and 0.9 or 0.94 }, animate)
 					Pick.Apply(Chip.Stroke, { Transparency = 0.9 }, animate)
-					Pick.Apply(Chip.Text, { TextColor3 = Chip.Hovered and Palette.Text or Rose, TextTransparency = Chip.Hovered and 0 or 0.25 }, animate)
+					Pick.Apply(Chip.Text, { TextColor3 = Chip.Hovered and Palette.Text or Theme.Ink(Rose), TextTransparency = Chip.Hovered and 0 or 0.25 }, animate)
 				end
 			end
 
@@ -25518,7 +26110,7 @@ end
 				Name = "Card",
 				AutoButtonColor = false,
 				Text = "",
-				BackgroundColor3 = White,
+				BackgroundColor3 = Theme.Ink(White),
 				BackgroundTransparency = 0.955,
 				BorderSizePixel = 0,
 				LayoutOrder = order,
@@ -25556,7 +26148,7 @@ end
 					FontFace = Pick.Fonts.ExtraBold,
 					Text = string.upper(string.sub(Pick.Plain(item.Name), 1, 1)),
 					TextSize = 20,
-					TextColor3 = Rose,
+					TextColor3 = Theme.Ink(Rose),
 					TextTransparency = 0.4,
 					Size = UDim2.fromScale(1, 1),
 					ZIndex = 5,
@@ -25648,8 +26240,8 @@ end
 					Pick.Apply(Card.Frame, { BackgroundTransparency = Card.Hovered and 0.84 or 0.87 }, animate)
 					Pick.Apply(Card.Stroke, { Transparency = 0.5 }, animate)
 				else
-					Card.Frame.BackgroundColor3 = White
-					Card.Stroke.Color = White
+					Card.Frame.BackgroundColor3 = Theme.Ink(White)
+					Card.Stroke.Color = Theme.Ink(White)
 					Pick.Apply(Card.Frame, { BackgroundTransparency = Card.Hovered and 0.935 or 0.955 }, animate)
 					Pick.Apply(Card.Stroke, { Transparency = Card.Hovered and 0.88 or 0.92 }, animate)
 				end
@@ -25719,7 +26311,7 @@ end
 
 			for _, Tab in ipairs(Pick.Tabs) do
 				local On = Pick.Group == Tab.Id
-				local Hex = (On and White or Palette.Muted):ToHex()
+				local Hex = (On and Theme.Ink(White) or Palette.Muted):ToHex()
 
 				Tab.Button.Text = Pick.Escape(Tab.Name) .. ('  <font color="#%s" transparency="%s">%d</font>'):format(Hex, On and "0.35" or "0.2", Tab.Count or 0)
 				Tab.Button.Visible = Tab.Id == "All" or (Tab.Count or 0) > 0 or On
@@ -25728,13 +26320,13 @@ end
 
 				if On then
 					Tab.Button.BackgroundColor3 = Accent
-					Pick.Apply(Tab.Button, { BackgroundTransparency = 0.8, TextColor3 = White, TextTransparency = 0 }, animate)
+					Pick.Apply(Tab.Button, { BackgroundTransparency = 0.8, TextColor3 = Theme.Ink(White), TextTransparency = 0 }, animate)
 					Pick.Apply(Tab.Stroke, { Transparency = 0.52 }, animate)
 				else
-					Tab.Button.BackgroundColor3 = White
+					Tab.Button.BackgroundColor3 = Theme.Ink(White)
 					Pick.Apply(Tab.Button, {
 						BackgroundTransparency = Tab.Hovered and 0.93 or 0.955,
-						TextColor3 = Tab.Hovered and Palette.Text or Rose,
+						TextColor3 = Tab.Hovered and Palette.Text or Theme.Ink(Rose),
 						TextTransparency = Tab.Hovered and 0 or 0.38,
 					}, animate)
 					Pick.Apply(Tab.Stroke, { Transparency = 1 }, animate)
@@ -25802,8 +26394,8 @@ end
 				FontFace = Pick.Fonts.Bold,
 				Text = Pick.Escape(name),
 				TextSize = 15,
-				TextColor3 = Rose,
-				BackgroundColor3 = White,
+				TextColor3 = Theme.Ink(Rose),
+				BackgroundColor3 = Theme.Ink(White),
 				BackgroundTransparency = 0.955,
 				BorderSizePixel = 0,
 				AutomaticSize = Enum.AutomaticSize.X,
@@ -26000,7 +26592,7 @@ end
 					RichText = true,
 					Text = Pick.Escape(Group.Name),
 					TextSize = 15,
-					TextColor3 = Rose,
+					TextColor3 = Theme.Ink(Rose),
 					TextTransparency = 0.3,
 					AutomaticSize = Enum.AutomaticSize.X,
 					Size = UDim2.fromOffset(0, 20),
@@ -26103,7 +26695,7 @@ end
 			Ui.Query.PlaceholderColor3 = Palette.Muted
 			Ui.Count.TextColor3 = Palette.Muted
 			Ui.Empty.TextColor3 = Palette.Muted
-			Ui.Clear.TextColor3 = AccentColor():Lerp(White, 0.35)
+			Ui.Clear.TextColor3 = AccentColor():Lerp(Theme.Ink(White), 0.35)
 			Ui.DoneGradient.Color = AccentGradient()
 
 			if Ui.HideCheck then
@@ -26483,7 +27075,7 @@ end
 		local Search = New("Frame", {
 			Name = "Search",
 			AnchorPoint = Vector2.new(1, 0),
-			BackgroundColor3 = White,
+			BackgroundColor3 = Theme.Ink(White),
 			BackgroundTransparency = 0.93,
 			BorderSizePixel = 0,
 			Position = UDim2.new(1, -Inset, 0, 11),
@@ -26564,7 +27156,7 @@ end
 				Name = "Card",
 				AutoButtonColor = false,
 				Text = "",
-				BackgroundColor3 = White,
+				BackgroundColor3 = Theme.Ink(White),
 				BackgroundTransparency = 0.955,
 				BorderSizePixel = 0,
 				LayoutOrder = order,
@@ -26647,7 +27239,7 @@ end
 						FontFace = Rows.ActionRowTitleFont,
 						Text = string.upper(string.sub(item.Name or item.Id, 1, 1)),
 						TextSize = 26,
-						TextColor3 = White,
+						TextColor3 = Theme.Ink(White),
 						TextTransparency = 0.5,
 						Size = UDim2.fromScale(1, 1),
 					}, Tile)
@@ -27358,7 +27950,7 @@ end
 			local Palette = Theme.GetPalette()
 			local IsNativeTheme = Theme.IsGlass()
 
-			stroke.Color = IsNativeTheme and Color3.new(1, 1, 1) or Palette.SectionStroke
+			stroke.Color = IsNativeTheme and Theme.Ink(Color3.new(1, 1, 1)) or Palette.SectionStroke
 
 			if listening then
 				chip.BackgroundColor3 = KeybindActiveColor()
@@ -27366,26 +27958,26 @@ end
 				stroke.Color = KeybindActiveColor()
 				stroke.Transparency = 0.35
 				label.Text = "..."
-				label.TextColor3 = Color3.fromRGB(255, 255, 255)
+				label.TextColor3 = Theme.Ink(Color3.fromRGB(255, 255, 255))
 				label.TextTransparency = 0
 				return
 			end
 
 			if keyName then
-				chip.BackgroundColor3 = IsNativeTheme and Color3.new(1, 1, 1) or KeybindIdleColor()
+				chip.BackgroundColor3 = IsNativeTheme and Theme.Ink(Color3.new(1, 1, 1)) or KeybindIdleColor()
 				chip.BackgroundTransparency = IsNativeTheme and 0.93 or 0.78
 				stroke.Transparency = IsNativeTheme and 0.93 or 0.55
 				label.Text = KeybindFormatDisplayName(keyName)
-				label.TextColor3 = Color3.fromRGB(255, 240, 240)
+				label.TextColor3 = Theme.Ink(Color3.fromRGB(255, 240, 240))
 				label.TextTransparency = 0.36
 				return
 			end
 
-			chip.BackgroundColor3 = IsNativeTheme and Color3.new(1, 1, 1) or KeybindIdleColor()
+			chip.BackgroundColor3 = IsNativeTheme and Theme.Ink(Color3.new(1, 1, 1)) or KeybindIdleColor()
 			chip.BackgroundTransparency = IsNativeTheme and 0.95 or 0.88
 			stroke.Transparency = IsNativeTheme and 0.94 or 0.72
 			label.Text = "-"
-			label.TextColor3 = Color3.fromRGB(255, 240, 240)
+			label.TextColor3 = Theme.Ink(Color3.fromRGB(255, 240, 240))
 			label.TextTransparency = 0.55
 		end
 
@@ -27395,7 +27987,7 @@ end
 			local Chip = Instance.new("ImageButton")
 			Chip.AutoButtonColor = false
 			Chip.ImageTransparency = 1
-			Chip.BackgroundColor3 = Color3.new(1, 1, 1)
+			Chip.BackgroundColor3 = Theme.Ink(Color3.new(1, 1, 1))
 			Chip.BackgroundTransparency = 0.93
 			Chip.BorderSizePixel = 0
 			Chip.LayoutOrder = layoutOrder
@@ -27408,7 +28000,7 @@ end
 
 			local Stroke = Instance.new("UIStroke")
 			Stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
-			Stroke.Color = Color3.new(1, 1, 1)
+			Stroke.Color = Theme.Ink(Color3.new(1, 1, 1))
 			Stroke.Thickness = 1
 			Stroke.Transparency = 0.93
 			Stroke.Parent = Chip
@@ -27417,7 +28009,7 @@ end
 			Label.FontFace = Font.new("rbxasset://fonts/families/Nunito.json", Enum.FontWeight.ExtraBold, Enum.FontStyle.Normal)
 			Label.FontSize = Enum.FontSize.Size14
 			Label.Text = displayText
-			Label.TextColor3 = Color3.fromRGB(255, 240, 240)
+			Label.TextColor3 = Theme.Ink(Color3.fromRGB(255, 240, 240))
 			Label.TextTransparency = 0.36
 			Label.TextScaled = false
 			Label.TextSize = 14
@@ -27583,16 +28175,16 @@ end
 				button.BackgroundTransparency = 0.76
 				stroke.Color = KeybindActiveColor()
 				stroke.Transparency = 0.45
-				icon.ImageColor3 = Color3.fromRGB(255, 255, 255)
+				icon.ImageColor3 = Theme.Ink(Color3.fromRGB(255, 255, 255))
 				icon.ImageTransparency = 0
 				return
 			end
 
-			button.BackgroundColor3 = IsNativeTheme and Color3.new(1, 1, 1) or KeybindIdleColor()
+			button.BackgroundColor3 = IsNativeTheme and Theme.Ink(Color3.new(1, 1, 1)) or KeybindIdleColor()
 			button.BackgroundTransparency = IsNativeTheme and 0.93 or 0.88
-			stroke.Color = IsNativeTheme and Color3.new(1, 1, 1) or Palette.SectionStroke
+			stroke.Color = IsNativeTheme and Theme.Ink(Color3.new(1, 1, 1)) or Palette.SectionStroke
 			stroke.Transparency = IsNativeTheme and 0.93 or 0.45
-			icon.ImageColor3 = Color3.fromRGB(255, 240, 240)
+			icon.ImageColor3 = Theme.Ink(Color3.fromRGB(255, 240, 240))
 			icon.ImageTransparency = 0.42
 		end
 
@@ -27601,7 +28193,7 @@ end
 			Button.Name = "NotifyToggle"
 			Button.AutoButtonColor = false
 			Button.ImageTransparency = 1
-			Button.BackgroundColor3 = Color3.new(1, 1, 1)
+			Button.BackgroundColor3 = Theme.Ink(Color3.new(1, 1, 1))
 			Button.BackgroundTransparency = 0.93
 			Button.BorderSizePixel = 0
 			Button.LayoutOrder = 0
