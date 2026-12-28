@@ -1385,6 +1385,7 @@ return LPH_JIT_MAX(function()
 		2026-12-28 - Linh: added Ocean, White, Sakura and Forest
 		2026-12-28 - Linh: added Theme.Ink(color), use it for white stuff or White theme breaks
 		2026-12-28 - Linh: added the Match highlight, it follows the theme
+		2026-12-28 - Linh: blur stays in place far from the map center, it used to flicker and slide
 		2026-12-28 - Music: Sway, a toggle that is on at first. 3D lyrics drift, ride a wave and pulse with the song.
 		2026-12-28 - Music: 3D lyrics no longer sink into the ground.
 		2026-12-28 - Music: Volume Boost, a slider that makes songs up to 10 times louder.
@@ -6438,9 +6439,9 @@ end
 				{ Name = "BottomLeft", X = 0, Y = 1 },
 			}, "notice", Page, function()
 				local Corner = Theme.GetNoticeCorner()
-				local On, WatermarkCorner = Theme.GetWatermark()
+				local _, WatermarkCorner = Theme.GetWatermark()
 
-				return Corner, true, HasWatermark and On and WatermarkCorner == Corner and 34 or 0
+				return Corner, true, HasWatermark and WatermarkCorner == Corner and 34 or 0
 			end, function(name)
 				Theme.SetNoticeCorner(name, screenGui)
 			end, MenuIcons.Notification)
@@ -6457,7 +6458,7 @@ end
 
 					return Corner, On, 0
 				end, function(name)
-					Theme.SetWatermark(true, name)
+					Theme.SetWatermark((Theme.GetWatermark()), name)
 				end)
 			end
 
@@ -7822,7 +7823,8 @@ end
 	do
 		local GuiService = game:GetService("GuiService")
 		local Lighting = game:GetService("Lighting")
-		local PlateDistance = 0.001
+		-- Linh: don't bring this closer, the blur flickers when you're far from the map center
+		local PlateDistance = 0.4
 		local CornerSlices = 4
 		local Effect = nil
 		local Users = 0
@@ -7897,15 +7899,15 @@ end
 			table.clear(Muted)
 		end
 
-		-- Near-only blur: the plates sit 0.001 studs out, in front of the focus at 0.05, and
-		-- nothing past 0.15 studs is touched. Off until a surface actually blurs.
+		-- Near-only blur: the plates sit 0.5 studs out, in front of the focus at 2, and
+		-- nothing past 1 stud is touched. Off until a surface actually blurs.
 		local MakeEffect = function(camera)
 			Effect = Instance.new("DepthOfFieldEffect")
 			Effect.Name = "NativeAcrylic"
 			Effect.Enabled = false
 			Effect.FarIntensity = 0
-			Effect.FocusDistance = 0.05
-			Effect.InFocusRadius = 0.1
+			Effect.FocusDistance = 2
+			Effect.InFocusRadius = 1
 			Effect.NearIntensity = 0
 			Effect.Parent = camera
 			Watch.Showing = false
@@ -8016,8 +8018,8 @@ end
 
 				if not Watch.Showing then
 					Watch.Showing = true
-					Effect.FocusDistance = 0.05
-					Effect.InFocusRadius = 0.1
+					Effect.FocusDistance = 2
+					Effect.InFocusRadius = 1
 					Effect.FarIntensity = 0
 					Effect.Enabled = true
 				end
