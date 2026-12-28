@@ -510,7 +510,8 @@ return LPH_JIT_MAX(function()
 		song's own tags the first time it plays, and kept in library.json.
 
 		3D lyrics move with the camera for the Follow Time (0.6 seconds, up to 2.5), then stay in the world: walk
-		around them, or read them from behind. Words appear as they are sung. A wall in
+		around them, or read them from behind. Words appear as they are sung. A new line pushes the older ones up:
+		three stay above it, each smaller and fainter, until a break in the lyrics clears them. A wall in
 		the way brings them closer. Everything is under CoreGui, nothing is put in workspace.
 		Camera Lock (off at first) glides the camera from line to line while a song plays. It only writes
 		the camera's CFrame, never its type or subject, and leaves Scriptable cameras alone. It lets go while
@@ -529,7 +530,7 @@ return LPH_JIT_MAX(function()
 		One copy plays at a time: opening the page in another script stops the first one.
 		Settings are saved in settings.json: MusicDisplay ("3D", "Screen", "Off"), MusicSize (50-200), MusicCameraLock,
 		MusicFollow (0-2.5 seconds),
-		MusicVolume (0-100), MusicShuffle, MusicRepeat, MusicMini, MusicMiniX, MusicMiniY,
+		MusicVolume (0-100), MusicBoost (100-1000, multiplies the volume), MusicShuffle, MusicRepeat, MusicMini, MusicMiniX, MusicMiniY,
 		MusicGradient ("Off", "Theme", "Spectrum", "Custom"), MusicColorA and MusicColorB (0-360), MusicGlow (0-100),
 		MusicVisualizer ("3D", "Screen", "Off"), MusicVisualizerSize (40-150), MusicVisualizerHeight (0-100),
 		MusicBars (16-80). The lyric
@@ -1352,6 +1353,9 @@ return LPH_JIT_MAX(function()
 
 		CHANGELOG (one line per UI change)
 		----------------------------------
+		2026-12-28 - Music: Volume Boost, a slider that makes songs up to 10 times louder.
+		2026-12-28 - Music: a new 3D line pushes the older ones up instead of replacing them. The last three stay and fade more with each new line.
+		2026-12-28 - Music: a song that does not report as loaded after 2.5 seconds is played anyway. If it does not move, it is tried again, 3 times in all.
 		2026-12-28 - Music: new first settings. The visualizer is on, in 3D with 16 bars, and the glow is 10%. Settings a player already saved stay.
 		2026-12-28 - Music: gradient and glow for the lyrics, and a visualizer of glowing bars with a reflection that follows the song's spectrum, in 3D or on the screen. Size, height, bars and colors are in the tab's options.
 		2026-12-27 - The window can be dragged off the left, right and bottom of the screen. 36 pixels stay on to drag it back by. The search, minimize and close buttons drag the window too.
@@ -1659,6 +1663,7 @@ return LPH_JIT_MAX(function()
 		MusicFollow = true,
 		MusicSize = true,
 		MusicVolume = true,
+		MusicBoost = true,
 		MusicShuffle = true,
 		MusicRepeat = true,
 		MusicMini = true,

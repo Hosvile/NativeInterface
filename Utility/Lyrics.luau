@@ -822,6 +822,7 @@ local Start = function(Kit)
 	local Songs = {}
 	local Lines = {}
 	local Song, Sound = nil, nil
+	local Ready = false -- the sound plays. Not IsLoaded: some executors never set it
 	local Ticket = 0 -- raised by every song change, so late answers for the last song are dropped
 	local Clock, Shown = 0, 0
 	local Closed = false
@@ -961,9 +962,15 @@ local Start = function(Kit)
 
 	Painter(Look.Refresh)
 
+	-- Sound.Volume: the volume bar, 0 to 1, times the boost. 10 is the most Roblox takes.
+	local Volume = function(bar)
+		return (bar or Setting("MusicVolume", 51) / 100) * Look.Get("MusicBoost", 100) / 100
+	end
+
 	----------------------------------------------------------------------------------------------------------
 	-- 3D lyrics. Each line gets a spot in the view, tilted a little, and moves with the camera for the Follow Time. Then
-	-- it stays there in the world: walk around it, or read it from behind.
+	-- it stays there in the world: walk around it, or read it from behind. The next line takes its place and pushes it up,
+	-- so the last lines are a stack that fades with age.
 	----------------------------------------------------------------------------------------------------------
 
 	local World = { Boards = {}, Spot = 0 }
@@ -974,15 +981,17 @@ local Start = function(Kit)
 	local MaxRow = 640
 	local Margin = 60 -- room for a word to pop past its place
 	local Halo = { 4, 9, 15, 22 } -- glow: a wider and wider outline on each layer behind the lit one
+	local Faded = { 0.5, 0.26, 0.11 } -- how much is left of a line after 1, 2 and 3 newer ones. The next one takes the rest
+	local Shrunk = { 0.5, 0.36, 0.28 } -- and its size
 	local WordSizes = {}
 
-	-- where a line appears: part of the view sideways and up, then yaw and roll in degrees
+	-- where a stack of lines appears: part of the view sideways and up, then yaw and roll in degrees. It grows up from there.
 	local Spots = {
-		{ -0.13, 0.19, -20, 10 },
-		{ 0.14, 0.17, 20, -7 },
-		{ -0.06, 0.23, -12, -6 },
-		{ 0.12, 0.21, 16, 9 },
-		{ -0.15, 0.16, -24, 6 },
+		{ -0.13, 0.09, -20, 10 },
+		{ 0.14, 0.07, 20, -7 },
+		{ -0.06, 0.13, -12, -6 },
+		{ 0.12, 0.11, 16, 9 },
+		{ -0.15, 0.06, -24, 6 },
 	}
 
 	local WordWidth = function(text)
@@ -1135,7 +1144,8 @@ local Start = function(Kit)
 	end
 
 	-- Where a board goes in the player's view, whole on the screen, and the studs one canvas pixel takes there.
-	local PickSpot = function(spot, width, height)
+	-- With above, a tall one goes lower: that many times its height should fit over it, for the older lines.
+	local PickSpot = function(spot, width, height, above)
 		local Camera = workspace.CurrentCamera
 		local View = PlayerView()
 		local Shown = World.Shown or View
@@ -1157,9 +1167,16 @@ local Start = function(Kit)
 			local Pitch = math.asin(math.clamp(From.LookVector.Y, -1, 1))
 			-- looking down at your feet should not put the text at your feet
 			local Rise = math.clamp((math.clamp(Pitch, -0.08, 0.5) - Pitch) * Reach, -0.1 * ViewHeight, 0.1 * ViewHeight)
-			local Middle = From * CFrame.new(spot[1] * ViewWidth, spot[2] * ViewHeight + Rise, -Reach)
+			local High = spot[2] * ViewHeight + Rise
 
 			Unit = Reach / 22 / PixelsPerStud * Setting("MusicSize", 100) / 100
+
+			if above then
+				High = math.min(High, math.max(0.05 * ViewHeight, ViewHeight / 2 - (0.5 + above) * (height - Margin * 2) * Unit))
+			end
+
+			local Middle = From * CFrame.new(spot[1] * ViewWidth, High, -Reach)
+
 			Frame = CFrame.lookAt(Middle.Position, From.Position) * CFrame.Angles(0, math.rad(spot[3]), math.rad(spot[4]))
 
 			for _ = 1, 12 do
@@ -1184,6 +1201,16 @@ local Start = function(Kit)
 		return View:ToObjectSpace(Frame), Unit
 	end
 
+	-- size: the studs one canvas pixel takes
+	local Move = function(board, frame, size)
+		board.Frame, board.Size = frame, size
+
+		for layer, plate in board.Plates do
+			plate.Part.Size = Vector3.new(board.Width * size, board.Height * size, 0.001)
+			plate.Part.CFrame = frame * CFrame.new(0, 0, (layer - 1) * 0.1 * size * PixelsPerStud)
+		end
+	end
+
 	-- Puts a board where it belongs in the player's view right now, in front of any wall.
 	local Place = function(board)
 		local View = PlayerView()
@@ -1202,13 +1229,8 @@ local Start = function(Kit)
 			Frame = CFrame.new(Eye:Lerp(Frame.Position, Share)) * Frame.Rotation
 		end
 
-		board.Frame = Frame
 		board.Reach = (Frame.Position - Eye).Magnitude
-
-		for layer, plate in board.Plates do
-			plate.Part.Size = Vector3.new(board.Width * Unit, board.Height * Unit, 0.001)
-			plate.Part.CFrame = Frame * CFrame.new(0, 0, (layer - 1) * 0.1 * Unit * PixelsPerStud)
-		end
+		Move(board, Frame, Unit)
 
 		-- where the camera lock looks at it from: nearly straight, so the letters keep their depth
 		local Side = (Frame * CFrame.new(0.14 * board.Reach, 0, -0.8 * board.Reach)).Position - Frame.Position
@@ -1237,19 +1259,92 @@ local Start = function(Kit)
 	World.Release = function()
 		for _, board in World.Boards do
 			board.Leaving = board.Leaving or os.clock()
+			board.Rank = nil
+		end
+	end
+
+	-- Makes room for a new line: every line that is up gets one older. Returns whether there were any.
+	World.Push = function()
+		local Rank = 0
+
+		for index = #World.Boards, 1, -1 do
+			local Board = World.Boards[index]
+
+			if Board.Line and (Board.Rank or not Board.Leaving) then
+				Rank += 1
+				Board.Rank, Board.Offset = Rank, nil
+			end
+
+			if not Board.Rank or Rank > #Faded then
+				Board.Leaving = Board.Leaving or os.clock()
+			end
+		end
+
+		return Rank > 0
+	end
+
+	-- Moves the older lines to their places above the newest one. They go with it while it follows the camera.
+	World.Stack = function(delta)
+		local Newest = World.Boards[#World.Boards]
+
+		if not Newest or not Newest.Line or Newest.Leaving then
+			return
+		end
+
+		local Top = (Newest.Height / 2 - Margin) * Newest.Size
+
+		for index = #World.Boards - 1, 1, -1 do
+			local Board = World.Boards[index]
+
+			if not Board.Rank then
+				continue
+			end
+
+			local Size = Newest.Size * (Shrunk[Board.Rank] or Shrunk[#Shrunk])
+			local Tall = (Board.Height - Margin * 2) * Size
+			-- the way back stays within the room that Place leaves in front of a wall
+			local Goal = CFrame.new(0, Top + 14 * Size + Tall / 2, 0.025 * Board.Rank * Newest.Reach)
+			local Dim = Faded[Board.Rank] or 0
+			local Share = 1 - math.exp(-9 * delta)
+
+			Top += 14 * Size + Tall
+
+			if not Board.Offset then
+				Board.Offset = Newest.Frame:ToObjectSpace(Board.Frame)
+
+				-- the player went away from it: it comes up from right under its place
+				if Board.Offset.Position.Magnitude > Newest.Reach then
+					Board.Offset = Goal * CFrame.new(0, -Tall, 0)
+				end
+			end
+
+			if (Board.Offset.Position - Goal.Position).Magnitude < 0.01 then
+				Share = 1
+			end
+
+			Board.Offset = Board.Offset:Lerp(Goal, Share)
+			Board.Dim += (Dim - Board.Dim) * Share
+
+			local Frame = Newest.Frame * Board.Offset
+
+			if Frame ~= Board.Frame then
+				Move(Board, Frame, Board.Size + (Size - Board.Size) * Share)
+			end
 		end
 	end
 
 	World.ShowLine = function(line)
-		World.Release()
-
 		if not line.Width or #line.Words == 0 then
+			World.Release()
 			return
 		end
 
-		World.Spot = World.Spot % #Spots + 1
+		-- a stack stays at its spot, the next one gets another
+		if not World.Push() then
+			World.Spot = World.Spot % #Spots + 1
+		end
 
-		local InView, Unit = PickSpot(Spots[World.Spot], line.Width, line.Height)
+		local InView, Unit = PickSpot(Spots[World.Spot], line.Width, line.Height, Shrunk[1] + Shrunk[2] + Shrunk[3])
 		local Board = {
 			Line = line,
 			InView = InView,
@@ -1257,6 +1352,7 @@ local Start = function(Kit)
 			Width = line.Width,
 			Height = line.Height,
 			Made = os.clock(),
+			Dim = 1,
 			Plates = {},
 			Labels = {},
 			Seen = {},
@@ -1484,7 +1580,7 @@ local Start = function(Kit)
 				Board.Leaving = Clocked
 			end
 
-			if Gone >= 1 then
+			if Gone >= 1 or Board.Leaving and Board.Rank and Board.Dim < 0.01 then
 				DropBoard(Board)
 				table.remove(World.Boards, index)
 				continue
@@ -1517,13 +1613,14 @@ local Start = function(Kit)
 
 			local Bright = Accent()
 			local Edge = Bright:Lerp(Black, 0.72)
+			local Left = Board.Dim * (1 - Gone)
 
 			for number, word in Board.Line.Words do
 				-- starts a touch early: the word lands on the beat instead of leaving on it
 				local Age = now - word.Time + 0.06
 				local In = Board.Leaving and Board.Seen[number] and 1 or math.clamp(Age / 0.26, 0, 1)
-				local Glow = math.clamp(1 - Age / 0.9, 0, 1) * (1 - Gone)
-				local State = In + Gone * 10 + Glow * 100
+				local Glow = math.clamp(1 - Age / 0.9, 0, 1) * Left
+				local State = In + Left * 10 + Glow * 100
 
 				if In <= 0 and not Board.Seen[number] or Board.Seen[number] == State then
 					continue
@@ -1532,7 +1629,7 @@ local Start = function(Kit)
 				Board.Seen[number] = State
 
 				local Size = 1 + 0.55 * (1 - BackOut(In))
-				local Clear = 1 - math.min(1, In * 1.6) * (1 - Gone)
+				local Clear = 1 - math.min(1, In * 1.6) * Left
 
 				for _, copy in Board.Labels[number] do
 					copy.Label.Visible = In > 0
@@ -2184,6 +2281,8 @@ local Start = function(Kit)
 	end
 
 	local DropSound = function()
+		Ready = false
+
 		if Sound then
 			Sound:Stop()
 			Sound:Destroy()
@@ -2195,7 +2294,7 @@ local Start = function(Kit)
 
 	local Play = function(song)
 		-- the same song again: start it over, its sound and lyrics are still here
-		if song == Song and Sound and Sound.IsLoaded then
+		if song == Song and Ready then
 			World.Clear()
 			Clock, Shown, FlatSung = 0, 0, nil
 			Sound.TimePosition = 0
@@ -2229,11 +2328,11 @@ local Start = function(Kit)
 				Player = New("Sound", {
 					Name = "Song",
 					SoundId = Ok and Asset or "",
-					Volume = Setting("MusicVolume", 51) / 100,
+					Volume = Volume(),
 				}, Root)
 				Sound = Player
 
-				while Mine == Ticket and not Player.IsLoaded and os.clock() - Started < (Ok and 6 or 0.5) do
+				while Mine == Ticket and not Player.IsLoaded and os.clock() - Started < (Ok and 2.5 or 0.5) do
 					task.wait()
 				end
 
@@ -2241,12 +2340,25 @@ local Start = function(Kit)
 					return
 				end
 
-				if Player.IsLoaded then
+				-- loaded or not: IsPlaying is true for a broken file too, but only a real song moves
+				Player:Play()
+				Started = os.clock()
+
+				while Mine == Ticket and not Player.IsLoaded and Player.TimePosition == 0 and os.clock() - Started < 1 do
+					task.wait()
+				end
+
+				if Mine ~= Ticket then
+					return
+				end
+
+				if Player.IsLoaded or Player.TimePosition > 0 then
+					Ready = true
 					break
 				end
 			end
 
-			if not Player.IsLoaded then
+			if not Ready then
 				DropSound()
 				SetLyrics({}, "This song did not load after 3 tries. Press play to try again. If no song plays, rejoin the game.")
 				Ui.PaintSong()
@@ -2266,7 +2378,6 @@ local Start = function(Kit)
 				return
 			end
 
-			Player:Play()
 			Ui.PaintSong()
 			Ui.PaintRow(song)
 
@@ -2315,7 +2426,7 @@ local Start = function(Kit)
 	end
 
 	local Seek = function(time)
-		if not Sound or not Sound.IsLoaded then
+		if not Ready then
 			return
 		end
 
@@ -2611,7 +2722,7 @@ local Start = function(Kit)
 	local VolumeIcon = Icon(VolumeBox, "volume", 17)
 	local VolumeBar = Bar(VolumeBox, function(value, done)
 		if Sound then
-			Sound.Volume = value
+			Sound.Volume = Volume(value)
 		end
 
 		if done then
@@ -3523,7 +3634,19 @@ local Start = function(Kit)
 	LiveSlider("Visualizer Height", 442, 0, 100, 5, "MusicVisualizerHeight", 15, Percent)
 	LiveSlider("Visualizer Bars", 478, 16, 80, 4, "MusicBars", 16, tostring)
 
-	OptionLabel("Your Apify Key", 514)
+	Slider("Volume Boost", 514, 100, 1000, 50, Percent, function(value, done)
+		Look.Live.MusicBoost = not done and value or nil
+
+		if done then
+			Save:Set("MusicBoost", value)
+		end
+
+		if Sound then
+			Sound.Volume = Volume()
+		end
+	end)(Setting("MusicBoost", 100))
+
+	OptionLabel("Your Apify Key", 550)
 
 	local KeyBox = New("TextBox", {
 		Name = "Key",
@@ -3533,7 +3656,7 @@ local Start = function(Kit)
 		ClearTextOnFocus = false,
 		ClipsDescendants = true,
 		FontFace = Kit.TextFont,
-		Position = UDim2.new(0.42, 0, 0, 514),
+		Position = UDim2.new(0.42, 0, 0, 550),
 		Size = UDim2.new(0.58, -Pad, 0, 32),
 		Text = "",
 		TextSize = 15,
@@ -3546,7 +3669,7 @@ local Start = function(Kit)
 		BackgroundTransparency = 1,
 		BorderSizePixel = 0,
 		FontFace = Kit.TitleFont,
-		Position = UDim2.new(1, -Pad, 0, 514),
+		Position = UDim2.new(1, -Pad, 0, 550),
 		Size = UDim2.fromOffset(32, 32),
 		Text = "\u{D7}",
 		TextColor3 = White,
@@ -3559,7 +3682,7 @@ local Start = function(Kit)
 	Corner(KeyBox)
 	New("UIPadding", { PaddingLeft = UDim.new(0, 12), PaddingRight = UDim.new(0, 32) }, KeyBox)
 	KeyRemove:SetAttribute("ThemeFixed", true)
-	KeyNote.Position = UDim2.fromOffset(Pad, 550)
+	KeyNote.Position = UDim2.fromOffset(Pad, 586)
 	KeyNote.Size = UDim2.new(1, -Pad * 2, 0, 34)
 	KeyNote.TextWrapped = true
 	KeyNote.TextYAlignment = Enum.TextYAlignment.Top
@@ -3631,10 +3754,10 @@ local Start = function(Kit)
 		local Below = Top + (ListHeight + Gap) * (Wide and 1 or 2)
 
 		Options.Position = UDim2.fromOffset(0, Below)
-		Options.Size = UDim2.new(1, 0, 0, 592)
+		Options.Size = UDim2.new(1, 0, 0, 628)
 		-- a narrow page has no room for the volume beside the buttons
 		VolumeBox.Visible = Width >= 430
-		Kit.SetHeight(Below + 592)
+		Kit.SetHeight(Below + 628)
 	end
 
 	----------------------------------------------------------------------------------------------------------
@@ -3796,7 +3919,7 @@ local Start = function(Kit)
 	local Playing, SecondShown = nil, nil
 
 	local Frame = function(delta)
-		local Loaded = Sound and Sound.IsLoaded
+		local Loaded = Ready
 		local Active = Loaded and Sound.IsPlaying or false
 
 		Lock.Return() -- in case no camera step ran
@@ -3858,10 +3981,12 @@ local Start = function(Kit)
 		end
 
 		for _, board in World.Boards do
-			if os.clock() - board.Made < Setting("MusicFollow", 0.6) then
+			if not board.Rank and os.clock() - board.Made < Setting("MusicFollow", 0.6) then
 				Place(board)
 			end
 		end
+
+		World.Stack(delta)
 
 		Lock.Step(delta, Active)
 		World.Step(Now_)

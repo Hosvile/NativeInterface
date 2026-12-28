@@ -14,7 +14,7 @@
 -- Music     On by default. Your own songs from Native/Interface/Music or found online, with lyrics on the page, on the screen
 --           and in the 3D world. It is always the last tab, and it downloads its player when you open it.
 --           The link box downloads YouTube and Spotify links with the library's Apify key, or with your own from
---           the tab's options. Gradient, Glow and Visualizer (3D or on the screen) are there too.
+--           the tab's options. Gradient, Glow, Visualizer (3D or on the screen) and Volume Boost are there too.
 -- Gates     lock on every row, keybind chips
 -- Layout    header and description, paragraph, pills that wrap and pills that scroll
 -- Readout   CreateReadout is a status line. UpdateInput replaces it. It is not a text box.
