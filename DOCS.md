@@ -310,6 +310,14 @@ Check the key on a server, anyone can skip a check inside the script.
 
 Clicking the logo switches 3D and 2D. Small screens are always 2D.
 
+Nate has holiday looks, off by default. To turn them on, add this before `CreateKeySystem`:
+
+```lua
+Library.Holiday = loadstring(game:HttpGet("https://raw.githubusercontent.com/Hosvile/NativeInterface/main/Utility/Holidays.luau"))()
+```
+
+It picks by the date on the player's PC: `Christmas` all December, `NewYear` January 1 to 6, normal Nate the rest of the year. To see one early, put its name in the last brackets, like `("NewYear")`.
+
 ## Notifications
 
 ```lua

@@ -10,6 +10,8 @@ Newest first. Changed something? Add a line under today: `- Name: what changed`
 
 - Linh: the docs are in markdown now, not at the top of init.luau
 - Linh: a notification's button doesn't cover the text anymore
+- Linh: Nate's holiday looks are in `Utility/Holidays.luau` now, off until you set `Library.Holiday`, then it picks one by the date
+- Linh: he has a New Year look, with a party hat and mail after the key
 
 ## 2026-12-28
 

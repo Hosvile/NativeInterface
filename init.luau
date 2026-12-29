@@ -169,6 +169,7 @@ return LPH_JIT_MAX(function()
 		NoticeCorner = true,
 		FullMax = true,
 		KeyFlat = true,
+		MailSeen = true,
 		Blur = true,
 		Acrylic = true,
 		Transparency = true,
@@ -16304,7 +16305,6 @@ end
 		end
 
 		-- Nate, the mascot of getnative.cc, on the panel's top edge. Click him, or pick him up and throw him.
-		-- The sheet has 66 x 42 frames, 8 to a row, with his feet always at x 29. His winter set is 9 rows down.
 		if config.Mascot then
 			local Pixel, Stand = 3, -42 * 3
 			local Clips = {
@@ -16315,10 +16315,14 @@ end
 				Dance = { Row = 5, Frames = 16, Pace = 0.08 },
 				Wave = { Row = 7, Frames = 16, Pace = 0.1 },
 			}
-			local Today = os.date("*t")
-			local Winter = Today.month == 12 or Today.month == 1 and Today.day <= 6 -- the site's dates
-			local Lines = Winter and { "Hi!", "Ho ho ho!", "Merry Christmas!", "Brr!", "Nice hat!" } or { "Hi!", "GG!", "On it!", "Easy.", "Grind time!" }
+			local Holiday = Library.Holiday or {}
+			local Lines = Holiday.Lines or { "Hi!", "GG!", "On it!", "Easy.", "Grind time!" }
 			local ThrownLines = { "Wheee!", "Handle with care!", "Again!" }
+
+			for Name, Changed in Holiday.Clips or {} do
+				Clips[Name] = Changed
+			end
+
 			local At, Speed = Vector2.new(MainWidth - Pad - 79 - 29 * Pixel, Stand), Vector2.zero
 			local Clip, Clock, Until, QuietAt = Clips.Idle, 0, 0, 0
 			local Held, Grab, Dragged, Thrown
@@ -16326,7 +16330,6 @@ end
 			local Plane = Stage.MakePlane({ Wall = DeckPlane, X = At.X, Top = At.Y, Left = 0, Right = 66 * Pixel, Height = 42 * Pixel })
 
 			Plane.Gui.ZOffset = 30
-
 
 			local Sprite = New("ImageLabel", {
 				Name = "Nate",
@@ -16363,13 +16366,18 @@ end
 
 			-- the picture may have to download first. Without it he stays away.
 			task.spawn(function()
-				local Sheet = ResolveAsset("rbxassetid://nate")
+				local Name = Holiday.Picture or "nate"
+
+				AssetIds[Name] = true
+
+				local Picture = "rbxassetid://" .. Name
+				local Sheet = ResolveAsset(Picture)
 
 				Sprite.Image = Sheet
-				Face.Visible = Sheet ~= "rbxassetid://nate"
+				Face.Visible = Sheet ~= Picture
 			end)
 
-			Nate = { HasKey = false, Face = Face, Plane = Plane }
+			Nate = { HasKey = false, Face = Face, Plane = Plane, Sprite = Sprite, Body = Body, Pixel = Pixel }
 
 			Nate.Act = function(name, seconds, line)
 				Clip, Clock, Until = Clips[name], 0, os.clock() + seconds
@@ -16439,7 +16447,11 @@ end
 
 				-- he stays over the panel and never goes down over the form
 				At = Vector2.new(math.clamp(At.X, -29 * Pixel + 30, MainWidth - 29 * Pixel - 30), math.min(At.Y, Stand))
-				Face.Position = Stage.Still and UDim2.fromOffset(At.X, At.Y) or UDim2.new()
+
+				if not Nate.Away then
+					Face.Position = Stage.Still and UDim2.fromOffset(At.X, At.Y) or UDim2.new()
+				end
+
 				Plane.X, Plane.Top = At.X, At.Y
 
 				local Rest = Nate.HasKey and Clips.Key or Clips.Idle
@@ -16457,10 +16469,16 @@ end
 					Frame = Loop + (Frame - Loop) % (Clip.Frames - Loop)
 				end
 
-				Sprite.ImageRectOffset = Vector2.new(Frame % 8 * 66, (Clip.Row + math.floor(Frame / 8) + (Winter and 9 or 0)) * 42)
+				Sprite.ImageRectOffset = Vector2.new(Frame % 8 * 66, (Clip.Row + math.floor(Frame / 8) + (Holiday.Row or 0)) * 42)
 			end
 
-			Nate.Act("Wave", 1.6)
+			Nate.Leave = function()
+				Nate.Away = true
+				Held, Speed, At = nil, Vector2.zero, Vector2.new(At.X, Stand)
+			end
+
+			Nate.AfterKey = Save:Get("MailSeen") ~= true and Holiday.AfterKey or nil
+			Nate.Act("Wave", 1.6, Holiday.Greeting)
 		end
 
 		local PaintStatus = function()
@@ -16547,7 +16565,7 @@ end
 			Stage.Still = Flat
 			Deck.Parent = Flat and Holder or DeckPlane.Root
 
-			if Nate then
+			if Nate and not Nate.Away then
 				Nate.Face.Parent = Flat and Deck or Nate.Plane.Root
 			end
 
@@ -16560,14 +16578,14 @@ end
 			Holder.Size = UDim2.fromOffset(Width, Rows)
 		end
 
+		local Fade = function(gui, item)
+			local Group = New("CanvasGroup", { Name = "Fade", BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1) }, gui)
+
+			item.Parent = Group
+			SmoothTween(Group, TweenInfo.new(FadeTime, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { GroupTransparency = 1 })
+		end
+
 		local FadeOut = function()
-			local Fade = function(gui, item)
-				local Group = New("CanvasGroup", { Name = "Fade", BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1) }, gui)
-
-				item.Parent = Group
-				SmoothTween(Group, TweenInfo.new(FadeTime, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { GroupTransparency = 1 })
-			end
-
 			Fade(Stage.Gui, Holder)
 
 			for _, Plane in Stage.Planes do
@@ -16683,7 +16701,25 @@ end
 				return
 			end
 
-			FadeOut()
+			if Nate and Nate.AfterKey and Nate.Face.Visible then
+				-- Linh: keep the pcall pls, a broken holiday file means no menu
+				local Ok, Layer = pcall(Nate.AfterKey, {
+					Nate = Nate, Stage = Stage, Screen = Object, HolderScale = HolderScale, Leave = FadeOut, Calm = Calm,
+					New = New, Corner = Helpers.Corner, OnHover = OnHover, SmoothTween = SmoothTween, Save = Save,
+					TitleFace = TitleFace, SmallFace = Rows.ActionRowTitleFont,
+				})
+
+				if Object.Closed then
+					return
+				end
+
+				if Ok and Layer then
+					Fade(Stage.Gui, Layer)
+				end
+			else
+				FadeOut()
+			end
+
 			task.wait(FadeTime)
 
 			if Object.Closed then
