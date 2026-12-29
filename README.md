@@ -21,16 +21,4 @@ Card:CreateToggle({
 
 Fields and methods are in [DOCS.md](DOCS.md), changes in [CHANGELOG.md](CHANGELOG.md). `test.luau` has an example of almost everything.
 
-## Good to know
-
-- Pass `Parent`, or the menu goes in PlayerGui
-- Rows go in a Label, not a Section
-- Give rows a `StateKey`. Without one they save under `Text`, and same names share a save
-- Auto save is off until the player turns it on
-- Any `LockReason` locks the row
-- Prices go in `Suffixes`, not in the option name
-- Don't change a picker item's `Id`, saved picks use it
-- X only hides the window, use `OnCloseClick` to change that
-- `AutoExecute` needs `queue_on_teleport`, and only covers teleports
-
 Changed something? Update the docs and changelog in the same PR please.
