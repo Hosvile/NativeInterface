@@ -12,6 +12,14 @@ Newest first. Changed something? Add a line under today: `- Name: what changed`
 - Linh: a notification's button doesn't cover the text anymore
 - Linh: Nate's holiday looks are in `Utility/Holidays.luau` now, off until you set `Library.Holiday`, then it picks one by the date
 - Linh: he has a New Year look, with a party hat and mail after the key
+- Linh: soft text is easier to read in every theme, use `Theme.QuietText` and `Theme.HintColor()` for yours
+- Linh: hovering a card or its rows doesn't pop up the card's description anymore
+- Linh: new blur, all inside CoreGui now, nothing in the camera or Lighting anymore, and it's light on fps
+- Linh: rows stay in the order you add them, a slider could drop to the bottom of its card
+- Linh: text rows and paragraphs keep the right spacing when Size isn't 100%
+- Linh: added the New Year and Hanukkah themes, they come with their own little decorations
+- Linh: hiding the menu keeps Settings open, it used to bring you back to Home
+- Linh: the New Year mail opens after the menu loads now, once a day, so people who use `script_key` get it too
 
 ## 2026-12-28
 

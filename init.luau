@@ -48,6 +48,10 @@ return LPH_JIT_MAX(function()
 		["nate"] = true, -- only in the repo, there is no Roblox copy to fall back to
 		["music"] = true, -- same
 		["musicicons"] = true, -- same
+		["natenewyear"] = true,
+		["newyearlights"] = true,
+		["hanukkah"] = true,
+		["hanukkahstripes"] = true,
 	}
 	local AssetCache = {}
 	local AssetRepo = "https://raw.githubusercontent.com/Hosvile/NativeInterface/main/Assets/"
@@ -2125,6 +2129,86 @@ end
 		},
 	}
 
+	ThemeData.Themes["New Year"] = {
+		Glass = true,
+		Special = {
+			Strip = "newyearlights",
+			StripSize = Vector2.new(640, 18),
+			Sheet = "natenewyear",
+			Cell = Vector2.new(66, 42),
+			Columns = 8,
+			First = 40,
+			Last = 55,
+			Rest = 56,
+			Step = 0.09,
+			Spot = Vector2.new(0, 5),
+			Peek = Rect.new(21, 21, 36, 37),
+			PeekSize = Vector2.new(30, 32),
+		},
+		Accent = Color3.fromRGB(246, 202, 108),
+		Window = Color3.fromRGB(74, 12, 20),
+		WindowTransparency = 0.04,
+		BlurTransparency = 0.12,
+		Backdrop1 = Color3.fromRGB(142, 26, 34),
+		Backdrop2 = Color3.fromRGB(116, 20, 30),
+		Backdrop3 = Color3.fromRGB(90, 15, 25),
+		Backdrop4 = Color3.fromRGB(66, 10, 20),
+		GlowAlpha = 0,
+		Navigation = Color3.fromRGB(74, 12, 20),
+		NavigationTransparency = 1,
+		Page = Color3.fromRGB(74, 12, 20),
+		PageTransparency = 1,
+		Section = Color3.fromRGB(255, 255, 255),
+		SectionTransparency = 0.95,
+		SectionStroke = Color3.fromRGB(150, 58, 58),
+		Control = Color3.fromRGB(128, 36, 42),
+		Chip = Color3.fromRGB(84, 14, 22),
+		Popover = Color3.fromRGB(80, 14, 22),
+		Text = Color3.fromRGB(255, 246, 232),
+		Muted = Color3.fromRGB(236, 196, 184),
+		Faint = Color3.fromRGB(196, 140, 134),
+	}
+
+	ThemeData.Themes["Hanukkah"] = {
+		Glass = true,
+		Special = {
+			Strip = "hanukkahstripes",
+			StripSize = Vector2.new(16, 16),
+			Sheet = "hanukkah",
+			Cell = Vector2.new(40, 30),
+			Columns = 5,
+			First = 0,
+			Last = 9,
+			Rest = 9,
+			Step = 0.16,
+			Spot = Vector2.new(20, -2),
+			Peek = Rect.new(160, 30, 200, 60),
+			PeekSize = Vector2.new(40, 30),
+		},
+		Accent = Color3.fromRGB(206, 220, 255),
+		Window = Color3.fromRGB(24, 38, 104),
+		WindowTransparency = 0.04,
+		BlurTransparency = 0.12,
+		Backdrop1 = Color3.fromRGB(46, 76, 184),
+		Backdrop2 = Color3.fromRGB(38, 62, 156),
+		Backdrop3 = Color3.fromRGB(30, 48, 128),
+		Backdrop4 = Color3.fromRGB(22, 34, 96),
+		GlowAlpha = 0,
+		Navigation = Color3.fromRGB(24, 38, 104),
+		NavigationTransparency = 1,
+		Page = Color3.fromRGB(24, 38, 104),
+		PageTransparency = 1,
+		Section = Color3.fromRGB(255, 255, 255),
+		SectionTransparency = 0.95,
+		SectionStroke = Color3.fromRGB(84, 110, 196),
+		Control = Color3.fromRGB(54, 80, 170),
+		Chip = Color3.fromRGB(28, 44, 116),
+		Popover = Color3.fromRGB(26, 40, 110),
+		Text = Color3.fromRGB(248, 250, 255),
+		Muted = Color3.fromRGB(190, 204, 242),
+		Faint = Color3.fromRGB(140, 158, 212),
+	}
+
 	ThemeData.Accents = {
 		Rose = Color3.fromRGB(255, 93, 108),
 		Pink = Color3.fromRGB(255, 122, 198),
@@ -2160,7 +2244,7 @@ end
 	}
 
 	ThemeData.AccentOrder = { "Match", "Rose", "Pink", "Blue", "Violet", "Green", "Amber" }
-	ThemeData.ThemeOrder = { "Native", "Ocean", "White", "Sakura", "Forest", "Dark", "Midnight", "Graphite" }
+	ThemeData.ThemeOrder = { "Native", "New Year", "Hanukkah", "Ocean", "White", "Sakura", "Forest", "Dark", "Midnight", "Graphite" }
 	ThemeData.OpacityOrder = { "Solid", "Soft", "Glass" }
 
 	ThemeData.OpacityExtra = {
@@ -2411,9 +2495,18 @@ end
 		return Tinted
 	end
 
+	-- Linh: don't go higher pls, it gets hard to read on Ocean
+	Theme.QuietText = 0.25
+
 	-- Linh: wrap your white colors in this or they vanish on the White theme
 	Theme.Ink = function(color)
 		return Theme.GetPalette().Ink or color
+	end
+
+	Theme.HintColor = function()
+		local Palette = Theme.GetPalette()
+
+		return Palette.Muted:Lerp(Palette.Text, 0.5)
 	end
 
 	Theme.GetOpacity = function()
@@ -2461,7 +2554,7 @@ end
 	Theme.GetBlur = function()
 		ThemeData.Load()
 
-		return ThemeData.Current.Blur ~= false
+		return ThemeData.Current.Blur ~= false and not ThemeData.NoBlur
 	end
 
 	Theme.SetBlur = function(enabled, root)
@@ -3993,10 +4086,26 @@ end
 				ZIndex = 10,
 			}, control)
 			Helpers.Corner(Strip, UDim.new(0, 11))
-			Helpers.Stroke(Strip)
 
-			Parts.OnPaint(function(palette)
-				Strip.BackgroundTransparency = palette.Ink and 0.95 or 0.8
+			local Thumb = Helpers.New("Frame", {
+				Name = "Thumb",
+				BorderSizePixel = 0,
+				Position = UDim2.fromOffset(3, 3),
+				Size = UDim2.new(1 / #names, -6, 1, -6),
+				ZIndex = 10,
+			}, Strip)
+			Helpers.Corner(Thumb, UDim.new(0, 8))
+
+			Parts.OnPaint(function(palette, accent)
+				Strip.BackgroundTransparency = palette.Ink and 0.93 or 0.76
+				Thumb.BackgroundColor3 = accent
+				Thumb.BackgroundTransparency = palette.Ink and 0.76 or 0.68
+
+				for index = 1, #names do
+					if isChosen(names[index]) then
+						SmoothTween(Thumb, EaseSmooth, { Position = UDim2.new((index - 1) / #names, 3, 0, 3) })
+					end
+				end
 			end)
 
 			for index = 1, #names do
@@ -4006,7 +4115,7 @@ end
 				local Button = Helpers.New("TextButton", {
 					Name = Name,
 					AutoButtonColor = false,
-					BorderSizePixel = 0,
+					BackgroundTransparency = 1,
 					FontFace = BodyFace,
 					Position = UDim2.new((index - 1) / #names, 3, 0, 3),
 					Size = UDim2.new(1 / #names, -6, 1, -6),
@@ -4014,9 +4123,6 @@ end
 					TextSize = 17,
 					ZIndex = 11,
 				}, Strip)
-				Helpers.Corner(Button, UDim.new(0, 8))
-
-				local Stroke = Helpers.Stroke(Button, 1)
 
 				Parts.RegisterHit(Button, Key, page)
 
@@ -4024,8 +4130,9 @@ end
 					callback(Name)
 				end)
 
-				Parts.OnPaint(function(_, accent)
-					Parts.PaintGlass(Button, Stroke, isChosen(Name), HoverKey == Key, accent)
+				Parts.OnPaint(function(palette)
+					Button.TextColor3 = palette.Text
+					Button.TextTransparency = (isChosen(Name) or HoverKey == Key) and 0 or Theme.QuietText
 				end)
 			end
 		end
@@ -4798,6 +4905,33 @@ end
 				}, Preview)
 				Mark:SetAttribute("ThemeFixed", true)
 				Helpers.Corner(Mark, UDim.new(1, 0))
+
+				if ThemeColors.Special then
+					local Special = Helpers.New("TextLabel", {
+						Name = "Special",
+						BackgroundTransparency = 1,
+						FontFace = TitleFace,
+						Position = UDim2.fromOffset(7, 15),
+						Size = UDim2.fromOffset(60, 15),
+						Text = "Special",
+						TextColor3 = ThemeColors.Accent,
+						TextSize = 13,
+						TextXAlignment = Enum.TextXAlignment.Left,
+						ZIndex = 12,
+					}, Preview)
+					Special:SetAttribute("ThemeFixed", true)
+
+					local Peek = ThemeColors.Special.Peek
+
+					Helpers.PixelArt(ThemeColors.Special.Sheet, {
+						AnchorPoint = Vector2.new(1, 1),
+						ImageRectOffset = Peek.Min,
+						ImageRectSize = Vector2.new(Peek.Width, Peek.Height),
+						Position = UDim2.new(1, -6, 1, 0),
+						Size = UDim2.fromOffset(ThemeColors.Special.PeekSize.X, ThemeColors.Special.PeekSize.Y),
+						ZIndex = 12,
+					}, Preview)
+				end
 
 				Parts.RegisterHit(Tile, Key, Page, Tiles)
 
@@ -5766,7 +5900,7 @@ end
 				Description.TextYAlignment = Enum.TextYAlignment.Center
 				Description.TextTruncate = Enum.TextTruncate.AtEnd
 				Description.TextColor3 = Theme.Ink(Color3.fromRGB(255, 235, 235))
-				Description.TextTransparency = 0.60
+				Description.TextTransparency = Theme.QuietText
 				Description.ZIndex = titleLabel.ZIndex
 				Description.Parent = row
 
@@ -5783,7 +5917,7 @@ end
 
 				row.Destroying:Connect(Theme.Listen(function()
 					Description.TextColor3 = Theme.Ink(Color3.fromRGB(255, 235, 235))
-					Description.TextTransparency = 0.60
+					Description.TextTransparency = Theme.QuietText
 				end))
 			end
 
@@ -6297,228 +6431,575 @@ end
 		item.Destroying:Connect(Theme.Listen(Paint))
 	end
 
-	-- Acrylic (2026-12-15): blurs the 3D world behind a window, like the mockup's backdrop blur.
-	-- Thin glass plates sit a hair in front of the camera, cut to the window's rounded shape, and a
-	-- near-only depth-of-field effect blurs what is seen through them. Roblox cannot blur other GUI,
-	-- only the world. Glass needs a graphics level that renders the Glass material.
 	Helpers.Acrylic = {}
 
 	do
+		-- Linh: only read the world here pls, nothing goes outside CoreGui
 		local GuiService = game:GetService("GuiService")
 		local Lighting = game:GetService("Lighting")
-		-- Linh: don't bring this closer, the blur flickers when you're far from the map center
-		local PlateDistance = 0.4
-		local CornerSlices = 4
-		local Effect = nil
-		local Users = 0
-		local Muted = {}
-		local Serial = 0
-		-- Roblox merges every enabled depth-of-field effect into one pass. A game effect left on
-		-- next to ours (Fisch switches its own back on) blurred the whole scene, also with the
-		-- window minimized. So while the blur shows, the other effects in Lighting and the camera
-		-- are kept off, checked every frame, and they come back as soon as nothing is blurred.
-		local Watch = {
-			List = {},
-			Links = {},
-			Camera = nil,
-			Showing = false,
+		local AssetService = game:GetService("AssetService")
+		local BindName = HttpService:GenerateGUID(false)
+		local LongSide = 64
+		local Budget = 0.0005
+		local OpenBudget = 0.003
+		local MaxTextures = 60
+		local FarAway = 3000
+		local ReadParams = RaycastParams.new()
+		local DrawOptions = { CombineType = Enum.ImageCombineType.Overwrite, ResampleMode = Enum.ResamplerMode.Default }
+		local SkyDefault = { Color3.fromRGB(96, 146, 204), Color3.fromRGB(186, 209, 226) }
+
+		local MaterialShade = {
+			[Enum.Material.Basalt] = 0.6,
+			[Enum.Material.Concrete] = 0.78,
+			[Enum.Material.Grass] = 0.72,
+			[Enum.Material.Ground] = 0.72,
+			[Enum.Material.Pebble] = 0.72,
+			[Enum.Material.Rock] = 0.72,
+			[Enum.Material.Slate] = 0.74,
 		}
 
-		Watch.Add = function(child)
-			if child ~= Effect and child:IsA("DepthOfFieldEffect") then
-				Watch.List[child] = true
-			end
-		end
+		local Handles = {}
+		local Attached, Active = 0, 0
+		local Picture, Scratch = nil, nil
+		local Width, Height, Cell = 0, 0, 0
+		local Colors, Seen, Points = nil, nil, {}
+		local NextColors, NextSeen, NextPoints, Depths = nil, nil, {}, {}
+		local Movers, NextMovers = {}, {}
+		local Order, Cells, CellsKey, Cursor = {}, {}, nil, 0
+		local DriftX, DriftY = 0, 0
+		local LastCf, LastView = nil, nil
+		local FrameCount, WarmFrames = 0, 0
+		local Light = {}
 
-		Watch.Stop = function()
-			for index = 1, #Watch.Links do
-				Watch.Links[index]:Disconnect()
-			end
+		local Textures, TextureCount, TextureQueue, Loading = {}, 0, {}, false
+		local Looks = setmetatable({}, { __mode = "k" })
+		local SkyFace, SkyRows = nil, nil
 
-			table.clear(Watch.Links)
-			table.clear(Watch.List)
-			Watch.Camera = nil
-		end
-
-		Watch.Start = function()
-			Watch.Stop()
-			Watch.Camera = workspace.CurrentCamera
-
-			for _, Holder in { Lighting, Watch.Camera } do
-				for _, Child in Holder:GetChildren() do
-					Watch.Add(Child)
-				end
-
-				Watch.Links[#Watch.Links + 1] = Holder.ChildAdded:Connect(Watch.Add)
-			end
-		end
-
-		-- Switches the other effects off (again, if the game turned one back on) and notes them.
-		-- Effects named NativeAcrylic belong to another load of this library and are left alone.
-		local MuteOtherBlur = function()
-			if workspace.CurrentCamera ~= Watch.Camera then
-				Watch.Start()
-			end
-
-			for Child in Watch.List do
-				local Parent = Child.Parent
-
-				if Parent ~= Lighting and Parent ~= Watch.Camera then
-					Watch.List[Child] = nil
-				elseif Child.Enabled and Child.Name ~= "NativeAcrylic" then
-					Muted[Child] = true
-					Child.Enabled = false
-				end
-			end
-		end
-
-		local RestoreOtherBlur = function()
-			for Child in Muted do
-				if Child.Parent then
-					Child.Enabled = true
-				end
-			end
-
-			table.clear(Muted)
-		end
-
-		-- Near-only blur: the plates sit 0.5 studs out, in front of the focus at 2, and
-		-- nothing past 1 stud is touched. Off until a surface actually blurs.
-		local MakeEffect = function(camera)
-			Effect = Instance.new("DepthOfFieldEffect")
-			Effect.Name = "NativeAcrylic"
-			Effect.Enabled = false
-			Effect.FarIntensity = 0
-			Effect.FocusDistance = 2
-			Effect.InFocusRadius = 1
-			Effect.NearIntensity = 0
-			Effect.Parent = camera
-			Watch.Showing = false
-		end
-
-		local Acquire = function()
-			Users += 1
-
-			if not Effect or not Effect.Parent then
-				MakeEffect(workspace.CurrentCamera)
-			end
-		end
-
-		local Release = function()
-			Users = math.max(0, Users - 1)
-
-			if Users > 0 then
-				return
-			end
-
-			if Effect then
-				Effect:Destroy()
-				Effect = nil
-			end
-
-			Watch.Showing = false
-			RestoreOtherBlur()
-			Watch.Stop()
-		end
-
-		local MakePlate = function()
-			local Part = Instance.new("Part")
-			Part.Name = "NativeAcrylic"
-			Part.Color = Color3.new(0, 0, 0)
-			Part.Material = Enum.Material.Glass
-			Part.Size = Vector3.new(1, 1, 0)
-			Part.Anchored = true
-			Part.CanCollide = false
-			Part.CanQuery = false
-			Part.CanTouch = false
-			Part.CastShadow = false
-			Part.Locked = true
-			Part.Transparency = 0.98
-
-			local Mesh = Instance.new("SpecialMesh")
-			Mesh.MeshType = Enum.MeshType.Brick
-			Mesh.Offset = Vector3.new(0, 0, -0.000001)
-			Mesh.Parent = Part
-
-			local Plate = {
-				Part = Part,
-				Mesh = Mesh,
-				Dead = false,
-			}
-
-			-- A game that clears the camera destroys the plates too; the next frame makes new ones.
-			Part.Destroying:Connect(function()
-				Plate.Dead = true
+		local ReadTexture = function(uri, rows)
+			local Ok, Image = pcall(function()
+				return AssetService:CreateEditableImageAsync(Content.fromUri(uri))
 			end)
 
-			return Plate
-		end
-
-		-- Screen rectangles that cover a rounded rectangle: one middle band, then thin slices that
-		-- step in along each corner arc. Neighbours overlap by a pixel so no sharp seam shows.
-		local CoverRects = function(x, y, w, h, radius)
-			local R = math.clamp(radius, 0, math.min(w, h) / 2)
-
-			if R < 2 then
-				return { { x, y, w, h } }
+			if not Ok or not Image then
+				return nil
 			end
 
-			local Rects = { { x, y + R - 1, w, h - R * 2 + 2 } }
-			local Step = R / CornerSlices
+			local Result, Coverage = {}, 0
+			local Columns = 10
+			local Pixels = buffer.create(Columns * rows * 4)
 
-			for index = 0, CornerSlices - 1 do
-				local Top = index * Step
-				local Rise = R - (Top + Step * 0.5)
-				local Inset = R - math.sqrt(math.max(0, R * R - Rise * Rise))
+			for row = 1, rows do
+				local R, G, B, Weight = 0, 0, 0, 0
 
-				Rects[#Rects + 1] = { x + Inset, y + Top, w - Inset * 2, Step + 1 }
-				Rects[#Rects + 1] = { x + Inset, y + h - Top - Step - 1, w - Inset * 2, Step + 1 }
+				for column = 1, Columns do
+					local Spot = Vector2.new((column - 0.5) / Columns * Image.Size.X, (row - 0.5) / rows * Image.Size.Y):Floor()
+					local Pixel = Image:ReadPixelsBuffer(Spot, Vector2.one)
+					local Alpha = buffer.readu8(Pixel, 3) / 255
+
+					buffer.copy(Pixels, ((row - 1) * Columns + column - 1) * 4, Pixel, 0, 4)
+
+					R += buffer.readu8(Pixel, 0) * Alpha
+					G += buffer.readu8(Pixel, 1) * Alpha
+					B += buffer.readu8(Pixel, 2) * Alpha
+					Weight += Alpha
+				end
+
+				Coverage += Weight / (Columns * rows)
+				Result[row] = { R, G, B, Weight }
 			end
 
-			return Rects
+			Image:Destroy()
+
+			return Result, Coverage, Pixels
 		end
 
-		-- How strong each attached surface wants the blur this frame (0 to 1). There is one shared
-		-- depth-of-field effect, so it runs at the strongest request.
-		local Strengths = {}
-
-		local ApplyStrength = function()
-			if not Effect then
+		local LoadTextures = function()
+			if Loading then
 				return
 			end
 
-			local Strongest = 0
+			Loading = true
 
-			for _, Value in Strengths do
-				if Value > Strongest then
-					Strongest = Value
+			task.spawn(function()
+				while #TextureQueue > 0 and Active > 0 do
+					local Uri = table.remove(TextureQueue, 1)
+					local Parts, Coverage, Pixels = ReadTexture(Uri, 10)
+
+					if Parts and Coverage > 0.02 then
+						local R, G, B, Weight = 0, 0, 0, 0
+
+						for _, Row in Parts do
+							R += Row[1]
+							G += Row[2]
+							B += Row[3]
+							Weight += Row[4]
+						end
+
+						Textures[Uri] = { Color = Color3.fromRGB(R / Weight, G / Weight, B / Weight), Coverage = Coverage, Pixels = Pixels }
+						table.clear(Looks)
+					end
+				end
+
+				Loading = false
+			end)
+		end
+
+		local TextureOf = function(uri)
+			if type(uri) ~= "string" or uri == "" then
+				return nil
+			end
+
+			local Known = Textures[uri]
+
+			if Known == nil and TextureCount < MaxTextures then
+				TextureCount += 1
+				Textures[uri] = false
+				TextureQueue[#TextureQueue + 1] = uri
+				LoadTextures()
+			end
+
+			return Known or nil
+		end
+
+		local LookOf = function(part)
+			local Known = Looks[part]
+
+			if Known and Known.Base == part.Color then
+				return Known.Color, Known.Sides
+			end
+
+			local Color = part.Color
+			local Uri = part:IsA("MeshPart") and part.TextureID or nil
+			local Skin = part:FindFirstChildOfClass("SurfaceAppearance")
+			local Mesh = part:FindFirstChildOfClass("SpecialMesh")
+
+			if Skin then
+				local Ok, Map = pcall(function()
+					return Skin.ColorMap
+				end)
+
+				Uri = Ok and Map ~= "" and Map or Uri
+			elseif Mesh then
+				Uri = Mesh.TextureId
+			end
+
+			if not Uri or Uri == "" then
+				local Name, Body = part.Name, part.Parent
+				local IsLeg = string.find(Name, "Leg") or string.find(Name, "Foot") or Name == "LowerTorso"
+				local IsTop = not IsLeg and (string.find(Name, "Arm") or string.find(Name, "Torso"))
+				local Clothes = Body and (IsLeg and Body:FindFirstChildOfClass("Pants") or IsTop and Body:FindFirstChildOfClass("Shirt"))
+
+				Uri = Clothes and (IsLeg and Clothes.PantsTemplate or Clothes.ShirtTemplate)
+			end
+
+			local Texture = TextureOf(Uri)
+
+			if Texture then
+				Color = Color:Lerp(Texture.Color, math.min(1, Texture.Coverage * 1.5))
+			end
+
+			local Sides = nil
+
+			for _, Tile in part:GetChildren() do
+				if Tile:IsA("Texture") then
+					Sides = Sides or {}
+					Sides[Vector3.fromNormalId(Tile.Face)] = Tile
 				end
 			end
 
-			if Strongest > 0 then
-				-- every frame, before the scene draws: the game may have switched its own back on
-				MuteOtherBlur()
+			Looks[part] = { Base = part.Color, Color = Color, Sides = Sides }
 
-				if not Watch.Showing then
-					Watch.Showing = true
-					Effect.FocusDistance = 2
-					Effect.InFocusRadius = 1
-					Effect.FarIntensity = 0
-					Effect.Enabled = true
-				end
-			elseif Watch.Showing then
-				-- nothing is blurred: ours goes off and the game's own come back right away
-				Watch.Showing = false
-				Effect.Enabled = false
-				RestoreOtherBlur()
+			return Color, Sides
+		end
+
+		local TileColor = function(color, sides, hit, direction)
+			local Frame = hit.Instance.CFrame
+			local Side = Frame:VectorToObjectSpace(hit.Normal)
+			local Face = Vector3.new(math.round(Side.X), math.round(Side.Y), math.round(Side.Z))
+			local Tile = sides[Face]
+			local Known = Tile and TextureOf(Tile.Texture)
+
+			if not Known then
+				return color
 			end
 
-			if Effect.NearIntensity ~= Strongest then
-				Effect.NearIntensity = Strongest
+			local Solid = 1 - Tile.Transparency
+			local TileU, TileV = math.max(Tile.StudsPerTileU, 0.01), math.max(Tile.StudsPerTileV, 0.01)
+
+			-- Linh: far tiles flicker if you read them one by one
+			if math.min(TileU, TileV) * -hit.Normal:Dot(direction) < hit.Distance * 0.1 then
+				return color:Lerp(Known.Color, Known.Coverage * Solid)
+			end
+
+			local Right = Face.Y ~= 0 and -Vector3.xAxis or Vector3.yAxis:Cross(Face)
+			local Up = Face:Cross(Right)
+			local Half = hit.Instance.Size / 2
+			local Spot = Frame:PointToObjectSpace(hit.Position)
+			local U = (Spot:Dot(Right) + math.abs(Half:Dot(Right)) + Tile.OffsetStudsU) / TileU % 1
+			local V = (math.abs(Half:Dot(Up)) - Spot:Dot(Up) + Tile.OffsetStudsV) / TileV % 1
+			local At = (math.min(V * 10 // 1, 9) * 10 + math.min(U * 10 // 1, 9)) * 4
+			local Pixels = Known.Pixels
+			local Pixel = Color3.fromRGB(buffer.readu8(Pixels, At), buffer.readu8(Pixels, At + 1), buffer.readu8(Pixels, At + 2))
+
+			return color:Lerp(Pixel, buffer.readu8(Pixels, At + 3) / 255 * Solid)
+		end
+
+		local ToLinear = function(value)
+			return value <= 0.04045 and value / 12.92 or ((value + 0.055) / 1.055) ^ 2.4
+		end
+
+		local FromLinear = function(value)
+			return value <= 0.0031308 and value * 12.92 or 1.055 * value ^ (1 / 2.4) - 0.055
+		end
+
+		local ReadLight = function()
+			local Sun = Lighting:GetSunDirection()
+			local Day = math.clamp(Sun.Y * 5 + 0.3, 0, 1)
+			local Exposure = 2 ^ math.clamp(Lighting.ExposureCompensation, -2, 2)
+			local Outdoor, Indoor = Lighting.OutdoorAmbient, Lighting.Ambient
+			local Sky = Lighting:FindFirstChildOfClass("Sky")
+			local Air = Lighting:FindFirstChildOfClass("Atmosphere")
+			local Face = Sky and Sky.SkyboxFt or ""
+
+			Light.Direction = Day > 0 and Sun or Lighting:GetMoonDirection()
+			Light.Direct = Lighting.Brightness * (0.05 + 0.58 * Day) * Exposure
+			Light.R = ToLinear(math.max(Outdoor.R, Indoor.R)) * Exposure
+			Light.G = ToLinear(math.max(Outdoor.G, Indoor.G)) * Exposure
+			Light.B = ToLinear(math.max(Outdoor.B, Indoor.B)) * Exposure
+			Light.Shadows = Lighting.GlobalShadows
+			Light.Day = 0.08 + 0.92 * Day
+			Light.Haze = Air and Air.Density or 0
+			Light.HazeColor = Air and Air.Color or Lighting.FogColor
+			Light.FogStart, Light.FogEnd = Lighting.FogStart, Lighting.FogEnd
+
+			if Face ~= SkyFace then
+				SkyFace, SkyRows = Face, nil
+
+				if Face ~= "" then
+					task.spawn(function()
+						local Rows = ReadTexture(Face, 16)
+
+						if Rows and SkyFace == Face then
+							for index, Row in Rows do
+								local Weight = math.max(Row[4], 0.01)
+								Rows[index] = Color3.fromRGB(Row[1] / Weight, Row[2] / Weight, Row[3] / Weight)
+							end
+
+							SkyRows = Rows
+						end
+					end)
+				end
 			end
 		end
 
-		-- True while the surface and every frame above it are visible and its ScreenGui is on.
+		local SkyColor = function(direction)
+			local Slope = direction.Y / math.max(math.abs(direction.X), math.abs(direction.Z), 0.001)
+
+			if SkyRows then
+				return SkyRows[math.clamp(math.floor((0.5 - Slope * 0.5) * 16) + 1, 1, 16)]
+			end
+
+			local Color = SkyDefault[2]:Lerp(SkyDefault[1], math.clamp(Slope, 0, 1))
+
+			return Color3.new(Color.R * Light.Day, Color.G * Light.Day, Color.B * Light.Day)
+		end
+
+		local ReadRay = function(origin, direction)
+			local R, G, B, Left = 0, 0, 0, 1
+			local Reach = direction * FarAway
+			local Point, Mover = nil, nil
+
+			for _ = 1, 5 do
+				local Hit = workspace:Raycast(origin, Reach, ReadParams)
+
+				if not Hit then
+					break
+				end
+
+				local Part = Hit.Instance
+				local IsTerrain = Part:IsA("Terrain")
+				local Solid = IsTerrain and 1 or (1 - Part.Transparency) * (1 - Part.LocalTransparencyModifier)
+
+				if Solid > 0.02 then
+					if not Point then
+						Point = Hit.Position
+						Mover = not IsTerrain and not Part.Anchored and Part or nil
+					end
+
+					local Material = Hit.Material
+					local Color
+
+					if not IsTerrain then
+						local Sides
+
+						Color, Sides = LookOf(Part)
+
+						if Sides then
+							Color = TileColor(Color, Sides, Hit, direction)
+						end
+					elseif Material == Enum.Material.Water then
+						Color = Part.WaterColor
+					else
+						Color = Part:GetMaterialColor(Material)
+					end
+
+					local PartR, PartG, PartB = Color.R, Color.G, Color.B
+
+					if Material ~= Enum.Material.Neon then
+						local Normal = Hit.Normal
+						local Direct = math.max(0, Normal:Dot(Light.Direction)) * Light.Direct
+						local Shade = MaterialShade[Material] or 1
+
+						if Direct > 0.02 and Light.Shadows and workspace:Raycast(Hit.Position + Normal * 0.05, Light.Direction * 250, ReadParams) then
+							Direct = 0
+						end
+
+						PartR = FromLinear(ToLinear(PartR * Shade) * (Light.R + Direct))
+						PartG = FromLinear(ToLinear(PartG * Shade) * (Light.G + Direct))
+						PartB = FromLinear(ToLinear(PartB * Shade) * (Light.B + Direct))
+					end
+
+					local Far = (Hit.Position - origin).Magnitude
+					local Fog = Light.Haze > 0 and 1 - math.exp(-Far * Light.Haze / 900) or math.clamp((Far - Light.FogStart) / math.max(1, Light.FogEnd - Light.FogStart), 0, 1)
+					local Haze = Light.HazeColor
+					local Weight = Left * Solid
+
+					R += (PartR + (Haze.R - PartR) * Fog) * Weight
+					G += (PartG + (Haze.G - PartG) * Fog) * Weight
+					B += (PartB + (Haze.B - PartB) * Fog) * Weight
+					Left -= Weight
+
+					if Left < 0.05 then
+						return R, G, B, Point, Mover
+					end
+				end
+
+				origin = Hit.Position + direction * 0.02
+			end
+
+			local Sky = SkyColor(direction)
+
+			return R + Sky.R * Left, G + Sky.G * Left, B + Sky.B * Left, Point or origin + Reach, Mover
+		end
+
+		local FreePicture = function()
+			if Picture then
+				Picture:Destroy()
+				Scratch:Destroy()
+				Picture, Scratch = nil, nil
+			end
+
+			LastView = nil
+			table.clear(Movers)
+			table.clear(NextMovers)
+		end
+
+		local MakePicture = function(view)
+			FreePicture()
+			Cell = math.max(view.X, view.Y) / LongSide
+			Width, Height = math.max(2, math.ceil(view.X / Cell)), math.max(2, math.ceil(view.Y / Cell))
+
+			local Ok = pcall(function()
+				Picture = AssetService:CreateEditableImage({ Size = Vector2.new(Width, Height) })
+				Scratch = AssetService:CreateEditableImage({ Size = Vector2.new(Width, Height) })
+			end)
+
+			if not Ok or not Picture or not Scratch then
+				ThemeData.NoBlur = true
+				task.defer(Theme.Apply)
+				return false
+			end
+
+			Colors, Seen = buffer.create(Width * Height * 4), buffer.create(Width * Height)
+			NextColors, NextSeen = buffer.create(Width * Height * 4), buffer.create(Width * Height)
+			buffer.fill(Colors, 0, 110)
+			table.clear(Order)
+
+			for index = 1, Width * Height do
+				Order[index] = index - 1
+				buffer.writeu8(Colors, index * 4 - 1, 255)
+			end
+
+			Random.new():Shuffle(Order)
+			LastView, LastCf, CellsKey = view, nil, nil
+			DriftX, DriftY = 0, 0
+			WarmFrames = 4
+
+			for Handle in Handles do
+				if Handle.Image then
+					Handle.Image.ImageContent = Content.fromObject(Picture)
+				end
+			end
+
+			return true
+		end
+
+		-- Linh: don't slide the whole picture, it leaves ghosts
+		local MoveCells = function(camera)
+			local Cf = camera.CFrame
+			local Origin, Right, Up, Look = Cf.Position, Cf.RightVector, Cf.UpVector, Cf.LookVector
+			local Focal = LastView.Y / 2 / math.tan(math.rad(camera.FieldOfView) / 2) / Cell
+			local MiddleX, MiddleY = LastView.X / 2 / Cell - DriftX, LastView.Y / 2 / Cell - DriftY
+
+			buffer.copy(NextColors, 0, Colors)
+			buffer.fill(NextSeen, 0, 0)
+			table.clear(NextMovers)
+
+			for _, Spot in Cells do
+				if buffer.readu8(Seen, Spot) == 0 then
+					continue
+				end
+
+				local Kept, Mover = Points[Spot], Movers[Spot]
+				local Point = Mover and Mover.CFrame * Kept or Kept
+				local Offset = Point - Origin
+				local Depth = vector.dot(Offset, Look)
+
+				if Depth < 0.1 then
+					continue
+				end
+
+				local Zoom = Focal / Depth
+				local X = (MiddleX + vector.dot(Offset, Right) * Zoom) // 1
+				local Y = (MiddleY - vector.dot(Offset, Up) * Zoom) // 1
+
+				if X < 0 or Y < 0 or X >= Width or Y >= Height then
+					continue
+				end
+
+				local Next = Y * Width + X
+
+				if buffer.readu8(NextSeen, Next) == 0 or Depth < Depths[Next] then
+					buffer.writeu32(NextColors, Next * 4, buffer.readu32(Colors, Spot * 4))
+					buffer.writeu8(NextSeen, Next, 1)
+					NextPoints[Next] = Kept
+					NextMovers[Next] = Mover
+					Depths[Next] = Depth
+				end
+			end
+
+			Colors, NextColors = NextColors, Colors
+			Seen, NextSeen = NextSeen, Seen
+			Points, NextPoints = NextPoints, Points
+			Movers, NextMovers = NextMovers, Movers
+		end
+
+		local FollowCamera = function(camera)
+			local Cf = camera.CFrame
+			local Last = LastCf
+
+			LastCf = Cf
+
+			if not Last then
+				return 1
+			end
+
+			if Last == Cf then
+				if FrameCount % 3 == 0 and next(Movers) then
+					MoveCells(camera)
+				end
+
+				return 0.3
+			end
+
+			local Spot = camera:WorldToViewportPoint(Cf.Position + Last.LookVector * 100)
+
+			if Spot.Z > 0 then
+				DriftX += (Spot.X - LastView.X / 2) / Cell
+				DriftY += (Spot.Y - LastView.Y / 2) / Cell
+			end
+
+			local StepX, StepY = math.round(DriftX), math.round(DriftY)
+
+			DriftX -= StepX
+			DriftY -= StepY
+			MoveCells(camera)
+
+			return 0.6, StepX ~= 0 or StepY ~= 0
+		end
+
+		local ReadCell = function(camera, spot, blend)
+			local X, Y = spot % Width, spot // Width
+			local Ray = camera:ViewportPointToRay((X + math.random() + DriftX) * Cell, (Y + math.random() + DriftY) * Cell)
+			local R, G, B, Point, Mover = ReadRay(Ray.Origin, Ray.Direction)
+			local At = spot * 4
+			local OldR, OldG, OldB = buffer.readu8(Colors, At), buffer.readu8(Colors, At + 1), buffer.readu8(Colors, At + 2)
+
+			buffer.writeu8(Colors, At, OldR + (math.min(R, 1) * 255 - OldR) * blend + 0.5)
+			buffer.writeu8(Colors, At + 1, OldG + (math.min(G, 1) * 255 - OldG) * blend + 0.5)
+			buffer.writeu8(Colors, At + 2, OldB + (math.min(B, 1) * 255 - OldB) * blend + 0.5)
+			buffer.writeu8(Seen, spot, 1)
+			Points[spot] = Mover and Mover.CFrame:PointToObjectSpace(Point) or Point
+			Movers[spot] = Mover
+		end
+
+		local ReadNewCells = function(camera, budget)
+			local Deadline = os.clock() + budget
+			local Count = 0
+
+			for _, Spot in Cells do
+				if buffer.readu8(Seen, Spot) == 0 then
+					ReadCell(camera, Spot, 1)
+					Count += 1
+
+					if Count % 8 == 0 and os.clock() > Deadline then
+						break
+					end
+				end
+			end
+
+			return Count > 0
+		end
+
+		local FillGaps = function()
+			for _, Spot in Cells do
+				if buffer.readu8(Seen, Spot) ~= 0 then
+					continue
+				end
+
+				local X = Spot % Width
+
+				for Far = 1, 3 do
+					local Near = X >= Far and buffer.readu8(Seen, Spot - Far) ~= 0 and Spot - Far
+						or X + Far < Width and buffer.readu8(Seen, Spot + Far) ~= 0 and Spot + Far
+						or Spot >= Far * Width and buffer.readu8(Seen, Spot - Far * Width) ~= 0 and Spot - Far * Width
+						or Spot + Far * Width < Width * Height and buffer.readu8(Seen, Spot + Far * Width) ~= 0 and Spot + Far * Width
+
+					if Near then
+						buffer.writeu32(Colors, Spot * 4, buffer.readu32(Colors, Near * 4))
+						break
+					end
+				end
+			end
+		end
+
+		local ReadCells = function(camera, blend, budget, share)
+			local Total = #Cells
+			local Deadline = os.clock() + budget
+
+			for index = 1, math.ceil(Total / share) do
+				Cursor = Cursor % Total + 1
+				ReadCell(camera, Cells[Cursor], blend)
+
+				if index % 8 == 0 and os.clock() > Deadline then
+					break
+				end
+			end
+		end
+
+		-- Linh: half a pixel and back, that's the whole blur hehe
+		local DrawPicture = function()
+			local Middle = Vector2.new(Width, Height) / 2
+			local Half = Vector2.new(0.5, 0.5)
+
+			Picture:WritePixelsBuffer(Vector2.zero, Picture.Size, Colors)
+
+			for _ = 1, 2 do
+				Scratch:DrawImageTransformed(Middle + Half, Vector2.one, 0, Picture, DrawOptions)
+				Picture:DrawImageTransformed(Middle - Half, Vector2.one, 0, Scratch, DrawOptions)
+			end
+		end
+
 		local OnScreen = function(gui)
 			local Node = gui
 
@@ -6537,516 +7018,246 @@ end
 			return false
 		end
 
-		-- Render step names must differ between loads of the library. With plain "NativeAcrylic1",
-		-- re-running a script made the old window's teardown unbind the new window's step, and the
-		-- blur stopped following the window when it was dragged.
-		local LoadTag = string.sub(HttpService:GenerateGUID(false), 1, 8)
+		local ScreenRect = function(gui, camera)
+			local From, To = gui.AbsolutePosition, gui.AbsolutePosition + gui.AbsoluteSize
+			local Surface = gui:FindFirstAncestorWhichIsA("SurfaceGui")
+			local Part = Surface and Surface.Adornee
 
-		-- Glass mirrors the sky, and a plate facing the camera mirrors what is straight behind the
-		-- camera, so with the sun (or moon) behind it a white disc showed in the blur. When that
-		-- reflection would land on the surface, the plates tilt about the camera's right axis. The
-		-- reflection then swings by twice the tilt, off the screen. Tilted plates are cut into thin
-		-- strips so their outline still matches the surface.
-		local GlintTilt = math.rad(35)
-		local StripHeight = 14
+			if not Part then
+				local Inset = GuiService:GetGuiInset()
 
-		local EaseOut = function(t)
-			return 1 - (1 - t) * (1 - t)
+				return From + Inset, To + Inset
+			end
+
+			local Frame, Size, Canvas = Part.CFrame, Part.Size, Surface.CanvasSize
+			local Project = function(point)
+				local Spot = camera:WorldToViewportPoint(Frame * Vector3.new((point.X / Canvas.X - 0.5) * Size.X, (0.5 - point.Y / Canvas.Y) * Size.Y, 0))
+
+				return Vector2.new(Spot.X, Spot.Y)
+			end
+
+			return Project(From), Project(To)
 		end
 
-		-- Screen point where plates tilted by `tilt` show the reflection of light direction `light`,
-		-- or nil when that reflection is behind the camera.
-		local GlintPoint = function(camera, light, tilt)
-			local Cf = camera.CFrame
-			local Normal = tilt == 0 and Cf.ZVector or (Cf * CFrame.Angles(tilt, 0, 0)).ZVector
-			local View = light - 2 * light:Dot(Normal) * Normal
+		local PickCells = function(rects)
+			local Key = table.concat(rects, ",")
 
-			if View:Dot(Cf.LookVector) <= 0.05 then
-				return nil
-			end
-
-			local Point = camera:WorldToViewportPoint(Cf.Position + View)
-
-			return Point.X, Point.Y
-		end
-
-		local GlintNear = function(camera, tilt, pos, size, margin, sun, moon)
-			for index = 1, 2 do
-				local Light = index == 1 and sun or moon
-
-				-- a light under the horizon is not drawn in the sky, so glass cannot mirror it
-				if Light.Y > -0.1 then
-					local X, Y = GlintPoint(camera, Light, tilt)
-
-					if X and X > pos.X - margin and Y > pos.Y - margin and X < pos.X + size.X + margin and Y < pos.Y + size.Y + margin then
-						return true
-					end
-				end
-			end
-
-			return false
-		end
-
-		-- Pixels the plates are pulled in from the window edge. The near blur spreads a little past
-		-- whatever it blurs, so this keeps the soft edge inside the window instead of around it.
-		-- nil = automatic (0.8% of the screen height, about 8 px at 1080p).
-		Helpers.Acrylic.Inset = nil
-
-		Helpers.Acrylic.Attach = function(gui, radiusOf)
-			Serial += 1
-
-			local BindName = "NativeAcrylic_" .. LoadTag .. "_" .. Serial
-			-- A window (CanvasGroup) blurs as much as it is opaque, so its blur fades in and out with
-			-- the window's own fade instead of on a timer of its own that lagged behind.
-			local Follow = gui:IsA("CanvasGroup")
-			local Plates = {}
-			local MoveParts, MoveOffsets, MoveTargets = {}, {}, {}
-			local Wanted = false
-			local Bound = false
-			local Dead = false
-			local FadeToken = 0
-			local Level, LevelFrom, LevelTo, LevelStart, LevelTime = 0, 0, 0, 0, 0
-			local Tilt = 0
-			local PlateAlpha = 0.98
-			local LastCf, LastPos, LastSize, LastView, LastFov, LastRadius, LastTilt, LastBoard = nil, nil, nil, nil, nil, nil, nil, nil
-			local Handle = {
-				Shared = Helpers.Acrylic,
-			}
-			local Unbind = nil
-
-			-- AbsolutePosition is measured from under Roblox's top bar in every ScreenGui (also ones
-			-- that ignore the inset), and the plates are placed in viewport space, so add the inset.
-			local ScreenOffset = function()
-				return (GuiService:GetGuiInset())
-			end
-
-			-- A panel on a part in the world (the 3D Home): where its gui pixels land on screen, and how
-			-- many of them make one screen pixel. nil for a panel in a ScreenGui.
-			local BoardOf = function(camera)
-				local Surface = gui:FindFirstAncestorWhichIsA("SurfaceGui")
-				local Part = Surface and Surface.Adornee
-
-				if not Part then
-					return nil
-				end
-
-				local Frame, Size, Canvas = Part.CFrame, Part.Size, Surface.CanvasSize
-				local Cf = camera.CFrame
-				local Eye, Look, Near = Cf.Position, Cf.LookVector, -camera.NearPlaneZ
-				local Corner = Frame * Vector3.new(-Size.X / 2, Size.Y / 2, 0)
-				local Across, Down = Frame.XVector * (Size.X / Canvas.X), Frame.YVector * (-Size.Y / Canvas.Y)
-				local Point = function(x, y)
-					return Corner + Across * x + Down * y
-				end
-
-				local From, To = gui.AbsolutePosition, gui.AbsolutePosition + gui.AbsoluteSize
-				local First, Last = camera:WorldToViewportPoint(Point(From.X, From.Y)), camera:WorldToViewportPoint(Point(To.X, To.Y))
-
-				return {
-					Frame = Frame,
-					Depth = function(x, y)
-						return (Point(x, y) - Eye):Dot(Look)
-					end,
-					-- the same ray ViewportPointToRay gives, without a call for every corner of every plate
-					RayAt = function(x, y)
-						local Direction = (Point(x, y) - Eye).Unit
-
-						return Eye + Direction * (Near / Direction:Dot(Look)), Direction
-					end,
-					Pos = Vector2.new(First.X, First.Y),
-					Size = Vector2.new(Last.X - First.X, Last.Y - First.Y),
-					Zoom = gui.AbsoluteSize.X / math.max(1, Last.X - First.X),
-				}
-			end
-
-			local HidePlates = function()
-				for index = 1, #Plates do
-					local Plate = Plates[index]
-
-					-- a destroyed part's Parent is locked; setting it would throw
-					if not Plate.Dead then
-						Plate.Part.Parent = nil
-					end
-				end
-
-				LastCf = nil
-			end
-
-			-- Level eases from where it is to `target` over `duration`, starting after `delay`.
-			local SetLevel = function(target, duration, delay)
-				LevelFrom = Level
-				LevelTo = target
-				LevelStart = os.clock() + (delay or 0)
-				LevelTime = duration
-
-				if duration <= 0 and not delay then
-					Level = target
-				end
-			end
-
-			local StepLevel = function()
-				if Level == LevelTo and LevelFrom == LevelTo then
-					return
-				end
-
-				local Alpha = 1
-
-				if LevelTime > 0 then
-					Alpha = math.clamp((os.clock() - LevelStart) / LevelTime, 0, 1)
-				elseif os.clock() < LevelStart then
-					Alpha = 0
-				end
-
-				Level = LevelFrom + (LevelTo - LevelFrom) * EaseOut(Alpha)
-
-				if Alpha >= 1 then
-					Level = LevelTo
-					LevelFrom = LevelTo
-				end
-			end
-
-			local ChooseTilt = function(camera, pos, size, sun, moon)
-				local Margin = camera.ViewportSize.Y * 0.12
-
-				-- Flat unless the reflection would show on the surface. A tilt stays until the flat
-				-- reflection is clearly away again, so the plates do not flip at the edge.
-				if not GlintNear(camera, 0, pos, size, Tilt == 0 and Margin or Margin * 1.6, sun, moon) then
-					return 0
-				end
-
-				if Tilt ~= 0 and not GlintNear(camera, Tilt, pos, size, Margin, sun, moon) then
-					return Tilt
-				end
-
-				if not GlintNear(camera, GlintTilt, pos, size, Margin, sun, moon) then
-					return GlintTilt
-				end
-
-				if not GlintNear(camera, -GlintTilt, pos, size, Margin, sun, moon) then
-					return -GlintTilt
-				end
-
-				return Tilt ~= 0 and Tilt or GlintTilt
-			end
-
-			local MovePlates = function(cf)
-				for index = 1, #MoveParts do
-					MoveTargets[index] = cf * MoveOffsets[index]
-				end
-
-				workspace:BulkMoveTo(MoveParts, MoveTargets, Enum.BulkMoveMode.FireCFrameChanged)
-			end
-
-			local AnyPlateDead = function()
-				for index = 1, #MoveParts do
-					if Plates[index].Dead then
-						return true
-					end
-				end
-
+			if Key == CellsKey then
 				return false
 			end
 
-			-- One plate per screen rectangle, a hair in front of the camera. Tilted plates are cut
-			-- into strips: each strip's corners sit on the rays through its screen corners, so up
-			-- close a tilted strip still covers exactly its rectangle.
-			-- On a board the rectangles are gui pixels on the part, and the rays go through the part.
-			local PlaceRects = function(camera, rects, tilt, board)
-				local Cf = board and board.Frame or CFrame.identity
-				local Slice = StripHeight * (board and board.Zoom or 1)
-				local Right = Cf.XVector
-				local Normal = tilt == 0 and Cf.ZVector or (Cf * CFrame.Angles(tilt, 0, 0)).ZVector
-				local Up = Normal:Cross(Right)
-				local Count = 0
+			CellsKey = Key
+			table.clear(Cells)
 
-				-- where the ray through x, y starts, and its direction
-				local View = camera.ViewportSize
-				local Tall = math.tan(math.rad(camera.FieldOfView) / 2)
-				local Wide = Tall * View.X / View.Y
-				local Near = camera.NearPlaneZ
+			for _, Spot in Order do
+				local X, Y = Spot % Width, Spot // Width
+				local Inside = false
 
-				local RayAt = board and board.RayAt or function(x, y)
-					local Direction = Vector3.new((x / View.X * 2 - 1) * Wide, (1 - y / View.Y * 2) * Tall, -1)
-
-					return Direction * -Near, Direction.Unit
-				end
-
-				local Hit = function(x, y, origin)
-					local Start, Direction = RayAt(x, y)
-					local Facing = Direction:Dot(Normal)
-
-					-- the ray runs (almost) along the plate; leave that strip out
-					if Facing > -0.2 then
-						return nil
-					end
-
-					return Start + Direction * ((origin - Start):Dot(Normal) / Facing)
-				end
-
-				for index = 1, #rects do
-					local Rect = rects[index]
-					local X, Y, W, H = Rect[1], Rect[2], Rect[3], Rect[4]
-					local Pieces = tilt == 0 and 1 or math.max(1, math.ceil(H / Slice))
-					local PieceHeight = H / Pieces
-
-					for piece = 0, Pieces - 1 do
-						local Top = Y + piece * PieceHeight
-						-- neighbouring strips overlap by a pixel so no seam shows
-						local Bottom = Top + PieceHeight + ((piece < Pieces - 1) and 1 or 0)
-						local MidX = X + W * 0.5
-						local MidY = (Top + Bottom) * 0.5
-						local NearX = MidX
-
-						-- measured from the edge nearest the camera, or the camera's near plane cuts it off
-						if board then
-							NearX = board.Depth(X, MidY) < board.Depth(X + W, MidY) and X or X + W
-						end
-
-						local Start, Direction = RayAt(NearX, MidY)
-						local Origin = Start + Direction * PlateDistance
-						local PTop = Hit(MidX, Top, Origin)
-						local PBottom = Hit(MidX, Bottom, Origin)
-						local PLeft = Hit(X, MidY, Origin)
-						local PRight = Hit(X + W, MidY, Origin)
-
-						if PTop and PBottom and PLeft and PRight then
-							Count += 1
-
-							local Plate = Plates[Count]
-
-							if not Plate or Plate.Dead then
-								Plate = MakePlate()
-								Plate.Part.Transparency = PlateAlpha
-								Plates[Count] = Plate
-							end
-
-							local Scale = Vector3.new(math.abs((PRight - PLeft):Dot(Right)), math.abs((PTop - PBottom):Dot(Up)), 0)
-
-							MoveParts[Count] = Plate.Part
-							MoveOffsets[Count] = CFrame.fromMatrix((PTop + PBottom) * 0.5, Right, Up, Normal)
-
-							-- a moving camera moves the plates and keeps their size
-							if not Plate.Scale or not Plate.Scale:FuzzyEq(Scale, 0.000001) then
-								Plate.Scale = Scale
-								Plate.Mesh.Scale = Scale
-							end
-
-							if Plate.Part.Parent ~= camera then
-								Plate.Part.Parent = camera
-							end
-						end
+				for index = 1, #rects, 4 do
+					if X >= rects[index] and Y >= rects[index + 1] and X <= rects[index + 2] and Y <= rects[index + 3] then
+						Inside = true
+						break
 					end
 				end
 
-				for index = Count + 1, #Plates do
-					if not Plates[index].Dead then
-						Plates[index].Part.Parent = nil
-					end
-
-					MoveParts[index], MoveOffsets[index], MoveTargets[index] = nil, nil, nil
+				if Inside then
+					Cells[#Cells + 1] = Spot
+				else
+					buffer.writeu8(Seen, Spot, 0)
 				end
-
-				MovePlates(board and CFrame.identity or camera.CFrame)
 			end
 
-			local Render = function()
-				local Camera = workspace.CurrentCamera
+			return true
+		end
 
-				if not gui.Parent then
-					Handle.Destroy()
-					return
-				end
+		local Step = function()
+			local Camera = workspace.CurrentCamera
 
-				if not Camera then
-					return
-				end
-
-				if Effect and not Effect.Parent then
-					-- removed or destroyed by something else: make a fresh one
-					MakeEffect(Camera)
-				elseif Effect and Effect.Parent ~= Camera then
-					Effect.Parent = Camera
-				end
-
-				StepLevel()
-
-				local Strength = Level
-
-				-- Hidden (also by a parent frame or its ScreenGui) or Acrylic switched off: no blur
-				-- this frame, instead of fading out after the surface is already gone.
-				if not Theme.GetBlur() or not OnScreen(gui) then
-					Strength = 0
-				elseif Follow then
-					Strength *= 1 - gui.GroupTransparency
-				end
-
-				Strength = math.clamp(Strength, 0, 1)
-				Strengths[Handle] = Strength
-				ApplyStrength()
-
-				if Strength <= 0.002 then
-					if not Wanted then
-						Unbind()
-						return
-					end
-
-					-- nothing to blur right now; the plates come back when the surface shows
-					local First = Plates[1]
-
-					if First and First.Part.Parent then
-						HidePlates()
-					end
-
-					return
-				end
-
-				-- The glass fades with the blur; fully clear plates draw nothing at all.
-				local Alpha = Strength <= 0.002 and 1 or 1 - 0.02 * Strength
-
-				if math.abs(Alpha - PlateAlpha) > 0.0001 then
-					PlateAlpha = Alpha
-
-					for index = 1, #Plates do
-						Plates[index].Part.Transparency = Alpha
-					end
-				end
-
-				local Inset = Handle.Inset or Helpers.Acrylic.Inset or math.max(4, math.floor(Camera.ViewportSize.Y * 0.008 + 0.5))
-				local Board = BoardOf(Camera)
-
-				if Board then
-					Inset *= Board.Zoom
-				end
-
-				local Pos = gui.AbsolutePosition + (Board and Vector2.zero or ScreenOffset()) + Vector2.new(Inset, Inset)
-				local Size = gui.AbsoluteSize - Vector2.new(Inset * 2, Inset * 2)
-				local Radius = math.max(0, (radiusOf and radiusOf() or 0) - Inset)
-				local Cf = Camera.CFrame
-				local View = Camera.ViewportSize
-				local Fov = Camera.FieldOfView
-				local First = Plates[1]
-
-				if Size.X < 2 or Size.Y < 2 then
-					HidePlates()
-					return
-				end
-
-				local Frame = Board and Board.Frame
-				local NextTilt = ChooseTilt(Camera, Board and Board.Pos or Pos, Board and Board.Size or Size, Lighting:GetSunDirection(), Lighting:GetMoonDirection())
-
-				if NextTilt == LastTilt and Pos == LastPos and Size == LastSize and View == LastView and Fov == LastFov and Radius == LastRadius and Frame == LastBoard and First and First.Part.Parent == Camera then
-					if Cf == LastCf then
-						return
-					end
-
-					if not Board and not AnyPlateDead() then
-						LastCf = Cf
-						MovePlates(Cf)
-						return
-					end
-				end
-
-				Tilt = NextTilt
-				LastCf, LastPos, LastSize, LastView, LastFov, LastRadius, LastTilt, LastBoard = Cf, Pos, Size, View, Fov, Radius, NextTilt, Frame
-
-				PlaceRects(Camera, CoverRects(Pos.X, Pos.Y, Size.X, Size.Y, Radius), NextTilt, Board)
+			if not Camera or not Theme.GetBlur() then
+				return
 			end
 
-			local Bind = function()
-				if Bound then
+			local View = Camera.ViewportSize
+
+			if View.X < 2 or View.Y < 2 or View ~= LastView and not MakePicture(View) then
+				return
+			end
+
+			local Rects = {}
+			local Blend, Shifted = FollowCamera(Camera)
+			local Warm = WarmFrames > 0
+
+			for Handle in Handles do
+				if not Handle.Shown or not OnScreen(Handle.Gui) then
+					continue
+				end
+
+				local From, To = Handle.Place(Camera)
+
+				for _, Edge in { From.X - 2, From.Y - 2, To.X + 2, To.Y + 2 } do
+					Rects[#Rects + 1] = math.floor(Edge)
+				end
+			end
+
+			local Moved = PickCells(Rects)
+
+			if #Rects == 0 then
+				WarmFrames = 4
+				return
+			end
+
+			local Still = Blend == 0.3 and not Moved
+
+			if FrameCount % 30 == 0 then
+				ReadLight()
+			end
+
+			FrameCount += 1
+
+			local Fresh = ReadNewCells(Camera, Warm and OpenBudget or Budget)
+
+			if Fresh then
+				FillGaps()
+			end
+
+			ReadCells(Camera, Moved and math.max(Blend, 0.6) or Blend, Warm and OpenBudget or (Still or Fresh) and Budget / 2 or Budget, Warm and 1 or Still and 6 or 3)
+
+			if Warm or Shifted or Moved or FrameCount % (Still and 3 or 2) == 0 then
+				DrawPicture()
+			end
+
+			WarmFrames = math.max(0, WarmFrames - 1)
+		end
+
+		Helpers.Acrylic.Attach = function(gui, radiusOf, host)
+			local Handle = { Gui = gui, Shown = false }
+			local Wanted, Dead = false, false
+			local Token = 0
+			local Fill = nil
+			local Round = nil
+
+			Handles[Handle] = true
+			Attached += 1
+
+			local Paint = function()
+				if not Fill then
 					return
 				end
 
-				Bound = true
-				Acquire()
-				-- After every other render step: a camera moved later (shake, a game's own camera
-				-- script) would leave the plates behind it, and the blur would drop out that frame.
-				-- The 3D Home moves its panels at Last + 1.
-				RunService:BindToRenderStep(BindName, Enum.RenderPriority.Last.Value + 2, Render)
-				Render()
+				gui.BackgroundTransparency = Handle.Shown and 0 or Fill
+
+				if Handle.Image then
+					Handle.Image.ImageTransparency = 1 - Fill
+				end
 			end
 
-			Unbind = function()
-				if not Bound then
+			local Show = function(on)
+				if Handle.Shown == on then
 					return
 				end
 
-				Bound = false
-				pcall(RunService.UnbindFromRenderStep, RunService, BindName)
-				Strengths[Handle] = nil
-				ApplyStrength()
-				HidePlates()
-				Release()
-			end
+				Handle.Shown = on
 
-			local ClearPlates = function()
-				for index = 1, #Plates do
-					if not Plates[index].Dead then
-						Plates[index].Part:Destroy()
+				if on and not Handle.Image then
+					local Image = Instance.new("ImageLabel")
+					Image.Name = "Blur"
+					Image.Active = false
+					Image.BackgroundTransparency = 1
+					Image.BorderSizePixel = 0
+					Image.Size = UDim2.fromScale(1, 1)
+					Image.ZIndex = host and 0 or -1
+					Image:SetAttribute("ThemeFixed", true)
+
+					if Picture then
+						Image.ImageContent = Content.fromObject(Picture)
 					end
+
+					Round = Instance.new("UICorner")
+					Round.Parent = Image
+					Image.Parent = host or gui
+					Handle.Image = Image
 				end
 
-				table.clear(Plates)
-				table.clear(MoveParts)
-				table.clear(MoveOffsets)
-				table.clear(MoveTargets)
-			end
-
-			local StopImmediately = function()
-				FadeToken += 1
-				Unbind()
-				ClearPlates()
-			end
-
-			-- On: the plates follow the surface and the blur comes up with it. Off: the blur goes
-			-- down first, then the plates go, so it never pops in or out. An explicit disable does
-			-- not fade: nothing acrylic stays bound or parented after the setting is off.
-			local SetActive = function(on, immediate)
-				on = on == true and not Dead
-
-				if on == Wanted then
-					if not on and (immediate or Bound or #Plates > 0) then
-						if immediate or not Theme.GetBlur() then
-							StopImmediately()
-						end
-					end
-
-					return
+				if Handle.Image then
+					Handle.Image.Visible = on
 				end
 
-				Wanted = on
-				FadeToken += 1
-
-				local Token = FadeToken
+				Paint()
+				Active += on and 1 or -1
 
 				if on then
-					-- a window's blur rides on the window's own fade-in
-					SetLevel(1, Follow and 0 or 0.3)
-					Bind()
-				else
-					if immediate or not Theme.GetBlur() then
-						SetLevel(0, 0)
-						StopImmediately()
-						return
-					end
+					WarmFrames = 4
 
-					-- A closing window is see-through in 0.16s and the blur goes with it. The level
-					-- only matters when the blur is switched off on a window that stays open.
-					if Follow then
-						SetLevel(0, 0.25, 0.2)
-					else
-						SetLevel(0, 0.18)
-					end
-
-					task.delay(0.7, function()
-						if Token == FadeToken and not Wanted then
-							Unbind()
+					if Active == 1 then
+						if Seen then
+							buffer.fill(Seen, 0, 0)
 						end
-					end)
+
+						-- Linh: keep it last, some games move the camera late
+						RunService:BindToRenderStep(BindName, Enum.RenderPriority.Last.Value + 2, Step)
+						LoadTextures()
+					end
+				elseif Active == 0 then
+					pcall(RunService.UnbindFromRenderStep, RunService, BindName)
 				end
 			end
 
-			Handle.SetEnabled = SetActive
+			Handle.Place = function(camera)
+				local From, To = ScreenRect(gui, camera)
+
+				From, To = From / Cell, To / Cell
+				Handle.Image.ImageRectOffset = From - Vector2.new(DriftX, DriftY)
+				Handle.Image.ImageRectSize = To - From
+
+				local Radius = UDim.new(0, radiusOf())
+
+				if Round.CornerRadius ~= Radius then
+					Round.CornerRadius = Radius
+				end
+
+				if host then
+					local Scale = LayoutScale(gui)
+					local Spot = (gui.AbsolutePosition - host.AbsolutePosition) / Scale
+					local Size = gui.AbsoluteSize / Scale
+
+					Handle.Image.Position = UDim2.fromOffset(Spot.X, Spot.Y)
+					Handle.Image.Size = UDim2.fromOffset(Size.X, Size.Y)
+				end
+
+				return From, To
+			end
+
+			local Follow = function()
+				local Camera = workspace.CurrentCamera
+
+				if Handle.Shown and Picture and Camera then
+					Handle.Place(Camera)
+				end
+			end
+
+			Handle.Fill = function(transparency)
+				Fill = transparency
+				Paint()
+			end
+
+			Handle.SetEnabled = function(on, immediate)
+				on = on == true and not Dead and Theme.GetBlur()
+				Wanted = on
+				Token += 1
+
+				if on or immediate or not Theme.GetBlur() then
+					Show(on)
+					return
+				end
+
+				local Mine = Token
+
+				task.delay(0.25, function()
+					if Mine == Token then
+						Show(false)
+					end
+				end)
+			end
 
 			Handle.IsActive = function()
 				return Wanted
@@ -7057,12 +7268,25 @@ end
 					return
 				end
 
-				Dead = true
-				Wanted = false
-				FadeToken += 1
-				Unbind()
-				ClearPlates()
+				Dead, Wanted = true, false
+				Token += 1
+				Show(false)
+				Handles[Handle] = nil
+				Attached -= 1
+
+				if Handle.Image then
+					Handle.Image:Destroy()
+				end
+
+				if Attached == 0 then
+					FreePicture()
+				end
 			end
+
+			-- Linh: the Absolute ones are a frame late, dragging leaves a ghost
+			gui:GetPropertyChangedSignal("Position"):Connect(Follow)
+			gui:GetPropertyChangedSignal("Size"):Connect(Follow)
+			gui.Destroying:Connect(Handle.Destroy)
 
 			return Handle
 		end
@@ -7101,6 +7325,103 @@ end
 				Glow.ImageTransparency = 1 - math.clamp(nextAlpha, 0, 1)
 			end
 		end, Glow
+	end
+
+	Helpers.PixelArt = function(name, props, parent)
+		local Art = Helpers.New("ImageLabel", props, parent)
+		local Link = "rbxassetid://" .. name
+
+		Art.Name = name
+		Art.BackgroundTransparency = 1
+		Art.ResampleMode = Enum.ResamplerMode.Pixelated
+		Art:SetAttribute("ThemeFixed", true)
+
+		task.spawn(function()
+			local Image = ResolveAsset(Link)
+
+			if Image ~= Link then
+				Art.Image = Image
+			end
+		end)
+
+		return Art
+	end
+
+	Helpers.CreateParty = function(special, host, menu, tabs, tabList)
+		local Calm = game:GetService("GuiService").ReducedMotionEnabled
+		local Cell, Strip = special.Cell, special.StripSize
+		local Round = 0
+		local Top = Helpers.PixelArt(special.Strip, {
+			ScaleType = Enum.ScaleType.Tile,
+			Size = UDim2.new(1, 0, 0, Strip.Y),
+			TileSize = UDim2.fromOffset(Strip.X, Strip.Y),
+			ZIndex = 5,
+		}, host)
+		local Friend = Helpers.PixelArt(special.Sheet, {
+			AnchorPoint = Vector2.new(0, 1),
+			ImageRectSize = Cell,
+			Position = UDim2.fromOffset(special.Spot.X, special.Spot.Y),
+			Size = UDim2.fromOffset(Cell.X * 2, Cell.Y * 2),
+			ZIndex = 3,
+		}, menu)
+
+		local Show = function(frame)
+			Friend.ImageRectOffset = Vector2.new(frame % special.Columns * Cell.X, frame // special.Columns * Cell.Y)
+		end
+
+		local Fit = function()
+			local Room = tabs.AbsoluteWindowSize.Y - tabList.AbsoluteContentSize.Y
+
+			Friend.Visible = not Theme.IsFullMax() and Room > Cell.Y * 2 * Helpers.LayoutScale(menu)
+		end
+
+		-- Linh: only move things on open, or the whole window redraws every frame
+		local Play = function()
+			if Calm then
+				return
+			end
+
+			Top.Size = UDim2.fromOffset(0, Strip.Y)
+			SmoothTween(Top, TweenInfo.new(0.9, Enum.EasingStyle.Quart, Enum.EasingDirection.Out), { Size = UDim2.new(1, 0, 0, Strip.Y) })
+			Round += 1
+
+			local Mine = Round
+
+			task.spawn(function()
+				for frame = special.First, special.Last do
+					if Mine ~= Round or not Friend.Parent then
+						return
+					end
+
+					Show(frame)
+					task.wait(special.Step)
+				end
+
+				Show(special.Rest)
+			end)
+		end
+
+		local Signals = {
+			tabs:GetPropertyChangedSignal("AbsoluteWindowSize"):Connect(Fit),
+			tabList:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(Fit),
+		}
+
+		Show(special.Rest)
+		Fit()
+
+		return {
+			Special = special,
+			Play = Play,
+			Fit = Fit,
+			Destroy = function()
+				for _, Signal in Signals do
+					Signal:Disconnect()
+				end
+
+				Top:Destroy()
+				Friend:Destroy()
+			end,
+		}
 	end
 
 	Helpers.CreateSoftGlow = function()
@@ -8817,6 +9138,10 @@ end
 				Object.SyncBlur()
 			end
 
+			if Look.Party then
+				Look.Party.Play()
+			end
+
 			SmoothTween(Canvas, Look.WindowFadeIn, { GroupTransparency = 0 })
 
 			if Look.OpenScale.Scale ~= 1 then
@@ -9219,7 +9544,7 @@ end
 
 				if Entry.Label then
 					SmoothTween(Entry.Label, EaseFast, {
-						TextTransparency = Entry.Hover and 0.2 or 0.45,
+						TextTransparency = Entry.Hover and 0 or Theme.QuietText,
 					})
 				end
 
@@ -9417,7 +9742,6 @@ end
 		Object.Signals[#Object.Signals + 1] = Canvas:GetPropertyChangedSignal("Visible"):Connect(Look.SyncBlur)
 		Object.SyncBlur = Look.SyncBlur
 		Object.Signals[#Object.Signals + 1] = References["ScreenGui"]:GetPropertyChangedSignal("Enabled"):Connect(Look.SyncBlur)
-		Canvas.Destroying:Connect(Look.WindowBlur.Destroy)
 
 		Object.SetBlur = function(_, enabled)
 			config.Blur = enabled ~= false
@@ -9459,6 +9783,20 @@ end
 				Canvas.BackgroundTransparency = 1
 			end
 
+			local Special = ThemeData.Themes[ThemeData.Current.Theme].Special
+
+			if Look.Party and Look.Party.Special ~= Special then
+				Look.Party.Destroy()
+				Look.Party = nil
+			end
+
+			if Look.Party then
+				Look.Party.Fit()
+			elseif Special then
+				Look.Party = Helpers.CreateParty(Special, Shell.DesignHost, References["Menu"], References["ScrollingFrame"], References["UIListLayout"])
+				Look.Party.Play()
+			end
+
 			Look.UpdateTopLeftGlow(Accent, Glass, Palette.GlowAlpha)
 			Look.UpdateBottomRightGlow(Second, Glass, Palette.GlowSecondAlpha or 0)
 			Look.SyncBlur()
@@ -9468,7 +9806,7 @@ end
 
 			Look.SkinBrandText.TextColor3 = Palette.Text
 			Look.SkinVersionText.TextColor3 = Theme.Ink(Color3.fromRGB(255, 235, 235))
-			Look.SkinVersionText.TextTransparency = 0.62
+			Look.SkinVersionText.TextTransparency = Theme.QuietText
 			Look.SkinVersionText.Visible = not Full
 			Look.PageTitle.TextColor3 = Palette.Text
 			-- Settings hides the page's own parts while it is open (Theme.Mount HidePageContent) and
@@ -10117,10 +10455,6 @@ end
 				Library.CloseOpenMiniDropdown()
 			end
 
-			if Object.SettingsPanel then
-				Object.SettingsPanel.Close()
-			end
-
 			if Object.PlayWindowClose then
 				Object.PlayWindowClose()
 			else
@@ -10460,10 +10794,7 @@ end
 
 			local WatermarkBlur = Helpers.Acrylic.Attach(Pill, function()
 				return Theme.WatermarkHeight / 2
-			end)
-
-			-- the pill is thin, so blur nearly all of it
-			WatermarkBlur.Inset = 2
+			end, WatermarkGui)
 
 			local WatermarkStats = cloneref(game:GetService("Stats"))
 			local WatermarkGuiService = game:GetService("GuiService")
@@ -10586,7 +10917,6 @@ end
 			WatermarkBeat = RunService.Heartbeat:Connect(function(deltaTime)
 				if not WatermarkGui.Parent then
 					WatermarkBeat:Disconnect()
-					WatermarkBlur.Destroy()
 					return
 				end
 
@@ -10731,8 +11061,6 @@ end
 				NumberSequenceKeypoint.new(1, 1),
 			})
 			ColorPickerTintGradient.Parent = ColorPickerTint
-
-			Picker.PopoverRoot.Destroying:Connect(ColorPickerBlur.Destroy)
 
 			Picker.PopoverRoot:GetPropertyChangedSignal("Visible"):Connect(function()
 				ColorPickerBlur.SetEnabled(Picker.PopoverRoot.Visible and Theme.GetBlur())
@@ -11104,7 +11432,7 @@ end
 				local Palette = Theme.GetPalette()
 
 				Picker.PopoverRoot.BackgroundColor3 = Palette.Popover or Palette.Section
-				Picker.PopoverRoot.BackgroundTransparency = Theme.Transparency(Theme.GetBlur() and 0.2 or 0.04)
+				ColorPickerBlur.Fill(Theme.Transparency(Theme.GetBlur() and 0.2 or 0.04))
 				ColorPickerBlur.SetEnabled(Picker.PopoverRoot.Visible and Theme.GetBlur())
 				ColorPickerTint.BackgroundColor3 = Theme.GetAccent()
 				ColorPickerPopoverStroke.Color = Theme.Ink(Color3.new(1, 1, 1))
@@ -12074,7 +12402,7 @@ end
 				Key.FontFace = Font.new(SpotFont, Enum.FontWeight.Bold, Enum.FontStyle.Normal)
 				Key.Text = text
 				Key.TextColor3 = Theme.Ink(Color3.fromRGB(255, 240, 240))
-				Key.TextTransparency = 0.45
+				Key.TextTransparency = Theme.QuietText
 				Key.TextSize = 11
 				Key.Size = UDim2.fromOffset(0, 20)
 				Key.ZIndex = 4
@@ -12799,7 +13127,7 @@ end
 				GhostLabel.FontFace = Font.new(SpotFont, Enum.FontWeight.SemiBold, Enum.FontStyle.Normal)
 				GhostLabel.Text = "Search"
 				GhostLabel.TextColor3 = Theme.Ink(Color3.fromRGB(255, 240, 240))
-				GhostLabel.TextTransparency = 0.45
+				GhostLabel.TextTransparency = Theme.QuietText
 				GhostLabel.TextSize = 14
 				GhostLabel.TextXAlignment = Enum.TextXAlignment.Left
 				GhostLabel.Position = UDim2.fromOffset(33, 0)
@@ -12941,7 +13269,7 @@ end
 			local Transparency = 1
 			local IconColor = Theme.Ink(Color3.fromRGB(255, 240, 240))
 			local TabText = Theme.Ink(Color3.fromRGB(255, 240, 240))
-			local ContentTrans = 0.42
+			local ContentTrans = Theme.QuietText
 
 			local Skin = Object.Skin
 
@@ -13063,6 +13391,7 @@ end
 		Theme.NoticeWindow = Object
 
 		task.defer(Look.PlayWindowOpen)
+		task.delay(1.2, Helpers.DeliverMail, Parent, References["ScreenGui"])
 
 		if config.Music ~= false then
 			Object.MusicServer = type(config.MusicServer) == "string" and string.match(config.MusicServer, "^(https?://.-)/*$") or nil
@@ -14043,11 +14372,11 @@ end
 				References["TextLabel"].FontFace = TabFontIdle
 				SmoothTween(References["ImageLabel_2"], EaseSmooth, {
 					ImageColor3 = Theme.Ink(Color3.fromRGB(255, 240, 240)),
-					ImageTransparency = 0.38,
+					ImageTransparency = Theme.QuietText,
 				})
 				SmoothTween(References["TextLabel"], EaseSmooth, {
 					TextColor3 = Theme.Ink(Color3.fromRGB(255, 240, 240)),
-					TextTransparency = 0.38,
+					TextTransparency = Theme.QuietText,
 				})
 				References["Bar"].BackgroundTransparency = 1
 			end
@@ -14579,7 +14908,7 @@ end
 	-- the menu's quiet text: readable on the glow too, where the gray one is not
 	Helpers.Quiet = function(label)
 		label.TextColor3 = Theme.Ink(Color3.fromRGB(255, 240, 240))
-		label.TextTransparency = 0.36
+		label.TextTransparency = Theme.QuietText
 	end
 
 	-- the gradient button of the Home cards and the key system: returns it, its gradient and its label
@@ -14617,6 +14946,81 @@ end
 		return Button, Gradient, Label
 	end
 
+	Helpers.FadeAway = function(gui, item, seconds)
+		local Group = Helpers.New("CanvasGroup", { Name = "Fade", BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1) }, gui)
+
+		item.Parent = Group
+		SmoothTween(Group, TweenInfo.new(seconds, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { GroupTransparency = 1 })
+	end
+
+	Helpers.DeliverMail = function(parent, menu)
+		local Holiday = Library.Holiday
+		local Seen, Today = Save:Get("MailSeen"), os.date("%Y-%m-%d")
+
+		if not Holiday or not Holiday.Mail or Seen == true or Seen == Today then
+			return
+		end
+
+		AssetIds[Holiday.Picture] = true
+
+		local Picture = "rbxassetid://" .. Holiday.Picture
+		local Sheet = ResolveAsset(Picture)
+
+		if Sheet == Picture or not menu.Parent then
+			return
+		end
+
+		Save:Set("MailSeen", Today)
+
+		local New = Helpers.New
+		local Gui = New("ScreenGui", {
+			Name = "Mail",
+			DisplayOrder = 1002,
+			IgnoreGuiInset = true,
+			ResetOnSpawn = false,
+			ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+		}, parent)
+		local Layer = New("TextButton", {
+			Name = "Letter",
+			AutoButtonColor = false,
+			BackgroundColor3 = Color3.new(),
+			BackgroundTransparency = 1,
+			Size = UDim2.fromScale(1, 1),
+			Text = "",
+		}, Gui)
+
+		Theme.GuardCursor(Gui)
+
+		local MenuGone = menu.Destroying:Connect(function()
+			Gui:Destroy()
+		end)
+
+		-- Linh: keep the pcall pls, a broken holiday file leaves the screen dark
+		local Ok, Problem = pcall(Holiday.Mail, {
+			Layer = Layer,
+			Sheet = Sheet,
+			Calm = game:GetService("GuiService").ReducedMotionEnabled,
+			New = New,
+			Corner = Helpers.Corner,
+			SmoothTween = SmoothTween,
+			Save = Save,
+			TitleFace = TitleFace,
+			SmallFace = Rows.ActionRowTitleFont,
+		})
+
+		if not Ok then
+			warn("Mail: " .. tostring(Problem))
+		end
+
+		if Gui.Parent then
+			Helpers.FadeAway(Gui, Layer, 0.22)
+			task.wait(0.22)
+		end
+
+		MenuGone:Disconnect()
+		Gui:Destroy()
+	end
+
 	-- The 3D stage under Home and the key system: glass panels on tilted parts in front of the camera, the
 	-- player's avatar and a greeting. Positions are design pixels on a 1280 x 720 screen, from its middle.
 	Helpers.CreateStage = function(parent, blurWanted)
@@ -14651,11 +15055,10 @@ end
 
 			local PaintGlow, Glow = Helpers.CreateRadialGlow(Clip, UDim2.new(), 0, 0, AccentColor(), 0.5)
 			local Blur = Helpers.Acrylic.Attach(panel, function()
-				return radius * LayoutScale(panel)
+				return radius
 			end)
 
 			Glow.Size = UDim2.fromScale(1.06, 1.04)
-			panel.Destroying:Connect(Blur.Destroy)
 
 			return function(isHidden)
 				local Palette = Theme.GetPalette()
@@ -14673,7 +15076,7 @@ end
 				Clip.Visible = Stage.Open
 				PaintGlow(AccentColor(), Glass, Palette.GlowAlpha)
 				panel.BackgroundColor3 = Stage.Open and Color3.new(1, 1, 1) or Palette.Section
-				panel.BackgroundTransparency = Theme.Transparency(Blurred and Palette.BlurTransparency or Stage.Open and Palette.WindowTransparency or Palette.SectionTransparency or 0) * Stage.Clear
+				Blur.Fill(Theme.Transparency(Blurred and Palette.BlurTransparency or Stage.Open and Palette.WindowTransparency or Palette.SectionTransparency or 0) * Stage.Clear)
 				Stroke.Color = Glass and Theme.Ink(Color3.new(1, 1, 1)) or Palette.SectionStroke
 				Stroke.Transparency = Glass and (Stage.Open and 0.9 or 0.92) or 0
 			end, Glow
@@ -15933,7 +16336,6 @@ end
 
 		Stage.Tilt = IsFlat and 0 or 1
 
-		-- Linh: pls no blur here, it puts parts in workspace
 		Stage.Clear = 0.15
 		Stage.NoAvatar = true
 		Stage.Avatar:Destroy()
@@ -16377,7 +16779,7 @@ end
 				Face.Visible = Sheet ~= Picture
 			end)
 
-			Nate = { HasKey = false, Face = Face, Plane = Plane, Sprite = Sprite, Body = Body, Pixel = Pixel }
+			Nate = { HasKey = false, Face = Face, Plane = Plane }
 
 			Nate.Act = function(name, seconds, line)
 				Clip, Clock, Until = Clips[name], 0, os.clock() + seconds
@@ -16448,10 +16850,7 @@ end
 				-- he stays over the panel and never goes down over the form
 				At = Vector2.new(math.clamp(At.X, -29 * Pixel + 30, MainWidth - 29 * Pixel - 30), math.min(At.Y, Stand))
 
-				if not Nate.Away then
-					Face.Position = Stage.Still and UDim2.fromOffset(At.X, At.Y) or UDim2.new()
-				end
-
+				Face.Position = Stage.Still and UDim2.fromOffset(At.X, At.Y) or UDim2.new()
 				Plane.X, Plane.Top = At.X, At.Y
 
 				local Rest = Nate.HasKey and Clips.Key or Clips.Idle
@@ -16472,12 +16871,6 @@ end
 				Sprite.ImageRectOffset = Vector2.new(Frame % 8 * 66, (Clip.Row + math.floor(Frame / 8) + (Holiday.Row or 0)) * 42)
 			end
 
-			Nate.Leave = function()
-				Nate.Away = true
-				Held, Speed, At = nil, Vector2.zero, Vector2.new(At.X, Stand)
-			end
-
-			Nate.AfterKey = Save:Get("MailSeen") ~= true and Holiday.AfterKey or nil
 			Nate.Act("Wave", 1.6, Holiday.Greeting)
 		end
 
@@ -16565,7 +16958,7 @@ end
 			Stage.Still = Flat
 			Deck.Parent = Flat and Holder or DeckPlane.Root
 
-			if Nate and not Nate.Away then
+			if Nate then
 				Nate.Face.Parent = Flat and Deck or Nate.Plane.Root
 			end
 
@@ -16578,18 +16971,11 @@ end
 			Holder.Size = UDim2.fromOffset(Width, Rows)
 		end
 
-		local Fade = function(gui, item)
-			local Group = New("CanvasGroup", { Name = "Fade", BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1) }, gui)
-
-			item.Parent = Group
-			SmoothTween(Group, TweenInfo.new(FadeTime, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { GroupTransparency = 1 })
-		end
-
 		local FadeOut = function()
-			Fade(Stage.Gui, Holder)
+			Helpers.FadeAway(Stage.Gui, Holder, FadeTime)
 
 			for _, Plane in Stage.Planes do
-				Fade(Plane.Gui, Plane.Root)
+				Helpers.FadeAway(Plane.Gui, Plane.Root, FadeTime)
 			end
 		end
 
@@ -16701,25 +17087,7 @@ end
 				return
 			end
 
-			if Nate and Nate.AfterKey and Nate.Face.Visible then
-				-- Linh: keep the pcall pls, a broken holiday file means no menu
-				local Ok, Layer = pcall(Nate.AfterKey, {
-					Nate = Nate, Stage = Stage, Screen = Object, HolderScale = HolderScale, Leave = FadeOut, Calm = Calm,
-					New = New, Corner = Helpers.Corner, OnHover = OnHover, SmoothTween = SmoothTween, Save = Save,
-					TitleFace = TitleFace, SmallFace = Rows.ActionRowTitleFont,
-				})
-
-				if Object.Closed then
-					return
-				end
-
-				if Ok and Layer then
-					Fade(Stage.Gui, Layer)
-				end
-			else
-				FadeOut()
-			end
-
+			FadeOut()
 			task.wait(FadeTime)
 
 			if Object.Closed then
@@ -16806,10 +17174,11 @@ end
 		Object.Actions = {}
 		Object.NextActionsLayoutOrder = 0
 
-		Object.AllocateActionsLayoutOrder = function(optionSelf)
-			optionSelf.NextActionsLayoutOrder += 1
+		Object.AllocateActionsLayoutOrder = function()
+			-- Linh: count on Object, cards call this too and mix up the rows
+			Object.NextActionsLayoutOrder += 1
 
-			return OptionIndex * 1000 + optionSelf.NextActionsLayoutOrder
+			return OptionIndex * 1000 + Object.NextActionsLayoutOrder
 		end
 	
 		do
@@ -16908,7 +17277,7 @@ end
 				References["TextButton"].FontFace = OptionFontIdle
 				SmoothTween(References["TextButton"], EaseSmooth, {
 					TextColor3 = Theme.Ink(Color3.fromRGB(255, 240, 240)),
-					TextTransparency = 0.38,
+					TextTransparency = Theme.QuietText,
 				})
 			end
 		end
@@ -17263,7 +17632,7 @@ end
 				References["Separator"].BackgroundColor3 = Palette.SectionStroke
 				References["Separator"].Visible = false
 				References["TextLabel1"].TextColor3 = Theme.Ink(Color3.fromRGB(255, 235, 235))
-				References["TextLabel1"].TextTransparency = 0.58
+				References["TextLabel1"].TextTransparency = Theme.QuietText
 				References["TextLabel_14"].TextColor3 = Palette.Text
 				References["ImageLabel_9"].ImageColor3 = Palette.Muted
 			end
@@ -17348,7 +17717,7 @@ end
 			local Count = #Object.Actions
 
 			LabelCount.TextColor3 = Theme.Ink(Color3.fromRGB(255, 235, 235))
-			LabelCount.TextTransparency = 0.58
+			LabelCount.TextTransparency = Theme.QuietText
 			LabelCount.Text = tostring(Count)
 			LabelCount.Visible = Count > 0
 
@@ -17640,14 +18009,6 @@ end
 
 			PaintLabelChrome()
 
-			local Window = Helpers.GetWindowFromNode(self)
-
-			if Window and typeof(instance) == "Instance" and instance:IsA("GuiObject") then
-				Helpers.BindHoverDescription(Window, instance, function()
-					return config.Description
-				end)
-			end
-
 			-- One pass per sub-tab per frame: every row added used to queue its own pass over every
 			-- card in the sub-tab, and a big script ran hundreds of them in the frame after it loaded.
 			local Pending = Helpers.RelayoutPending
@@ -17735,14 +18096,6 @@ end
 
 			SyncLabelHeaderLayout()
 		end)
-
-		local LabelWindow = Helpers.GetWindowFromNode(Object)
-
-		if LabelWindow then
-			Helpers.BindHoverDescription(LabelWindow, References["ActionLabel"], function()
-				return config.Description
-			end)
-		end
 
 		return Object
 	end
@@ -18662,7 +19015,7 @@ end
 					References["TextBox_4"].ClearTextOnFocus = false
 					References["TextBox_4"].FontFace = Font.new("rbxasset://fonts/families/Nunito.json", Enum.FontWeight.Bold, Enum.FontStyle.Normal)
 					References["TextBox_4"].FontSize = Enum.FontSize.Size14
-					References["TextBox_4"].PlaceholderColor3 = Theme.GetPalette().Muted
+					References["TextBox_4"].PlaceholderColor3 = Theme.HintColor()
 					References["TextBox_4"].PlaceholderText = ""
 					References["TextBox_4"].Text = ""
 					References["TextBox_4"].TextColor3 = Theme.GetPalette().Text
@@ -18680,9 +19033,7 @@ end
 					References["TextBox_4"].Parent = References["TextBoxFrame_4"]
 
 					ThemeListenFor(Object, function()
-						local Muted = Theme.GetPalette().Muted
-
-						References["TextBox_4"].PlaceholderColor3 = Muted
+						References["TextBox_4"].PlaceholderColor3 = Theme.HintColor()
 
 						if References["TextBox_4"]:IsFocused() then
 							return
@@ -19060,7 +19411,7 @@ end
 						References["TextBox_3"].ClearTextOnFocus = false
 						References["TextBox_3"].FontFace = Font.new("rbxasset://fonts/families/Nunito.json", Enum.FontWeight.SemiBold, Enum.FontStyle.Normal)
 						References["TextBox_3"].FontSize = Enum.FontSize.Size14
-						References["TextBox_3"].PlaceholderColor3 = Color3.fromRGB(106.00000128149986, 114.0000008046627, 128.0000075697899)
+						References["TextBox_3"].PlaceholderColor3 = Theme.HintColor()
 						References["TextBox_3"].PlaceholderText = config.PlaceholderText or "Input..."
 						References["TextBox_3"].TextColor3 = Theme.Ink(Color3.fromRGB(255, 255, 255))
 						References["TextBox_3"].TextScaled = false
@@ -19079,6 +19430,11 @@ end
 						References["TextBox_3"].Position = UDim2.new(0, 8, 0.5, 0)
 						References["TextBox_3"].Size = UDim2.new(1, -40, 0, 16)
 						References["TextBox_3"].Parent = References["TextBoxFrame_3"] -- StarterGui.ScreenGui.CanvasGroup.Page.ScrollingFrame.SectionFrame.Actions.ActionInput.InputBox.TextBoxFrame.TextBox
+
+						ThemeListenFor(Object, function()
+							References["TextBox_3"].PlaceholderColor3 = Theme.HintColor()
+							References["TextBox_3"].TextColor3 = Theme.Ink(Color3.fromRGB(255, 255, 255))
+						end)
 					end
 				end
 			end
@@ -19229,7 +19585,7 @@ end
 		Title.TextScaled = false
 		Title.TextWrapped = false
 		Title.TextXAlignment = Enum.TextXAlignment.Left
-		Title.TextYAlignment = Enum.TextYAlignment.Top
+		Title.TextYAlignment = Enum.TextYAlignment.Center
 		Title.BackgroundTransparency = 1
 		Title.BorderSizePixel = 0
 		Title.Active = false
@@ -19243,16 +19599,16 @@ end
 		Body.Text = Text
 		Body.RichText = true
 		Body.TextColor3 = Theme.Ink(Color3.fromRGB(255, 255, 255))
-		Body.TextSize = 14
+		Body.TextSize = 16
 		Body.TextScaled = false
 		Body.TextWrapped = true
 		Body.TextTruncate = Enum.TextTruncate.None
 		Body.TextXAlignment = Enum.TextXAlignment.Left
-		Body.TextYAlignment = Enum.TextYAlignment.Top
+		Body.TextYAlignment = Enum.TextYAlignment.Center
 		Body.BackgroundTransparency = 1
 		Body.BorderSizePixel = 0
 		Body.Active = false
-		Body.Position = UDim2.fromOffset(PadX + 72 + Gap, PadY)
+		Body.Position = UDim2.fromOffset(PadX + 72 + Gap, PadY + 1)
 		Body.Size = UDim2.new(1, -(PadX + 72 + Gap + PadX), 0, Line)
 		Body.Parent = Row
 
@@ -19272,7 +19628,7 @@ end
 
 			Syncing = true
 
-			local TitleWidth = Title.TextBounds.X
+			local TitleWidth = math.ceil(LayoutOffset(Row, Title.TextBounds.X))
 
 			if TitleWidth < 8 then
 				TitleWidth = 8
@@ -19282,10 +19638,10 @@ end
 
 			Title.Position = UDim2.fromOffset(PadX, PadY)
 			Title.Size = UDim2.fromOffset(TitleWidth, Line)
-			Body.Position = UDim2.fromOffset(BodyLeft, PadY)
+			Body.Position = UDim2.fromOffset(BodyLeft, PadY + 1)
 			Body.Size = UDim2.new(1, -(BodyLeft + PadX), 0, Line)
 
-			local TextHeight = Body.TextBounds.Y
+			local TextHeight = math.ceil(LayoutOffset(Row, Body.TextBounds.Y))
 
 			if TextHeight < Line then
 				TextHeight = Line
@@ -20468,7 +20824,7 @@ end
 						References["TextBox_2"].ClearTextOnFocus = false
 						References["TextBox_2"].FontFace = Font.new("rbxasset://fonts/families/Nunito.json", Enum.FontWeight.SemiBold, Enum.FontStyle.Normal)
 						References["TextBox_2"].FontSize = Enum.FontSize.Size14
-						References["TextBox_2"].PlaceholderColor3 = Theme.GetPalette().Muted
+						References["TextBox_2"].PlaceholderColor3 = Theme.HintColor()
 						References["TextBox_2"].PlaceholderText = config.PlaceholderText or "Option"
 						References["TextBox_2"].Text = ""
 						References["TextBox_2"].TextColor3 = Theme.Ink(Color3.fromRGB(255, 255, 255))
@@ -21974,7 +22330,7 @@ end
 		ThemeListenFor(Object, function()
 			local Palette = Theme.GetPalette()
 
-			Object.ParentObject.References["TextBox_2"].PlaceholderColor3 = Palette.Muted
+			Object.ParentObject.References["TextBox_2"].PlaceholderColor3 = Theme.HintColor()
 			PaintOption()
 		end)
 	
@@ -22346,7 +22702,7 @@ end
 					Segment.Label.FontFace = IsSelected and SegmentFontActive or SegmentFontIdle
 					SmoothTween(Segment.Label, EaseSmooth, {
 						TextColor3 = IsSelected and (Variant == "Solid" and Theme.OnAccent() or Theme.Ink(Color3.new(1, 1, 1))) or Theme.Ink(Color3.fromRGB(255, 240, 240)),
-						TextTransparency = IsSelected and 0 or 0.38,
+						TextTransparency = IsSelected and 0 or Theme.QuietText,
 					})
 
 					if IsSelected then
@@ -22397,7 +22753,7 @@ end
 				SegmentLabel.Text = ModeName
 				SegmentLabel.RichText = true
 				SegmentLabel.TextColor3 = Theme.Ink(Color3.fromRGB(255, 240, 240))
-				SegmentLabel.TextTransparency = 0.38
+				SegmentLabel.TextTransparency = Theme.QuietText
 				SegmentLabel.TextScaled = false
 				SegmentLabel.TextSize = 17
 				SegmentLabel.TextWrapped = false
@@ -22437,7 +22793,7 @@ end
 						return
 					end
 
-					SmoothTween(SegmentLabel, EaseFast, { TextColor3 = Theme.Ink(Color3.fromRGB(255, 240, 240)), TextTransparency = 0.38 })
+					SmoothTween(SegmentLabel, EaseFast, { TextColor3 = Theme.Ink(Color3.fromRGB(255, 240, 240)), TextTransparency = Theme.QuietText })
 				end)
 
 				for _, signal in {
@@ -22683,13 +23039,6 @@ end
 		end
 
 		Menu.Parent = MenuOverlay or Row
-
-		-- Glass: the world behind the sheet is blurred with the same Acrylic plates as the window,
-		-- with a soft accent wash in the top-left corner. Roblox cannot blur GUI under the sheet,
-		-- so the fill stays near-solid (0.06 with blur, 0.03 without) and the window never shows through.
-		local MenuBlur = Helpers.Acrylic.Attach(Menu, function()
-			return 14
-		end)
 
 		local MenuTint = Instance.new("Frame")
 		MenuTint.Name = "Tint"
@@ -22964,8 +23313,7 @@ end
 			ChipStroke.Color = Theme.Ink(Color3.new(1, 1, 1))
 			ChipStroke.Transparency = Menu.Visible and 0.86 or 0.93
 			Menu.BackgroundColor3 = Palette.Popover:Lerp(Palette.Control, 0.5)
-			Menu.BackgroundTransparency = Theme.GetBlur() and 0.06 or 0.03
-			MenuBlur.SetEnabled(Menu.Visible and Theme.GetBlur())
+			Menu.BackgroundTransparency = 0.03
 			MenuTint.BackgroundColor3 = Accent
 			MenuStroke.Color = Theme.Ink(Color3.new(1, 1, 1))
 			MenuStroke.Transparency = 0.90
@@ -23169,7 +23517,6 @@ end
 
 		Object.CloseMenu = function(self)
 			Menu.Visible = false
-			MenuBlur.SetEnabled(false)
 			MenuSearch.Text = ""
 			StopFollow()
 			ApplyTheme()
@@ -23202,10 +23549,9 @@ end
 			local StartH = math.max(24, math.floor(TargetH * 0.84))
 			Menu.Size = UDim2.fromOffset(TargetW, StartH)
 			Menu.BackgroundTransparency = 0.25
-			MenuBlur.SetEnabled(Theme.GetBlur())
 			SmoothTween(Menu, EaseSmooth, {
 				Size = UDim2.fromOffset(TargetW, TargetH),
-				BackgroundTransparency = Theme.GetBlur() and 0.06 or 0.03,
+				BackgroundTransparency = 0.03,
 			})
 
 			Helpers.OpenMiniDropdown = self
@@ -23596,7 +23942,6 @@ end
 			end
 
 			StopFollow()
-			MenuBlur.Destroy()
 
 			if Menu.Parent then
 				Menu:Destroy()
@@ -26070,7 +26415,7 @@ end
 		local LabelObject = self
 
 		local SyncParagraphLayout = function()
-			local TextHeight = Body.TextBounds.Y
+			local TextHeight = math.ceil(LayoutOffset(Row, Body.TextBounds.Y))
 
 			if TextHeight < 1 then
 				TextHeight = 14

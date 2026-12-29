@@ -9,7 +9,7 @@ local EaseSmooth = TweenInfo.new(0.22, Enum.EasingStyle.Quint, Enum.EasingDirect
 local Today = os.date("*t")
 local Year = Today.month > 6 and Today.year + 1 or Today.year
 
--- Linh: put your name in Dev (1 letter only), 20 to 60 characters pls or it won't fit
+-- placeholder
 local Letters = {
 	{ Dev = "Ob", Text = `Happy {Year}! Thank you for being here with us` },
 	{ Dev = "Mute", Text = "New year, new wins. We're rooting for you!" },
@@ -23,20 +23,35 @@ local Letters = {
 	{ Dev = "linh", Text = "See you in game. Nate says hi too!" },
 }
 
+local MailClips = {
+	Give = { Row = 9, Frames = 4, Pace = 0.16 },
+	Peek = { Row = 12, Frames = 8, Pace = 0.45 },
+	Cheer = { Row = 13, Frames = 4, Pace = 0.24 },
+}
+
 local Deliver = function(Kit)
-	local Nate, Stage, New, SmoothTween, Calm = Kit.Nate, Kit.Stage, Kit.New, Kit.SmoothTween, Kit.Calm
-	local Face, White = Nate.Face, Color3.new(1, 1, 1)
-	local PanelScale = Kit.HolderScale.Scale
-	local Scale = math.min(PanelScale, (Stage.Gui.AbsoluteSize.Y - 8) / 436)
-	local Part, Camera = Nate.Plane.Part, workspace.CurrentCamera
-	local FeetX = 29 / 66
-	local Read = false
+	local Layer, New, SmoothTween, Calm = Kit.Layer, Kit.New, Kit.SmoothTween, Kit.Calm
+	local White = Color3.new(1, 1, 1)
+	local Screen = Layer.AbsoluteSize
+	local Scale = math.min(math.max(1, Screen.Y / 720), (Screen.Y - 8) / 436, (Screen.X - 16) / 300)
+	local FeetX, Floor, Rim = 29 / 66, 183, 33
+	local Read, Count = false, 0
+	local Clip, ClipStart
+
+	local IsClosed = function()
+		return not Layer.Parent
+	end
+
+	local Act = function(name)
+		Clip, ClipStart = MailClips[name], os.clock()
+	end
 
 	local Play = function(seconds, step)
 		local Started = os.clock()
 
-		while not Kit.Screen.Closed do
-			local Time = Calm and 1 or math.min((os.clock() - Started) / seconds, 1)
+		while not IsClosed() do
+			local Skip = Calm or Read and Count == 0
+			local Time = Skip and 1 or math.min((os.clock() - Started) / seconds, 1)
 
 			step(Time)
 
@@ -52,48 +67,58 @@ local Deliver = function(Kit)
 		return TweenService:GetValue(time, Enum.EasingStyle[style], Enum.EasingDirection[direction])
 	end
 
-	local Squash = function(amount)
-		Nate.Sprite.Size = UDim2.fromScale(1 + amount, 1 - amount)
-	end
-
-	Nate.Sprite.AnchorPoint = Vector2.new(FeetX, 1)
-	Nate.Sprite.Position = UDim2.fromScale(FeetX, 1)
-	Nate.Leave()
-	Nate.Body.Visible = false
-	Nate.Act("Give", math.huge)
-	Play(0.14, function(time)
-		Squash(0.2 * Ease(time, "Quad", "Out"))
-	end)
-
-	if Kit.Screen.Closed then
-		return
-	end
-
-	local From = Stage.Still and Face.AbsolutePosition - Stage.Gui.AbsolutePosition + Face.AbsoluteSize * Vector2.new(FeetX, 1)
-		or Camera:WorldToViewportPoint(Part.CFrame * Vector3.new((FeetX - 0.5) * Part.Size.X, -Part.Size.Y / 2, 0))
-	local Layer = New("TextButton", { Name = "Letter", AutoButtonColor = false, BackgroundColor3 = Color3.new(), BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), Text = "" }, Stage.Gui)
-	local Scene = New("Frame", { Name = "Scene", BackgroundTransparency = 1, Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.new() }, Layer)
-	local Grow = New("UIScale", { Scale = PanelScale / Scale }, Face)
-	local FromX, FromY = (From.X - Stage.Gui.AbsoluteSize.X / 2) / Scale, (From.Y - Stage.Gui.AbsoluteSize.Y / 2) / Scale
-	local Floor, Rim = 183, 33
-
+	local Scene = New(
+		"Frame",
+		{ Name = "Scene", BackgroundTransparency = 1, Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.new() },
+		Layer
+	)
 	New("UIScale", { Scale = Scale }, Scene)
+
+	local Face = New("Frame", {
+		Name = "Mascot",
+		AnchorPoint = Vector2.new(FeetX, 1),
+		BackgroundTransparency = 1,
+		Size = UDim2.fromOffset(66 * 4.2, 42 * 4.2),
+		ZIndex = 6,
+	}, Scene)
+	local Sprite = New("ImageLabel", {
+		Name = "Nate",
+		AnchorPoint = Vector2.new(FeetX, 1),
+		BackgroundTransparency = 1,
+		Image = Kit.Sheet,
+		ImageRectSize = Vector2.new(66, 42),
+		Position = UDim2.fromScale(FeetX, 1),
+		ResampleMode = Enum.ResamplerMode.Pixelated,
+	}, Face)
+
+	local Squash = function(amount)
+		Sprite.Size = UDim2.fromScale(1 + amount, 1 - amount)
+	end
 
 	local Stand = function(x, y)
 		Face.Position = UDim2.fromOffset(x, y)
 	end
 
-	Face.AnchorPoint = Vector2.new(FeetX, 1)
-	Face.ZIndex = 6
-	Stand(FromX, FromY)
-	Face.Parent = Scene
-	Kit.Leave()
-	SmoothTween(Layer, EaseSmooth, { BackgroundTransparency = 0.5 })
+	Layer.MouseButton1Click:Connect(function()
+		Read = true
+	end)
 
-	Play(0.55, function(time)
-		Stand(FromX * (1 - time), FromY + (Floor - FromY) * time - 4 * 120 * time * (1 - time))
-		Grow.Scale = PanelScale / Scale * (1 - time) + 1.4 * time
-		Squash(-0.16 * math.sin(time * math.pi))
+	Act("Give")
+	task.spawn(function()
+		while not IsClosed() do
+			local Frame = math.floor((os.clock() - ClipStart) / Clip.Pace) % Clip.Frames
+
+			Sprite.ImageRectOffset = Vector2.new(Frame * 66, Clip.Row * 42)
+			RunService.PreRender:Wait()
+		end
+	end)
+
+	local Sky = -Screen.Y / 2 / Scale
+
+	SmoothTween(Layer, EaseSmooth, { BackgroundTransparency = 0.5 })
+	Play(0.5, function(time)
+		Stand(0, Sky + (Floor - Sky) * time * time)
+		Squash(-0.16 * time)
 	end)
 	Play(0.24, function(time)
 		Squash(0.24 * (1 - Ease(time, "Back", "Out")))
@@ -105,7 +130,7 @@ local Deliver = function(Kit)
 			Name = name,
 			AnchorPoint = Vector2.new(0.5, 30 / 44),
 			BackgroundTransparency = 1,
-			Image = Nate.Sprite.Image,
+			Image = Kit.Sheet,
 			ImageRectOffset = Vector2.new(cell * 66 + 7, 10 * 42 + 4),
 			ImageRectSize = Vector2.new(52, 44),
 			Position = UDim2.fromOffset(0, 110),
@@ -117,7 +142,7 @@ local Deliver = function(Kit)
 	local Mail = Picture("Mail", 0, 1)
 	local HandX, HandY = 13.5 * 4.2, Floor - 15.5 * 4.2
 
-	Nate.Act("Cheer", math.huge)
+	Act("Cheer")
 	Play(0.62, function(time)
 		local Big = 13 * 4.2 / 286 + (1 - 13 * 4.2 / 286) * Ease(time, "Quad", "In")
 
@@ -149,7 +174,7 @@ local Deliver = function(Kit)
 	end)
 	Squash(0)
 
-	if Kit.Screen.Closed then
+	if IsClosed() or Read then
 		return
 	end
 
@@ -161,12 +186,28 @@ local Deliver = function(Kit)
 	end
 
 	local Confetti = function()
-		local Colors = { Color3.fromRGB(92, 242, 184), Color3.fromRGB(201, 169, 255), Color3.fromRGB(140, 199, 255), Color3.fromRGB(255, 138, 143), Color3.fromRGB(243, 192, 79) }
+		local Colors = {
+			Color3.fromRGB(92, 242, 184),
+			Color3.fromRGB(201, 169, 255),
+			Color3.fromRGB(140, 199, 255),
+			Color3.fromRGB(255, 138, 143),
+			Color3.fromRGB(243, 192, 79),
+		}
 		local Rng, Bits = Random.new(), {}
 
 		for index = 1, 18 do
 			Bits[index] = {
-				Frame = New("Frame", { Name = "Confetti", BackgroundColor3 = Colors[index % #Colors + 1], BorderSizePixel = 0, Size = UDim2.fromOffset(6, 6), ZIndex = 2 }, Scene),
+				Frame = New(
+					"Frame",
+					{
+						Name = "Confetti",
+						BackgroundColor3 = Colors[index % #Colors + 1],
+						BorderSizePixel = 0,
+						Size = UDim2.fromOffset(6, 6),
+						ZIndex = 2,
+					},
+					Scene
+				),
 				X = Rng:NextNumber(-90, 90),
 				Side = Rng:NextNumber(-260, 260),
 				Up = Rng:NextNumber(800, 1150),
@@ -175,7 +216,8 @@ local Deliver = function(Kit)
 
 		Play(1.1, function(time)
 			for _, Bit in Bits do
-				Bit.Frame.Position = UDim2.fromOffset(Bit.X + Bit.Side * time, Rim + 30 - Bit.Up * time + 1000 * time * time)
+				Bit.Frame.Position =
+					UDim2.fromOffset(Bit.X + Bit.Side * time, Rim + 30 - Bit.Up * time + 1000 * time * time)
 				Bit.Frame.BackgroundTransparency = math.max(0, time * 3 - 2)
 			end
 		end)
@@ -232,8 +274,11 @@ local Deliver = function(Kit)
 		Visible = false,
 	}, Paper)
 	Kit.Corner(Hide, UDim.new(0, 8))
-	Kit.OnHover(Hide, function(on)
-		SmoothTween(Hide, EaseFast, { BackgroundColor3 = on and Color3.fromRGB(204, 40, 50) or Color3.fromRGB(229, 52, 60) })
+	Hide.MouseEnter:Connect(function()
+		SmoothTween(Hide, EaseFast, { BackgroundColor3 = Color3.fromRGB(204, 40, 50) })
+	end)
+	Hide.MouseLeave:Connect(function()
+		SmoothTween(Hide, EaseFast, { BackgroundColor3 = Color3.fromRGB(229, 52, 60) })
 	end)
 
 	local Paws = {}
@@ -242,7 +287,7 @@ local Deliver = function(Kit)
 		Paws[index] = New("ImageLabel", {
 			Name = "Paw",
 			BackgroundTransparency = 1,
-			Image = Nate.Sprite.Image,
+			Image = Kit.Sheet,
 			ImageRectOffset = Vector2.new(4 * 66 + 4, 13 * 42 + 4),
 			ImageRectSize = Vector2.new(4, 4),
 			ResampleMode = Enum.ResamplerMode.Pixelated,
@@ -264,7 +309,7 @@ local Deliver = function(Kit)
 		end
 	end
 
-	local First, Count, Opened = Random.new():NextInteger(1, #Letters), 0, 0
+	local First, Opened = Random.new():NextInteger(1, #Letters), 0
 	local Turning = true
 	local Turn = function()
 		local Letter = Letters[(First + Count - 1) % #Letters + 1]
@@ -275,7 +320,7 @@ local Deliver = function(Kit)
 		Next.Text = `Next letter ({Count}/{#Letters})`
 		Next.Visible = Count < #Letters
 		Hide.Visible = Count == #Letters
-		Nate.Act("Peek", math.huge)
+		Act("Peek")
 		Play(0.4, function(time)
 			Lift(Ease(time, "Back", "Out"))
 		end)
@@ -286,7 +331,7 @@ local Deliver = function(Kit)
 	Lift(0)
 	Wiggle(0.35, 4)
 
-	if Kit.Screen.Closed then
+	if IsClosed() or Read then
 		return
 	end
 
@@ -296,7 +341,7 @@ local Deliver = function(Kit)
 
 	Turn()
 
-	if Kit.Screen.Closed then
+	if IsClosed() then
 		return
 	end
 
@@ -332,13 +377,10 @@ local Deliver = function(Kit)
 		Kit.Save:Set("MailSeen", true)
 		Read = true
 	end)
-	Layer.MouseButton1Click:Connect(function()
-		Read = true
-	end)
 
 	repeat
 		task.wait()
-	until Read or Kit.Screen.Closed or not Turning and os.clock() - Opened > 8
+	until Read or IsClosed() or not Turning and os.clock() - Opened > 8
 
 	if not Turning then
 		Turning = true
@@ -346,8 +388,6 @@ local Deliver = function(Kit)
 			Lift(1 - Ease(time, "Quad", "In"))
 		end)
 	end
-
-	return Layer
 end
 
 local Looks = {
@@ -359,13 +399,10 @@ local Looks = {
 		Picture = "natenewyear",
 		Clips = {
 			Error = { Row = 4, Frames = 8, Pace = 0.16, Loop = 5 },
-			Give = { Row = 9, Frames = 4, Pace = 0.16 },
-			Peek = { Row = 12, Frames = 8, Pace = 0.45 },
-			Cheer = { Row = 13, Frames = 4, Pace = 0.24 },
 		},
 		Greeting = `Happy {Year}!`,
 		Lines = { `Happy {Year}!`, "Happy New Year!", "Cheers!", "Boom!", "Nice hat!" },
-		AfterKey = Deliver,
+		Mail = Deliver,
 	},
 }
 
