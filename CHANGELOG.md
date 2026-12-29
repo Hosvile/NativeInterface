@@ -5,6 +5,7 @@ Newest first. Changed something? Add a line under today: `- Name: what changed`
 ## 2026-12-29
 
 - Linh: the docs are in markdown now, not at the top of init.luau
+- Linh: a notification's button doesn't cover the text anymore
 
 ## 2026-12-28
 

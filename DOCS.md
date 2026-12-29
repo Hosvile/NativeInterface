@@ -70,8 +70,6 @@ Tab:CreateSection({ WrapOptions? })    -- false = pills scroll sideways, no wrap
 Section:CreateSectionOption({ Text, IsSelected?, LayoutOrder? })
 SectionOption:CreateLabel({ Header?, Description?, LayoutOrder?, Collapsed? })
 
-tab:UpdateAllState(true)               -- opens it
-option:UpdateAllState(true)            -- same
 section.OptionsExtra                   -- extra height from wrapped pills
 
 label:SetCollapsed(collapsed)          -- label.Collapsed reads it
@@ -278,7 +276,7 @@ Tab:CreateHome({ Cards, HideGameUi?, Flat? })
 		return { Title?, Value?, Sub?, Progress?, Stats? } -- Progress is 0 to 1, Stats is { { "Kills", 12 } }
 	end,
 	Toggles?,                                 -- true shows every toggle that's on, instead of Read
-	Buttons?,                                 -- { { "Rejoin", callback } }
+	Buttons?,                                 -- { { Text, Callback } }
 }
 
 home:Refresh()

@@ -13288,7 +13288,7 @@ end
 				References["Button"].BackgroundColor3 = Color3.fromRGB(53.000004440546036, 63.00000384449959, 80.00000283122063)
 				References["Button"].BorderColor3 = Color3.fromRGB(0, 0, 0)
 				References["Button"].BorderSizePixel = 0
-				References["Button"].Position = UDim2.new(0, 62, 0, 46)
+				References["Button"].Position = UDim2.new(0, 62, 0, 56)
 				References["Button"].Size = UDim2.new(1, -74, 0, 23)
 				References["Button"].Visible = HasCallback
 				References["Button"].Name = "Button" -- Frame
