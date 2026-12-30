@@ -4,7 +4,19 @@ Newest first. Changed something? Add a line under today: `- Name: what changed`
 
 ## 2026-12-31
 
+- Linh: the New Year letters write themselves now, click one to see it all at once
+- Linh: the New Year mail and Nate's party hat wait for January 1 like the theme, even if your script picks `"NewYear"` itself
+- Linh: added `Library.Version` and `Library.Channel`, players see them at the bottom of Settings, where Nate hides. Clicking there copies their version, executor and window size for bug reports
 - Hosvile: closed dropdowns no longer do work every frame while they are hidden, so the menu costs less FPS
+
+## 2026-12-30
+
+- Linh: the New Year theme is only there January 1 to 6, Hanukkah comes out January 1 and stays
+- Linh: added Volt, purple and black
+- Linh: Nate is on the key screen by default now, use `Mascot = false` if you don't want him
+- Linh: the holiday looks load by themselves now, you don't need the `Library.Holiday` line anymore, set it to `false` if you don't want them
+- Linh: scrolling is smooth now, with a scroll bar that's easier to grab and soft edges on the page
+- Linh: after the mail, Nate brings the New Year and Hanukkah themes to Settings and changes the menu to New Year, only once a year
 
 ## 2026-12-29
 

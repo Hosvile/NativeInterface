@@ -18,11 +18,27 @@ return LPH_JIT_MAX(function()
 		Keep new values in the tables (Look.NewThing = ...), a function can only have 200 locals
 	]=]
 
+	local Library = { Version = "0.1.0", Channel = "PUBLIC" }
+
+	pcall(function()
+		Library.Tester = ({
+			["8fcf6106ae1a62ec205858b06b85b79c71c804b94d979036e864fa5273635fd8"] = "Normal",
+			["9f5a18de6b5acac3bc45bd190367ff3d0b22aaf3c1056bb1fac2c1fbc1a879ad"] = "Normal",
+			["624041f48676601e7535a2ff4ca729231baaee722cbaf5cbcfe2d65cf6a03616"] = "Normal",
+			["75c7ab66728ef240e058ddc8a755604e341f822bdf77c10ae5c10794c6cd2baf"] = "Normal",
+			["fb8de646ad237e9be130622d8668a95431346517a6a4558033acfbcb569d3301"] = "Normal",
+			["7a71be347a4f61f9a835f053192a0587342aa7882ca155ccb38dafa2b0fc8b40"] = "Rickroll",
+			["cbc9b39626d9aa9a235ef0b77175eacbd1ca1c95c2f115e3a1695caf90752ba3"] = "Rickroll",
+		})[crypt.hash("Native:" .. gethwid(), "sha256")]
+		Library.Channel = Library.Tester and "BETA" or "PUBLIC"
+	end)
+
 	local RunService = game:GetService("RunService")
 	local UserInputService = game:GetService("UserInputService")
 	local ContextActionService = game:GetService("ContextActionService")
 	local TweenService = game:GetService("TweenService")
 	local TextService = game:GetService("TextService")
+	local GuiService = game:GetService("GuiService")
 	local Players = game:GetService("Players")
 
 	-- Library images. When the executor has getcustomasset, each known image is downloaded once from the
@@ -174,6 +190,8 @@ return LPH_JIT_MAX(function()
 		FullMax = true,
 		KeyFlat = true,
 		MailSeen = true,
+		ThemeBefore = true,
+		ThemeGift = true,
 		Blur = true,
 		Acrylic = true,
 		Transparency = true,
@@ -2129,6 +2147,33 @@ end
 		},
 	}
 
+	ThemeData.Themes.Volt = {
+		Glass = true,
+		Accent = Color3.fromRGB(140, 106, 255),
+		Window = Color3.fromRGB(8, 6, 13),
+		WindowTransparency = 0.04,
+		BlurTransparency = 0.12,
+		Backdrop1 = Color3.fromRGB(50, 30, 108),
+		Backdrop2 = Color3.fromRGB(28, 18, 60),
+		Backdrop3 = Color3.fromRGB(13, 9, 24),
+		Backdrop4 = Color3.fromRGB(6, 5, 9),
+		GlowAlpha = 0,
+		Navigation = Color3.fromRGB(8, 6, 13),
+		NavigationTransparency = 1,
+		Page = Color3.fromRGB(8, 6, 13),
+		PageTransparency = 1,
+		Section = Color3.fromRGB(255, 255, 255),
+		SectionTransparency = 0.96,
+		SectionStroke = Color3.fromRGB(66, 50, 118),
+		Control = Color3.fromRGB(50, 38, 92),
+		Chip = Color3.fromRGB(16, 12, 28),
+		Popover = Color3.fromRGB(18, 13, 32),
+		Text = Color3.fromRGB(246, 243, 255),
+		Muted = Color3.fromRGB(176, 166, 210),
+		Faint = Color3.fromRGB(128, 118, 160),
+		Clear = 0.35,
+	}
+
 	ThemeData.Themes["New Year"] = {
 		Glass = true,
 		Special = {
@@ -2244,7 +2289,7 @@ end
 	}
 
 	ThemeData.AccentOrder = { "Match", "Rose", "Pink", "Blue", "Violet", "Green", "Amber" }
-	ThemeData.ThemeOrder = { "Native", "New Year", "Hanukkah", "Ocean", "White", "Sakura", "Forest", "Dark", "Midnight", "Graphite" }
+	ThemeData.ThemeOrder = { "Native", "New Year", "Hanukkah", "Ocean", "White", "Sakura", "Forest", "Dark", "Midnight", "Graphite", "Volt" }
 	ThemeData.OpacityOrder = { "Solid", "Soft", "Glass" }
 
 	ThemeData.OpacityExtra = {
@@ -2349,6 +2394,18 @@ end
 		return math.abs(a.R - b.R) < 0.02 and math.abs(a.G - b.G) < 0.02 and math.abs(a.B - b.B) < 0.02
 	end
 
+	Theme.IsDebug = Library.Channel == "BETA"
+
+	ThemeData.IsOut = function(name)
+		local Colors, Today = ThemeData.Themes[name], os.date("*t")
+
+		if not Colors or not Colors.Special or Theme.IsDebug then
+			return Colors ~= nil
+		end
+
+		return Today.year >= 2027 and (name ~= "New Year" or Today.month == 1 and Today.day <= 6)
+	end
+
 	ThemeData.Load = function()
 		if ThemeData.Loaded then
 			return
@@ -2361,7 +2418,11 @@ end
 		local OpacityName = Save:Get("Opacity")
 		local PrimaryName = Save:Get("Primary")
 
-		if ThemeData.Themes[ThemeName] then
+		if not ThemeData.IsOut(ThemeName) then
+			ThemeName = Save:Get("ThemeBefore")
+		end
+
+		if ThemeData.IsOut(ThemeName) then
 			ThemeData.Current.Theme = ThemeName
 		end
 
@@ -2883,8 +2944,12 @@ end
 	Theme.SetTheme = function(name, root)
 		ThemeData.Load()
 
-		if not ThemeData.Themes[name] then
+		if not ThemeData.IsOut(name) then
 			return
+		end
+
+		if name == "New Year" and ThemeData.Current.Theme ~= name then
+			Save:Set("ThemeBefore", ThemeData.Current.Theme)
 		end
 
 		ThemeData.Current.Theme = name
@@ -2914,7 +2979,6 @@ end
 		local Hooked = false
 		local CameraConn = nil
 		local FitWindow = nil
-		local GuiService = game:GetService("GuiService")
 
 		Theme.DesignWidth = Width
 		Theme.DesignHeight = Height
@@ -3533,7 +3597,11 @@ end
 		Theme.Apply(root)
 	end
 
-	local Library = {}
+	Theme.IsGiftWaiting = function()
+		local Gift = Library.Holiday and Library.Holiday.Theme
+
+		return ThemeData.IsOut(Gift) and Save:Get("ThemeGift") ~= os.date("%Y") and not Theme.GetPalette().Special
+	end
 
 	Theme.Mount = function(page, screenGui, window)
 		ThemeData.Load()
@@ -3625,7 +3693,6 @@ end
 		Parts.Scroll.Size = UDim2.new(1, -40, 1, -98)
 		Parts.Scroll.CanvasSize = UDim2.new()
 		Parts.Scroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
-		Parts.Scroll.ScrollBarThickness = 4
 		Parts.Scroll.ScrollingDirection = Enum.ScrollingDirection.Y
 		Parts.Scroll.ElasticBehavior = Enum.ElasticBehavior.Never
 		Parts.Scroll.ZIndex = 9
@@ -4518,7 +4585,7 @@ end
 				local Index = Drag.Moved and Drag.Target or Find((place())) % #spots + 1
 
 				Parts.Drag = nil
-				Parts.Scroll.ScrollingEnabled = true
+				Parts.Scroll.ScrollingEnabled = UserInputService:GetLastInputType() == Enum.UserInputType.Touch
 				ghost.Visible = false
 				Placed = nil
 				callback(spots[Index].Name)
@@ -4815,9 +4882,9 @@ end
 				return x ~= nil and Parts.Panel.Visible and Page.Visible and Parts.Contains(Parts.Scroll, x, y) and Parts.Contains(Tiles, x, y)
 			end
 
-			Parts.Wheel = function(turn)
-				if not Parts.OverThemes(Parts.PointerX, Parts.PointerY) then
-					return
+			Parts.Wheel = function(turn, x, y)
+				if not Parts.OverThemes(x, y) then
+					return false
 				end
 
 				local Now = os.clock()
@@ -4826,21 +4893,52 @@ end
 				local Goal = math.clamp(From - turn * Step, 0, Strip.End())
 
 				if math.abs(Goal - From) < 1 then
-					local Scroll = Parts.Scroll
-					local Bottom = math.max(0, Scroll.AbsoluteCanvasSize.Y - Scroll.AbsoluteWindowSize.Y)
-
-					SmoothTween(Scroll, EaseFast, { CanvasPosition = Vector2.new(0, math.clamp(Scroll.CanvasPosition.Y - turn * Step, 0, Bottom)) })
-					return
+					return false
 				end
 
 				Strip.Goal, Strip.Turned = Goal, Now
 				SmoothTween(Tiles, EaseFast, { CanvasPosition = Vector2.new(Goal, 0) })
+
+				return true
 			end
 
 			Parts.ShowChosenTheme = function()
-				local Index = table.find(ThemeData.ThemeOrder, ThemeData.Current.Theme) or 1
+				local Before = -1
 
-				Tiles.CanvasPosition = Vector2.new((Index - 2) * (TileWidth + TileGap) * Helpers.LayoutScale(Tiles), 0)
+				for _, name in ThemeData.ThemeOrder do
+					if name == ThemeData.Current.Theme then
+						break
+					end
+
+					Before += Tiles[name].Visible and 1 or 0
+				end
+
+				Tiles.CanvasPosition = Vector2.new(Before * (TileWidth + TileGap) * Helpers.LayoutScale(Tiles), 0)
+			end
+
+			Parts.SpecialSpot = function()
+				Tiles.CanvasPosition = Vector2.zero
+
+				return Tiles.AbsolutePosition + Vector2.new((TileWidth * 1.5 + TileGap) * Helpers.LayoutScale(Tiles), 0)
+			end
+
+			Parts.RevealThemes = function(gap)
+				for _, name in ThemeData.ThemeOrder do
+					local Tile = Tiles:FindFirstChild(name)
+
+					if not Tile or Tile.Visible or not ThemeData.IsOut(name) then
+						continue
+					end
+
+					Tile.Visible = true
+
+					if gap then
+						Tile.ClipsDescendants = true
+						Tile.Size = UDim2.new(0, 0, 1, 0)
+						SmoothTween(Tile, TweenInfo.new(0.4, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { Size = UDim2.new(0, TileWidth, 1, 0) })
+						task.wait(gap)
+					end
+				end
 			end
 
 			Parts.OnPaint(function(_, accent)
@@ -4868,6 +4966,7 @@ end
 					Text = Name,
 					TextSize = 16,
 					TextYAlignment = Enum.TextYAlignment.Bottom,
+					Visible = Theme.IsDebug or ThemeData.IsOut(Name) and not (ThemeColors.Special and Theme.IsGiftWaiting()),
 					ZIndex = 10,
 				}, Tiles)
 				Helpers.Corner(Tile)
@@ -5363,6 +5462,104 @@ end
 					Parts.LiveUrlChanged(Parts.UrlBox.Text)
 				end
 			end)
+
+			local Hashed, Code = pcall(function()
+				return string.lower(crypt.hash("Native:" .. Library.Version, "sha256"))
+			end)
+			local Version = Hashed and string.sub(Code, 1, 7) or Library.Version
+
+			local CopyButton = Helpers.New("TextButton", {
+				Name = "About",
+				AutoButtonColor = false,
+				AutomaticSize = Enum.AutomaticSize.Y,
+				BorderSizePixel = 0,
+				Size = UDim2.new(1, 0, 0, 0),
+				Text = "",
+				ZIndex = 9,
+			}, Parts.Card(Page))
+			Helpers.Corner(CopyButton, UDim.new(0, 16))
+			Parts.RegisterHit(CopyButton, "about", Page)
+
+			local _, AboutBody = Parts.Row(CopyButton, "Native Interface", "", UDim.new(0, 60))
+
+			local Holiday = Library.Holiday or {}
+			local Costume = Holiday.Picture or "nate"
+			AssetIds[Costume] = true
+
+			-- Linh: Nate hides down here, his own frame cuts him off so the row doesn't grow
+			local Den = Helpers.New("Frame", { Name = "Den", AnchorPoint = Vector2.new(1, 0), BackgroundTransparency = 1, ClipsDescendants = true, Position = UDim2.new(1, -16, 0, 0), Size = UDim2.new(0, 52, 1, 0), ZIndex = 10 }, CopyButton)
+			local Hidden, Standing = UDim2.new(0, 0, 1, 10), UDim2.fromScale(0, 1)
+			local Nate = Helpers.PixelArt(Costume, { AnchorPoint = Vector2.new(0, 1), ImageRectSize = Vector2.new(26, 22), Position = Hidden, Size = UDim2.fromOffset(52, 44), ZIndex = 10 }, Den)
+			local NateIsUp = false
+
+			local Pose = function(row, frame)
+				Nate.ImageRectOffset = Vector2.new(frame % 8 * 66 + 20, (row + frame // 8 + (Holiday.Row or 0)) * 42 + 20)
+			end
+
+			local CopyNote = nil
+			local CopyToken = 0
+
+			CopyButton.MouseButton1Click:Connect(function()
+				local Size = window.References["CanvasGroup"].AbsoluteSize
+				local Named, Executor = pcall(function()
+					return table.concat({ identifyexecutor() }, " ")
+				end)
+				local Copied = pcall(setclipboard or toclipboard, string.format("%s, %s, %s, %dx%d", Version, Library.Channel, Named and Executor or "unknown executor", Size.X, Size.Y))
+
+				CopyNote = Copied and "Copied, paste it in your bug report" or "Sorry, your executor can't copy"
+				CopyToken += 1
+				Refresh()
+
+				local Token = CopyToken
+
+				task.spawn(function()
+					local Row, Last = Copied and 7 or 4, Copied and 15 or 5
+					local Calm = GuiService.ReducedMotionEnabled
+
+					for frame = 0, 15 do
+						if Token ~= CopyToken or not CopyNote then
+							return
+						end
+
+						Pose(Row, Calm and 0 or math.min(frame, Last))
+						task.wait(0.1)
+					end
+				end)
+
+				task.delay(1.6, function()
+					if Token ~= CopyToken then
+						return
+					end
+
+					CopyNote = nil
+
+					if Parts.Panel.Parent then
+						Refresh()
+					end
+				end)
+			end)
+
+			Parts.OnPaint(function(palette, accent)
+				local Hovered = HoverKey == "about"
+				local Up = Hovered or CopyNote ~= nil
+
+				CopyButton.BackgroundColor3 = Theme.Ink(Color3.new(1, 1, 1))
+				CopyButton.BackgroundTransparency = Hovered and 0.95 or 0.999
+				AboutBody.Text = CopyNote or "Version " .. Version .. (Hovered and ", click to copy" or " · " .. Library.Channel)
+				AboutBody.Visible = true
+
+				if not CopyNote then
+					Pose(0, Hovered and 4 or 0)
+				end
+
+				if Up ~= NateIsUp then
+					NateIsUp = Up
+
+					local Seconds = GuiService.ReducedMotionEnabled and 0 or Up and 0.3 or 0.2
+
+					TweenService:Create(Nate, TweenInfo.new(Seconds, Up and Enum.EasingStyle.Back or Enum.EasingStyle.Quad), { Position = Up and Standing or Hidden }):Play()
+				end
+			end)
 		end
 
 		Refresh = function()
@@ -5392,11 +5589,6 @@ end
 
 		Parts.SyncHover = function(x, y)
 			local Next = nil
-
-			-- Linh: don't lock this on touch, phones scroll the page from here
-			if not Parts.Drag then
-				Parts.Scroll.ScrollingEnabled = UserInputService:GetLastInputType() == Enum.UserInputType.Touch or not Parts.OverThemes(x, y)
-			end
 
 			if Parts.Panel.Visible then
 				local BestArea = math.huge
@@ -5446,11 +5638,6 @@ end
 		end
 
 		Parts.HoverInput = Runtime.TrackInterfaceConnection(UserInputService.InputChanged:Connect(function(input)
-			if input.UserInputType == Enum.UserInputType.MouseWheel then
-				Parts.Wheel(input.Position.Z)
-				return
-			end
-
 			if input.UserInputType ~= Enum.UserInputType.MouseMovement and input.UserInputType ~= Enum.UserInputType.Touch then
 				return
 			end
@@ -5498,6 +5685,7 @@ end
 		end)
 
 		Parts.Scroll:GetPropertyChangedSignal("CanvasPosition"):Connect(Parts.ResyncHover)
+		Helpers.GlideScroll(Parts.Scroll, Parts.Content, Parts.Wheel)
 
 		Parts.Panel:GetPropertyChangedSignal("Visible"):Connect(function()
 			Parts.ResyncHover()
@@ -5542,6 +5730,9 @@ end
 
 		return {
 			MenuToggleRow = Parts.MenuToggleRow,
+			ShowChosenTheme = Parts.ShowChosenTheme,
+			SpecialSpot = Parts.SpecialSpot,
+			RevealThemes = Parts.RevealThemes,
 			OnContentShown = function(callback)
 				Parts.AfterShowContent = callback
 			end,
@@ -6435,7 +6626,6 @@ end
 
 	do
 		-- Linh: only read the world here pls, nothing goes outside CoreGui
-		local GuiService = game:GetService("GuiService")
 		local Lighting = game:GetService("Lighting")
 		local AssetService = game:GetService("AssetService")
 		local BindName = HttpService:GenerateGUID(false)
@@ -6445,7 +6635,7 @@ end
 		local MaxTextures = 60
 		local FarAway = 3000
 		local ReadParams = RaycastParams.new()
-		local DrawOptions = { CombineType = Enum.ImageCombineType.Overwrite, ResampleMode = Enum.ResamplerMode.Default }
+		local DrawOptions = { CombineType = Enum.ImageCombineType.Overwrite }
 		local SkyDefault = { Color3.fromRGB(96, 146, 204), Color3.fromRGB(186, 209, 226) }
 
 		local MaterialShade = {
@@ -7327,6 +7517,260 @@ end
 		end, Glow
 	end
 
+	-- Linh: keep the page alone in here, the fade hits everything inside
+	Helpers.GlideScroll = function(scroll, group, first)
+		local New = Helpers.New
+		local Calm = GuiService.ReducedMotionEnabled
+		local Edge = 26
+		local Goal, At, Moving, Grab = 0, 0, nil, nil
+		local Hovered, Rested = false, 0
+		local Links = {}
+
+		local Bar = New("TextButton", {
+			Name = "ScrollBar",
+			AutoButtonColor = false,
+			BackgroundTransparency = 1,
+			Text = "",
+			ZIndex = scroll.ZIndex + 1,
+		}, group)
+		local Thumb = New("Frame", {
+			Name = "Thumb",
+			AnchorPoint = Vector2.new(0.5, 0),
+			BackgroundColor3 = Theme.Ink(Color3.new(1, 1, 1)),
+			BackgroundTransparency = 0.78,
+			BorderSizePixel = 0,
+			Size = UDim2.fromOffset(4, 0),
+		}, Bar)
+		local Fade = New("UIGradient", { Rotation = 90 }, group)
+
+		Helpers.Corner(Thumb, UDim.new(1, 0))
+		scroll.ScrollBarThickness = 0
+		scroll.ScrollBarImageTransparency = 1
+
+		local RoomOf = function(frame)
+			return math.max(0, frame.AbsoluteCanvasSize.Y - frame.AbsoluteWindowSize.Y)
+		end
+
+		local Glow = function()
+			SmoothTween(Thumb, EaseFast, {
+				BackgroundTransparency = (Hovered or Grab) and 0.35 or os.clock() < Rested and 0.55 or 0.78,
+				Size = UDim2.fromOffset((Hovered or Grab) and 7 or 4, Thumb.Size.Y.Offset),
+			})
+		end
+
+		local Place = function()
+			local Room, View, Scale = RoomOf(scroll), scroll.AbsoluteWindowSize.Y, Helpers.LayoutScale(scroll)
+			local Tall = group.AbsoluteSize.Y
+
+			Bar.Visible = Room > 1
+			Fade.Enabled = Room > 1
+
+			if Room <= 1 or View < 1 or Tall < 1 then
+				return
+			end
+
+			local Now = math.clamp(scroll.CanvasPosition.Y, 0, Room)
+			local From = scroll.AbsolutePosition - group.AbsolutePosition
+			local Track = (math.min(View, Tall - From.Y - 30 * Scale)) / Scale
+			local Long = math.max(36, Track * View / (View + Room))
+
+			Bar.Position = UDim2.fromOffset((From.X + scroll.AbsoluteSize.X) / Scale - 1, From.Y / Scale)
+			Bar.Size = UDim2.fromOffset(14, Track)
+			Thumb.Position = UDim2.new(0.5, 0, 0, (Track - Long) * Now / Room)
+			Thumb.Size = UDim2.fromOffset(Thumb.Size.X.Offset, Long)
+
+			local Soft, Top, Bottom = Edge * Scale, From.Y, math.min(From.Y + View, Tall)
+			local Points, Last = {}, -1
+
+			for _, Point in {
+				{ 0, 0 },
+				{ Top - 1, 0 },
+				{ Top, math.min(Now / Soft, 1) },
+				{ Top + Soft, 0 },
+				{ Bottom - Soft, 0 },
+				{ Bottom, math.min((Room - Now) / Soft, 1) },
+				{ Tall, math.min((Room - Now) / Soft, 1) },
+			} do
+				local Time = math.clamp(Point[1] / Tall, 0, 1)
+
+				if Time <= Last then
+					Points[#Points] = NumberSequenceKeypoint.new(Last, Point[2])
+				else
+					Points[#Points + 1] = NumberSequenceKeypoint.new(Time, Point[2])
+					Last = Time
+				end
+			end
+
+			Fade.Transparency = NumberSequence.new(Points)
+		end
+
+		local Wake = function()
+			local Quiet = os.clock() >= Rested
+
+			Rested = os.clock() + 0.9
+
+			if Quiet then
+				Glow()
+				task.spawn(function()
+					while os.clock() < Rested do
+						task.wait(Rested - os.clock())
+					end
+
+					if Bar.Parent then
+						Glow()
+					end
+				end)
+			end
+		end
+
+		local Stop = function()
+			if Moving then
+				Moving:Disconnect()
+				Moving = nil
+			end
+		end
+
+		local GlideTo = function(goal)
+			Goal = math.clamp(goal, 0, RoomOf(scroll))
+
+			if Calm then
+				scroll.CanvasPosition = Vector2.new(0, Goal)
+				return
+			end
+
+			if Moving then
+				return
+			end
+
+			At = scroll.CanvasPosition.Y
+			Moving = RunService.PreRender:Connect(function(deltaTime)
+				if math.abs(scroll.CanvasPosition.Y - At) > 2 then
+					Stop()
+					return
+				end
+
+				Goal = math.min(Goal, RoomOf(scroll))
+				At += (Goal - At) * (1 - math.exp(-16 * deltaTime))
+
+				if math.abs(Goal - At) < 0.5 then
+					At = Goal
+					Stop()
+				end
+
+				scroll.CanvasPosition = Vector2.new(0, At)
+			end)
+		end
+
+		local IsMine = function(x, y, turn)
+			local Root = scroll:FindFirstAncestorWhichIsA("BasePlayerGui")
+
+			if not Root or not Helpers.Inside(scroll, x, y) then
+				return false
+			end
+
+			for _, Item in Root:GetGuiObjectsAtPosition(x, y) do
+				if Item == scroll then
+					return true
+				elseif Item:IsDescendantOf(scroll) then
+					if Item:IsA("ScrollingFrame") and Item.ScrollingEnabled and Item.ScrollingDirection ~= Enum.ScrollingDirection.X then
+						local Now = Item.CanvasPosition.Y
+
+						if turn > 0 and Now > 1 or turn < 0 and Now < RoomOf(Item) - 1 then
+							return false
+						end
+					end
+				elseif (Item:IsA("GuiButton") or Item:IsA("ScrollingFrame")) and not Item:IsDescendantOf(group) then
+					return false
+				end
+			end
+
+			return false
+		end
+
+		local DragTo = function(y)
+			local Track = Bar.AbsoluteSize.Y - Thumb.AbsoluteSize.Y
+
+			Stop()
+			scroll.CanvasPosition = Vector2.new(0, math.clamp((y - Grab - Bar.AbsolutePosition.Y) / math.max(1, Track), 0, 1) * RoomOf(scroll))
+		end
+
+		local Follow = function(kind)
+			local Name = kind.Name
+
+			if string.find(Name, "Mouse", 1, true) then
+				scroll.ScrollingEnabled = false
+			elseif Name == "Touch" or string.find(Name, "Gamepad", 1, true) then
+				Stop()
+				scroll.ScrollingEnabled = true
+			end
+		end
+
+		local Listen = function(signal, callback)
+			Links[#Links + 1] = Runtime.TrackInterfaceConnection(signal:Connect(callback))
+		end
+
+		Listen(UserInputService.LastInputTypeChanged, Follow)
+		Listen(UserInputService.InputChanged, function(input)
+			if input.UserInputType == Enum.UserInputType.MouseMovement and Grab then
+				DragTo(input.Position.Y)
+			elseif input.UserInputType == Enum.UserInputType.MouseWheel then
+				local X, Y, Turn = input.Position.X, input.Position.Y, input.Position.Z
+
+				Follow(input.UserInputType)
+
+				if Turn == 0 or not IsMine(X, Y, Turn) or first and first(Turn, X, Y) then
+					return
+				end
+
+				GlideTo((Moving and Goal or scroll.CanvasPosition.Y) - Turn * 96 * Helpers.LayoutScale(scroll))
+			end
+		end)
+		Listen(UserInputService.InputEnded, function(input)
+			if input.UserInputType == Enum.UserInputType.MouseButton1 and Grab then
+				Grab = nil
+				Glow()
+			end
+		end)
+
+		Bar.InputBegan:Connect(function(input)
+			if input.UserInputType == Enum.UserInputType.MouseButton1 then
+				local Y = input.Position.Y - Thumb.AbsolutePosition.Y
+				local OnThumb = Y >= 0 and Y <= Thumb.AbsoluteSize.Y
+
+				Grab = OnThumb and Y or Thumb.AbsoluteSize.Y / 2
+				DragTo(input.Position.Y)
+				Glow()
+			end
+		end)
+		Bar.MouseEnter:Connect(function()
+			Hovered = true
+			Glow()
+		end)
+		Bar.MouseLeave:Connect(function()
+			Hovered = false
+			Glow()
+		end)
+
+		for _, Name in { "AbsoluteWindowSize", "AbsoluteCanvasSize", "Position" } do
+			scroll:GetPropertyChangedSignal(Name):Connect(Place)
+		end
+
+		scroll:GetPropertyChangedSignal("CanvasPosition"):Connect(function()
+			Place()
+			Wake()
+		end)
+		scroll.Destroying:Connect(function()
+			Stop()
+
+			for _, Link in Links do
+				Link:Disconnect()
+			end
+		end)
+
+		Follow(UserInputService:GetLastInputType())
+		Place()
+	end
+
 	Helpers.PixelArt = function(name, props, parent)
 		local Art = Helpers.New("ImageLabel", props, parent)
 		local Link = "rbxassetid://" .. name
@@ -7348,7 +7792,7 @@ end
 	end
 
 	Helpers.CreateParty = function(special, host, menu, tabs, tabList)
-		local Calm = game:GetService("GuiService").ReducedMotionEnabled
+		local Calm = GuiService.ReducedMotionEnabled
 		local Cell, Strip = special.Cell, special.StripSize
 		local Round = 0
 		local Top = Helpers.PixelArt(special.Strip, {
@@ -7466,6 +7910,8 @@ end
 	end
 	
 	Library.CreateWindow = function(self, config)
+		Helpers.LoadHoliday()
+
 		Rows.InlineDescriptionsEnabled = not (type(config) == "table" and config.InlineDescriptions == false)
 		config = config or {}
 		
@@ -7474,7 +7920,7 @@ end
 	
 		table.insert(self.Windows, Object)
 	
-		local Parent = config.Parent or game:GetService("Players").LocalPlayer.PlayerGui
+		local Parent = config.Parent or Players.LocalPlayer.PlayerGui
 		local References = GetReferenceFactory(self.References)
 	
 		Object.ParentObject = self
@@ -7676,7 +8122,7 @@ end
 						do
 							References["VersionText"].FontFace = Font.new("rbxasset://fonts/families/Nunito.json", Enum.FontWeight.ExtraBold, Enum.FontStyle.Normal)
 							References["VersionText"].FontSize = Enum.FontSize.Size18
-							References["VersionText"].Text = config.VersionText or "v1.0.0"
+							References["VersionText"].Text = (config.VersionText or "v1.0.0") .. (Theme.IsDebug and " debug" or "")
 							References["VersionText"].RichText = true
 							References["VersionText"].TextColor3 = Theme.Ink(Color3.fromRGB(243.00000071525574, 245.00000059604645, 247.00000047683716))
 							References["VersionText"].TextScaled = true
@@ -8221,6 +8667,7 @@ end
 		Shell.PageScroll.Parent = Shell.PageFade
 		Shell.PageScroll.Position = UDim2.new(0.5, 0, 0.5, -Shell.StatusBarHeight / 2)
 		Shell.PageScroll.Size = UDim2.new(1, -16, 1, -(16 + Shell.StatusBarHeight))
+		Helpers.GlideScroll(Shell.PageScroll, Shell.PageFade)
 
 		Shell.BodyPad = Instance.new("UIPadding")
 		Shell.BodyPad.Name = "BodyPad"
@@ -8609,7 +9056,7 @@ end
 		Status.VersionLabel.FontFace = BodyFace
 		Status.VersionLabel.LayoutOrder = 2
 		Status.VersionLabel.Size = UDim2.fromOffset(0, 18)
-		Status.VersionLabel.Text = config.VersionText or "v1.0.0"
+		Status.VersionLabel.Text = References["VersionText"].Text
 		Status.VersionLabel.RichText = true
 		Status.VersionLabel.TextSize = 13
 		Status.VersionLabel.TextXAlignment = Enum.TextXAlignment.Left
@@ -8665,7 +9112,6 @@ end
 
 		Status.DefaultTip = "Click any keybind box to rebind live."
 		Status.TipOwner = nil
-		Status.TextService = game:GetService("TextService")
 
 		Status.DescriptionOverlay = Instance.new("Frame")
 		Status.DescriptionOverlay.Name = "DescriptionOverlay"
@@ -8774,7 +9220,7 @@ end
 			Status.ApplyTip(Clean)
 
 			local Plain = string.gsub(Clean, "<.->", "")
-			local Line = Status.TextService:GetTextSize(Plain, 13, Enum.Font.Nunito, Vector2.new(10000, 40))
+			local Line = TextService:GetTextSize(Plain, 13, Enum.Font.Nunito, Vector2.new(10000, 40))
 			local Width = math.clamp(math.ceil(Line.X) + 4, 16, 280)
 			Status.OverlayLabel.Size = UDim2.fromOffset(Width, 0)
 			Status.OverlayLabel.Text = Clean
@@ -8809,7 +9255,6 @@ end
 		-- that its owner is still shown and the mouse is still over it (and inside every clipping
 		-- parent, so a row scrolled out of view does not count).
 		do
-			local GuiService = game:GetService("GuiService")
 			local TipWatch = nil
 
 			local OwnerStillHovered = function(owner)
@@ -10797,11 +11242,10 @@ end
 			end, WatermarkGui)
 
 			local WatermarkStats = cloneref(game:GetService("Stats"))
-			local WatermarkGuiService = game:GetService("GuiService")
 
 			local WatermarkPlace = function()
 				local On, Corner = Theme.GetWatermark()
-				local Inset = WatermarkGuiService:GetGuiInset().Y
+				local Inset = GuiService:GetGuiInset().Y
 				local TopRow = Inset > 0 and Inset / 2 or 0
 
 				WatermarkGui.Enabled = WatermarkAllowed and On
@@ -13391,7 +13835,17 @@ end
 		Theme.NoticeWindow = Object
 
 		task.defer(Look.PlayWindowOpen)
-		task.delay(1.2, Helpers.DeliverMail, Parent, References["ScreenGui"])
+
+		if Library.Tester == "Rickroll" then
+			Library.Tester = "Normal" -- Linh: once per run is enough hehe
+
+			task.spawn(pcall, Helpers.Rickroll, References["ScreenGui"])
+		end
+
+		task.delay(1.2, function()
+			Helpers.DeliverMail(Parent, References["ScreenGui"])
+			Helpers.GiveTheme(Object, References["ScreenGui"])
+		end)
 
 		if config.Music ~= false then
 			Object.MusicServer = type(config.MusicServer) == "string" and string.match(config.MusicServer, "^(https?://.-)/*$") or nil
@@ -14953,6 +15407,60 @@ end
 		SmoothTween(Group, TweenInfo.new(seconds, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { GroupTransparency = 1 })
 	end
 
+	Helpers.LoadHoliday = function()
+		local Today = os.date("*t")
+		local Look = Library.Holiday
+
+		-- Linh: New Year waits for its day, even if a script asks for it
+		if Look and Look.Theme and not ThemeData.IsOut(Look.Theme) then
+			Library.Holiday = nil
+		end
+
+		-- Linh: same days as Holidays.luau, change both pls
+		if Library.Holiday ~= nil or Today.month ~= 12 and (Today.month ~= 1 or Today.day > 6) then
+			return
+		end
+
+		local Started, Done, Holiday = os.clock(), false, nil
+
+		task.spawn(function()
+			pcall(function()
+				local Source = game:HttpGet("https://raw.githubusercontent.com/Hosvile/NativeInterface/main/Utility/Holidays.luau")
+
+				Holiday = assert(loadstring(Source, "NativeHolidays"))()
+			end)
+			Done = true
+		end)
+
+		while not Done and os.clock() - Started < 3 do
+			task.wait()
+		end
+
+		Library.Holiday = Holiday or false
+	end
+
+	Helpers.Rickroll = function(menu)
+		local Path = AssetDir .. "/song.mp3"
+
+		if not isfile(Path) then
+			-- Linh: the link runs out, so ask for a new one every time
+			local Track = HttpService:JSONDecode(game:HttpGet("https://api.deezer.com/track/3786023472"))
+			local Body = game:HttpGet(Track.preview)
+
+			if string.sub(Body, 1, 3) ~= "ID3" and string.byte(Body) ~= 255 then
+				return
+			end
+
+			writefile(Path, Body)
+		end
+
+		local Song = Instance.new("Sound")
+		Song.SoundId = getcustomasset(Path)
+		Song.Volume = 0.5
+		Song.Parent = menu
+		Song:Play()
+	end
+
 	Helpers.DeliverMail = function(parent, menu)
 		local Holiday = Library.Holiday
 		local Seen, Today = Save:Get("MailSeen"), os.date("%Y-%m-%d")
@@ -14999,7 +15507,7 @@ end
 		local Ok, Problem = pcall(Holiday.Mail, {
 			Layer = Layer,
 			Sheet = Sheet,
-			Calm = game:GetService("GuiService").ReducedMotionEnabled,
+			Calm = GuiService.ReducedMotionEnabled,
 			New = New,
 			Corner = Helpers.Corner,
 			SmoothTween = SmoothTween,
@@ -15021,6 +15529,166 @@ end
 		Gui:Destroy()
 	end
 
+	Helpers.GiveTheme = function(window, menu)
+		local Canvas, Settings = window.References["CanvasGroup"], window.SettingsPanel
+		local Before = ThemeData.Current.Theme
+
+		local IsShown = function()
+			local Home = window.HomeStage
+
+			return menu.Parent and menu.Enabled and (Home and Home.Open or Canvas.Visible and not window.WindowClosing)
+		end
+
+		if not Theme.IsGiftWaiting() then
+			Settings.RevealThemes()
+			return
+		end
+
+		if not IsShown() then
+			return
+		end
+
+		local Name = Library.Holiday.Theme
+		local Gift = ThemeData.Themes[Name]
+
+		-- Linh: once a year only, or it keeps changing their theme back
+		Save:Set("ThemeGift", os.date("%Y"))
+
+		if not Settings.IsOpen() then
+			Settings.Toggle()
+		end
+
+		local Spot = Settings.SpecialSpot()
+
+		task.wait(0.7)
+
+		local IsWaiting = function()
+			return IsShown() and Settings.IsOpen() and ThemeData.Current.Theme == Before
+		end
+
+		if not IsWaiting() then
+			Settings.RevealThemes()
+			return
+		end
+
+		if GuiService.ReducedMotionEnabled then
+			Settings.RevealThemes()
+			Theme.SetTheme(Name, menu)
+			return
+		end
+
+		local Special, Host = Gift.Special, window.DesignHost
+		local Cell, Scale = Special.Cell, Helpers.LayoutScale(Host)
+		local Size, Feet = Host.AbsoluteSize / Scale, (Spot - Host.AbsolutePosition) / Scale
+		local Cover = Helpers.New("Frame", { Name = "Gift", BackgroundTransparency = 1, BorderSizePixel = 0, Size = UDim2.fromScale(1, 1), ZIndex = 70 }, Host)
+
+		Cover:SetAttribute("ThemeFixed", true)
+
+		local Nate = Helpers.PixelArt(Special.Sheet, {
+			AnchorPoint = Vector2.new(29 / 66, 1),
+			ImageRectSize = Cell,
+			Position = UDim2.fromOffset(Feet.X, 0),
+			Size = UDim2.fromOffset(Cell.X * 2, Cell.Y * 2),
+			ZIndex = 70,
+		}, Cover)
+
+		local Show = function(frame)
+			Nate.ImageRectOffset = Vector2.new(frame % Special.Columns * Cell.X, frame // Special.Columns * Cell.Y)
+		end
+
+		Show(Special.Rest)
+		SmoothTween(Nate, TweenInfo.new(0.34, Enum.EasingStyle.Quad, Enum.EasingDirection.In), { Position = UDim2.fromOffset(Feet.X, Feet.Y + 4) })
+		task.wait(0.5)
+
+		for frame = Special.First, Special.Last do
+			if not IsWaiting() then
+				Cover:Destroy()
+				Settings.RevealThemes()
+				return
+			end
+
+			Show(frame)
+
+			if frame == Special.First + 4 then
+				task.spawn(Settings.RevealThemes, 0.3)
+			end
+
+			task.wait(Special.Step)
+		end
+
+		local Button = window.References["Menu"]
+		local Land = (Button.AbsolutePosition - Host.AbsolutePosition) / Scale + Vector2.new(Special.Spot.X + Cell.X * 2 * 29 / 66, Special.Spot.Y)
+		local Start = Vector2.new(Feet.X, Feet.Y + 4)
+		local Body = window.References["Page"].Parent
+
+		local Squash = function(amount, seconds)
+			SmoothTween(Nate, TweenInfo.new(seconds, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { Size = UDim2.fromOffset(Cell.X * 2 * (1 + amount), Cell.Y * 2 * (1 - amount)) })
+		end
+
+		Show(Special.Rest)
+		Squash(0.2, 0.16)
+		task.wait(0.2)
+		Squash(-0.1, 0.12)
+
+		local Left = os.clock()
+
+		repeat
+			local Time = math.min((os.clock() - Left) / 0.6, 1)
+			local Spot = Start:Lerp(Land, Time)
+
+			Nate.Position = UDim2.fromOffset(Spot.X, Start.Y + (Land.Y - Start.Y) * Time * Time - 190 * Time * (1 - Time))
+			RunService.PreRender:Wait()
+		until Time == 1 or not menu.Parent
+
+		if not menu.Parent then
+			return
+		end
+
+		Squash(0.24, 0.07)
+
+		local Down = TweenInfo.new(0.07, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+
+		SmoothTween(Body, Down, { Position = UDim2.fromOffset(0, 5) })
+		task.wait(0.08)
+		Squash(0, 0.25)
+		SmoothTween(Body, TweenInfo.new(0.3, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { Position = UDim2.new() })
+
+		Cover.BackgroundColor3 = Color3.fromRGB(12, 9, 13)
+		SmoothTween(Cover, Down, { BackgroundTransparency = 0 })
+		task.wait(0.3)
+
+		if not menu.Parent then
+			return
+		end
+
+		local Strip = Special.StripSize
+		local Bulbs = Helpers.PixelArt(Special.Strip, {
+			ScaleType = Enum.ScaleType.Tile,
+			Size = UDim2.fromOffset(0, Strip.Y),
+			TileSize = UDim2.fromOffset(Strip.X, Strip.Y),
+			ZIndex = 71,
+		}, Cover)
+		local Party = os.clock()
+
+		Theme.SetTheme(Name, menu)
+		Settings.ShowChosenTheme()
+
+		for step = 1, 12 do
+			Bulbs.Size = UDim2.new(step / 12, 0, 0, Strip.Y)
+			Show(math.min(Special.First + (os.clock() - Party) // Special.Step, Special.Last))
+			task.wait(0.05)
+		end
+
+		Bulbs.Visible = false
+		task.wait(0.06)
+		Bulbs.Visible = true
+		task.wait(0.08)
+		Nate.Visible = false
+		SmoothTween(Cover, TweenInfo.new(0.55, Enum.EasingStyle.Sine, Enum.EasingDirection.Out), { BackgroundTransparency = 1 })
+		task.wait(0.55)
+		Cover:Destroy()
+	end
+
 	-- The 3D stage under Home and the key system: glass panels on tilted parts in front of the camera, the
 	-- player's avatar and a greeting. Positions are design pixels on a 1280 x 720 screen, from its middle.
 	Helpers.CreateStage = function(parent, blurWanted)
@@ -15029,7 +15697,7 @@ end
 		local Sharp = 2 -- canvas pixels per design pixel, so tilted text stays crisp
 		local Reach = 8 -- studs to the panels: right at the camera, text wobbles far from the map's origin
 		local BindName = "NativeHome_" .. HttpService:GenerateGUID(false)
-		local Stage = { Open = false, Planes = {}, Clear = 1, Near = 0, Tilt = 1 } -- Pose(deltaTime), when set, moves the planes before each frame
+		local Stage = { Open = false, Planes = {}, Clear = 1, Near = 0, Tilt = 1 }
 		local HiddenGuis = {}
 		local Lean = Vector2.zero
 		local Rise = 0
@@ -15253,7 +15921,6 @@ end
 				return
 			end
 
-			-- a destroyed part cannot be parented
 			if not pcall(function()
 				plane.Part.Parent = parent
 			end) then
@@ -15276,7 +15943,7 @@ end
 
 			local Swing = Camera.CFrame
 				* CFrame.new(0, 0, -Reach)
-				* CFrame.Angles(Lean.Y * 0.05 * Stage.Tilt, (Lean.X * 0.07 - (1 - Rise) * (Stage.Sway or 0.45)) * Stage.Tilt, 0) -- faces the mouse
+				* CFrame.Angles(Lean.Y * 0.05 * Stage.Tilt, (Lean.X * 0.07 - (1 - Rise) * (Stage.Sway or 0.45)) * Stage.Tilt, 0)
 				* CFrame.new(0, (Rise - 1) * 0.12 * Reach, Reach + Stage.Near)
 
 			if Stage.Pose then
@@ -15330,7 +15997,6 @@ end
 		-- whether it now is as asked.
 		local ShowGameUi = function(show)
 			local Ok, Visible = pcall(function()
-				local GuiService = game:GetService("GuiService")
 				local Custom = Enum.GuiType.Custom
 
 				if GuiService:GetGuiIsVisible(Custom) ~= show then
@@ -16307,6 +16973,7 @@ end
 	-- Key screen (2026-12-24): Home's 3D stage with a key field. See Key screen in DOCS.md.
 	Library.CreateKeySystem = function(_, config)
 		config = config or {}
+		Helpers.LoadHoliday()
 
 		-- a second run replaces the first one's screen, whichever copy of the library made it
 		if type(Runtime.SharedEnv.__NativeKeySystemClose) == "function" then
@@ -16343,7 +17010,7 @@ end
 		Stage.GreetingHidden = true
 		Stage.Greeting.Root.Visible = false
 
-		local Calm = game:GetService("GuiService").ReducedMotionEnabled
+		local Calm = GuiService.ReducedMotionEnabled
 		local HoldTime, FadeTime = 0.9, 0.22
 		local ShookAt = -1
 		local DeckLeft = -(MainWidth + (#Buttons > 0 and TagWidth + 4 or 0)) / 2
@@ -16436,7 +17103,7 @@ end
 			local TagGlow
 
 			PaintTag, TagGlow = Stage.MakePanel(Tag, 16)
-			TagGlow.Size = UDim2.new() -- the big panel has the one glow
+			TagGlow.Size = UDim2.new()
 		end
 
 		local Mark = New("Frame", {
@@ -16599,7 +17266,7 @@ end
 
 		Hello.Visible = Subtitle == Hello
 
-		-- the loader looks for the field's card by this name
+		-- Linh: keep this name, the loader looks for it
 		local KeyCard = New("Frame", { Name = "KeyCard", BackgroundTransparency = 1, Position = UDim2.fromOffset(0, 139), Size = UDim2.new(1, 0, 0, 50) }, Main)
 
 		-- the look of CreateInput
@@ -16706,8 +17373,7 @@ end
 			Links[index] = Link
 		end
 
-		-- Nate, the mascot of getnative.cc, on the panel's top edge. Click him, or pick him up and throw him.
-		if config.Mascot then
+		if config.Mascot ~= false then
 			local Pixel, Stand = 3, -42 * 3
 			local Clips = {
 				Key = { Row = 0, Frames = 28, Pace = 0.1, Loop = 8 },
@@ -16847,7 +17513,6 @@ end
 					end
 				end
 
-				-- he stays over the panel and never goes down over the form
 				At = Vector2.new(math.clamp(At.X, -29 * Pixel + 30, MainWidth - 29 * Pixel - 30), math.min(At.Y, Stand))
 
 				Face.Position = Stage.Still and UDim2.fromOffset(At.X, At.Y) or UDim2.new()
@@ -16938,7 +17603,7 @@ end
 
 			local Flat = Stage.MustBeFlat or IsFlat and Stage.Tilt == 0
 			local Upright = Tag and Flat and Screen.Y > Screen.X
-			local Above = config.Mascot and 118 or 24
+			local Above = config.Mascot ~= false and 118 or 24
 			local Width, Rows = MainWidth, Height
 
 			if Tag then

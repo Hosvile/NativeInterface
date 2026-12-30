@@ -18,6 +18,8 @@ Library.AttachKeybind(id, "CreateToggle", toggle, Enum.KeyCode.F)
 Library.KeybindInputAvailable()       -- false on phones
 Library.OnWindowVisibilityChanged:Connect(function(window, visible) end)
 Library.BindState(store)              -- your own save system, call it before CreateWindow
+Library.Version                       -- "0.1.0", Settings shows a short code of it
+Library.Channel                       -- "PUBLIC", or "BETA" on our own PCs
 ```
 
 ## Window
@@ -294,7 +296,7 @@ Library:CreateKeySystem({
 	OnSuccess?,                               -- function(key)
 	OnClose?,
 	Buttons?,                                 -- { { Text, Callback, Icon?, Color? } }
-	Mascot?,                                  -- true for Nate
+	Mascot?,                                  -- Nate is on by default, false hides him
 	Site?, Buy?,                              -- { Text, Callback }
 	Key?,                                     -- fills the box
 	Parent?, HideGameUi?, Flat?,
@@ -310,15 +312,25 @@ Check the key on a server, anyone can skip a check inside the script.
 
 Clicking the logo switches 3D and 2D. Small screens are always 2D.
 
-Nate has holiday looks, off by default. To turn them on, add this before `CreateKeySystem` and `CreateWindow`:
+Nate has holiday looks and they load by themselves. It picks by the date on the player's PC: Christmas all December, New Year January 1 to 6, normal Nate the rest of the year.
+
+If you don't want them, add this before `CreateKeySystem` and `CreateWindow`:
 
 ```lua
-Library.Holiday = loadstring(game:HttpGet("https://raw.githubusercontent.com/Hosvile/NativeInterface/main/Utility/Holidays.luau"))()
+Library.Holiday = false
 ```
 
-It picks by the date on the player's PC: `Christmas` all December, `NewYear` January 1 to 6, normal Nate the rest of the year. To see one early, put its name in the last brackets, like `("NewYear")`.
+To pick one yourself, use its name, `"Christmas"` or `"NewYear"`:
+
+```lua
+Library.Holiday = loadstring(game:HttpGet("https://raw.githubusercontent.com/Hosvile/NativeInterface/main/Utility/Holidays.luau"))("NewYear")
+```
+
+New Year only works January 1 to 6. On other days your players get the normal look for that day, even if you pick it.
 
 New Year has mail too. It opens over the menu once a day after it loads, so players who skip the key screen get it as well.
+
+After the mail, Nate opens Settings, makes the New Year and Hanukkah themes show up, then jumps on the Settings button and the lights come back on in New Year. New Year is only there January 1 to 6, then players get back the theme they had before. Hanukkah comes out on January 1 2027 and stays. When a theme isn't out, it doesn't show and `SetTheme` ignores it. The trick happens once a year, so if a player picks another theme it stays that way.
 
 ## Notifications
 
@@ -354,7 +366,7 @@ In `Native/Interface`:
 ```lua
 local Theme = Library.Theme
 
-Theme.SetTheme(name)               -- Native, New Year, Hanukkah, Ocean, White, Sakura, Forest, Dark, Midnight, Graphite
+Theme.SetTheme(name)               -- Native, New Year, Hanukkah, Ocean, White, Sakura, Forest, Dark, Midnight, Graphite, Volt
 Theme.SetAccent(name)              -- Match, Rose, Pink, Blue, Violet, Green, Amber
 Theme.SetCustomAccent(color)
 Theme.SetPrimary(name)             -- Slate, Rose, Blue, Violet, Green, Amber

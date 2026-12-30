@@ -7,20 +7,19 @@ local EaseFast = TweenInfo.new(0.14, Enum.EasingStyle.Quad, Enum.EasingDirection
 local EaseSmooth = TweenInfo.new(0.22, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
 
 local Today = os.date("*t")
-local Year = Today.month > 6 and Today.year + 1 or Today.year
+local Year = Today.month > 6 and Today.year + 1 or Today.yepleaar
 
--- placeholder
 local Letters = {
-	{ Dev = "Ob", Text = `Happy {Year}! Thank you for being here with us` },
+	{ Dev = "Ob", Text = `Happy New Year, did you know OB is somewhat chinese?`}, -- Done
 	{ Dev = "Mute", Text = "New year, new wins. We're rooting for you!" },
-	{ Dev = "Nhi", Text = `We hope {Year} is really kind to you` },
+	{ Dev = "Nhi", Text = `abcd` }, -- Done
 	{ Dev = "Mel", Text = "Thanks for spending your time with us!" },
 	{ Dev = "Doki", Text = `Drink some water and have a great {Year}!` },
 	{ Dev = "Van", Text = "May your ping be low and your luck be high" },
 	{ Dev = "Zero", Text = "You made our year better. Thank you!" },
-	{ Dev = "Thai", Text = "Rest a little today, you've earned it" },
+	{ Dev = "Thai", Text = "I Love you Guys, Happy New Year!" }, -- Done
 	{ Dev = "uwkz8", Text = `Happy {Year} to you and your family!` },
-	{ Dev = "linh", Text = "See you in game. Nate says hi too!" },
+	{ Dev = "linh", Text = "Hey there natives, wish you happy in new year!" }, -- Done
 }
 
 local MailClips = {
@@ -36,6 +35,7 @@ local Deliver = function(Kit)
 	local Scale = math.min(math.max(1, Screen.Y / 720), (Screen.Y - 8) / 436, (Screen.X - 16) / 300)
 	local FeetX, Floor, Rim = 29 / 66, 183, 33
 	local Read, Count = false, 0
+	local Writing, Rush = false, false
 	local Clip, ClipStart
 
 	local IsClosed = function()
@@ -50,7 +50,7 @@ local Deliver = function(Kit)
 		local Started = os.clock()
 
 		while not IsClosed() do
-			local Skip = Calm or Read and Count == 0
+			local Skip = Calm or Read and (Writing or Count == 0)
 			local Time = Skip and 1 or math.min((os.clock() - Started) / seconds, 1)
 
 			step(Time)
@@ -227,6 +227,44 @@ local Deliver = function(Kit)
 		end
 	end
 
+	local Hearts = function()
+		local Rows = { { 1, 0, 2 }, { 4, 0, 2 }, { 0, 1, 7 }, { 0, 2, 7 }, { 1, 3, 5 }, { 2, 4, 3 }, { 3, 5, 1 } }
+		local All = {}
+
+		for index, X in { -132, 112, -124, 120 } do
+			local Heart = New("Frame", { Name = "Heart", BackgroundTransparency = 1, Visible = false, ZIndex = 7 }, Scene)
+			local Bits = {}
+
+			for row, Bit in Rows do
+				Bits[row] = New("Frame", {
+					BackgroundColor3 = Color3.fromRGB(229, 52, 60),
+					BorderSizePixel = 0,
+					Position = UDim2.fromOffset(Bit[1] * 3, Bit[2] * 3),
+					Size = UDim2.fromOffset(Bit[3] * 3, 3),
+				}, Heart)
+			end
+
+			All[index] = { Frame = Heart, Bits = Bits, X = X, Wait = (index - 1) * 0.16 }
+		end
+
+		Play(2.6, function(time)
+			for _, Heart in All do
+				local Mine = math.clamp((time - Heart.Wait) / 0.52, 0, 1)
+
+				Heart.Frame.Visible = Mine > 0 and Mine < 1
+				Heart.Frame.Position = UDim2.fromOffset(Heart.X + 9 * math.sin(Mine * 7), 20 - 190 * Ease(Mine, "Sine", "Out"))
+
+				for _, Bit in Heart.Bits do
+					Bit.BackgroundTransparency = math.max(1 - Mine * 6, Mine * 2.5 - 1.5, 0)
+				end
+			end
+		end)
+
+		for _, Heart in All do
+			Heart.Frame:Destroy()
+		end
+	end
+
 	local Paper = New("TextButton", {
 		Name = "Paper",
 		AutoButtonColor = false,
@@ -296,6 +334,15 @@ local Deliver = function(Kit)
 		}, Scene)
 	end
 
+	-- Linh: let go first, or he has four hands hehe
+	local Hold = function(on)
+		Act(on and "Peek" or "Cheer")
+
+		for _, Paw in Paws do
+			Paw.Visible = on
+		end
+	end
+
 	-- Linh: keep the bottom still, or it pokes out under the mail
 	local Lift = function(amount)
 		local Top = 85 - 212 * amount
@@ -311,19 +358,67 @@ local Deliver = function(Kit)
 
 	local First, Opened = Random.new():NextInteger(1, #Letters), 0
 	local Turning = true
-	local Turn = function()
+
+	local Rest = function(seconds)
+		local Started = os.clock()
+
+		while not (Calm or Rush or Read or IsClosed()) and os.clock() - Started < seconds do
+			task.wait()
+		end
+	end
+
+	local Turn = function(seconds)
 		local Letter = Letters[(First + Count - 1) % #Letters + 1]
 
 		Message.Text = Letter.Text
+		Message.MaxVisibleGraphemes = Calm and -1 or 0
 		Name.Text = `- {Letter.Dev}`
+		Name.TextTransparency = Calm and 0 or 1
 		Count += 1
 		Next.Text = `Next letter ({Count}/{#Letters})`
+		Next.Visible = false
+		Hide.Visible = false
+		Writing, Rush = true, false
+		Hold(true)
+		Play(seconds, function(time)
+			Lift(Ease(time, "Sine", "InOut"))
+		end)
+
+		Rest(0.25)
+
+		local Written = 0
+
+		for first, last in utf8.graphemes(Letter.Text) do
+			if Calm or Rush or Read or IsClosed() then
+				break
+			end
+
+			Written += 1
+			Message.MaxVisibleGraphemes = Written
+			Rest(string.find(".,!?", string.sub(Letter.Text, first, last), 1, true) and 0.32 or 0.045)
+		end
+
+		Message.MaxVisibleGraphemes = -1
+		Rest(0.35)
+		SmoothTween(Name, TweenInfo.new(Rush and 0.15 or 0.7, Enum.EasingStyle.Sine, Enum.EasingDirection.Out), { TextTransparency = 0 })
+		Rest(0.5)
+		Writing = false
+
+		if IsClosed() or Read then
+			return
+		end
+
 		Next.Visible = Count < #Letters
 		Hide.Visible = Count == #Letters
-		Act("Peek")
-		Play(0.4, function(time)
-			Lift(Ease(time, "Back", "Out"))
-		end)
+
+		if not Calm then
+			Hold(false)
+			task.spawn(function()
+				(Count == #Letters and Confetti or Hearts)()
+				Hold(true)
+			end)
+		end
+
 		Opened = os.clock()
 		Turning = false
 	end
@@ -335,11 +430,32 @@ local Deliver = function(Kit)
 		return
 	end
 
-	if not Calm then
-		task.spawn(Confetti)
-	end
+	Paper.MouseButton1Click:Connect(function()
+		if Writing then
+			Rush = true
+			return
+		end
 
-	Turn()
+		if Turning or Read or Count == #Letters then
+			return
+		end
+
+		Turning = true
+		Play(0.24, function(time)
+			Lift(1 - Ease(time, "Quad", "In"))
+		end)
+		Wiggle(0.14, 2.5)
+
+		if not Read then
+			Turn(0.55)
+		end
+	end)
+	Hide.MouseButton1Click:Connect(function()
+		Kit.Save:Set("MailSeen", true)
+		Read = true
+	end)
+
+	Turn(0.9)
 
 	if IsClosed() then
 		return
@@ -357,26 +473,6 @@ local Deliver = function(Kit)
 		TextSize = 14,
 		TextTransparency = 0.35,
 	}, Layer)
-
-	Paper.MouseButton1Click:Connect(function()
-		if Turning or Read or Count == #Letters then
-			return
-		end
-
-		Turning = true
-		Play(0.14, function(time)
-			Lift(1 - Ease(time, "Quad", "In"))
-		end)
-		Wiggle(0.14, 2.5)
-
-		if not Read then
-			Turn()
-		end
-	end)
-	Hide.MouseButton1Click:Connect(function()
-		Kit.Save:Set("MailSeen", true)
-		Read = true
-	end)
 
 	repeat
 		task.wait()
@@ -403,6 +499,7 @@ local Looks = {
 		Greeting = `Happy {Year}!`,
 		Lines = { `Happy {Year}!`, "Happy New Year!", "Cheers!", "Boom!", "Nice hat!" },
 		Mail = Deliver,
+		Theme = "New Year",
 	},
 }
 
