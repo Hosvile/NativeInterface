@@ -7,7 +7,7 @@ local EaseFast = TweenInfo.new(0.14, Enum.EasingStyle.Quad, Enum.EasingDirection
 local EaseSmooth = TweenInfo.new(0.22, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
 
 local Today = os.date("*t")
-local Year = Today.month > 6 and Today.year + 1 or Today.yepleaar
+local Year = Today.month > 6 and Today.year + 1 or Today.year
 
 local Letters = {
 	{ Dev = "Ob", Text = `Happy New Year, did you know OB is somewhat chinese?`}, -- Done

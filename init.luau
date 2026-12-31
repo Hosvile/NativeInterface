@@ -15427,7 +15427,7 @@ end
 			pcall(function()
 				local Source = game:HttpGet("https://raw.githubusercontent.com/Hosvile/NativeInterface/main/Utility/Holidays.luau")
 
-				Holiday = assert(loadstring(Source, "NativeHolidays"))()
+				Holiday = assert(loadstring(Source, "NativeHolidays"))(Today.month == 12 and Theme.IsDebug and "NewYear" or nil)
 			end)
 			Done = true
 		end)
