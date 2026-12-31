@@ -4,6 +4,7 @@ Newest first. Changed something? Add a line under today: `- Name: what changed`
 
 ## 2026-12-31
 
+- Linh: the menu and key screen don't error anymore if you run them before the game's camera is there
 - Linh: the menu stays sharp on low graphics now, the text used to go soft there
 - Linh: the New Year letters write themselves now, click one to see it all at once
 - Linh: the New Year mail and Nate's party hat wait for January 1 like the theme, even if your script picks `"NewYear"` itself

@@ -4388,7 +4388,6 @@ end
 				local Ink = Theme.Ink(Color3.new(1, 1, 1))
 				local Full = Theme.IsFullMax()
 				local Room = stage.AbsoluteSize / Helpers.LayoutScale(stage)
-				local Screen = workspace.CurrentCamera.ViewportSize
 				local Width, Height = Theme.GetWindowSize()
 
 				local Edge = 48
@@ -4401,7 +4400,7 @@ end
 					Menu.Size = UDim2.fromOffset(Room.X / Zoom.Scale, Room.Y / Zoom.Scale)
 					TabsTop = Edge / Zoom.Scale
 				else
-					Zoom.Scale = math.min(Width * Theme.AppliedScale() / Screen.X * Room.X / 330, Free / (330 * Height / Width))
+					Zoom.Scale = math.min(Width * Theme.AppliedScale() / screenGui.AbsoluteSize.X * Room.X / 330, Free / (330 * Height / Width))
 					Menu.Size = UDim2.fromOffset(330, 330 * Height / Width)
 				end
 
@@ -16006,7 +16005,8 @@ end
 		end
 
 		Stage.FitScale = function()
-			local View = workspace.CurrentCamera.ViewportSize
+			local Camera = workspace.CurrentCamera
+			local View = Camera and Camera.ViewportSize or Vector2.zero
 
 			return math.min(View.X / 1280, View.Y / 720)
 		end
@@ -16027,6 +16027,12 @@ end
 
 		local Step = function(deltaTime)
 			local Camera = workspace.CurrentCamera
+
+			-- Linh: there's no camera yet while the game is still joining
+			if not Camera then
+				return
+			end
+
 			local View = Camera.ViewportSize
 			local Scale = Stage.FitScale()
 			local Studs = 2 * math.tan(math.rad(Camera.FieldOfView) / 2) / View.Y * Scale -- per design pixel, at depth 1
