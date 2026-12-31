@@ -2,6 +2,10 @@
 
 Newest first. Changed something? Add a line under today: `- Name: what changed`
 
+## 2026-12-31
+
+- Hosvile: closed dropdowns no longer do work every frame while they are hidden, so the menu costs less FPS
+
 ## 2026-12-29
 
 - Linh: the docs are in markdown now, not at the top of init.luau

@@ -19955,7 +19955,8 @@ end
 				local Shown = true
 				local Chain = list.Chain
 
-				for chainIndex = 1, #Chain do
+				-- from the window down: with the window or a page hidden the first look settles it
+				for chainIndex = #Chain, 1, -1 do
 					if not Chain[chainIndex].Visible then
 						Shown = false
 						break
@@ -19963,9 +19964,15 @@ end
 				end
 
 				if not Shown then
-					list.Shown = false
 					DetachAll(list)
-					DetachScroll(list)
+
+					-- once per time it is hidden: a list that was never drawn has no size yet, and trying every frame
+					-- cost more than the rest of the window together
+					if list.Shown ~= false then
+						list.Shown = false
+						DetachScroll(list)
+					end
+
 					continue
 				end
 
