@@ -1212,7 +1212,7 @@ end
 		ImageButton_5 = Instance.new("ImageButton"); -- StarterGui.ScreenGui.CanvasGroup.Page.ScrollingFrame.SectionFrame.Actions.ActionToggle1.InputBox.Frame.Frame.ImageButton
 		ImageLabel_7 = Instance.new("ImageLabel"); -- StarterGui.ScreenGui.CanvasGroup.Page.ScrollingFrame.SectionFrame.Actions.ActionToggle1.InputBox.Frame.ImageLabel
 		-- ActionDropdown2 = Instance.new("Frame"); -- StarterGui.ScreenGui.CanvasGroup.Page.ScrollingFrame.SectionFrame.Actions.ActionDropdown2
-		ActionDropdown2 = Instance.new("CanvasGroup"); -- StarterGui.ScreenGui.CanvasGroup.Page.ScrollingFrame.SectionFrame.Actions.ActionDropdown2
+		ActionDropdown2 = Instance.new("Frame"); -- StarterGui.ScreenGui.CanvasGroup.Page.ScrollingFrame.SectionFrame.Actions.ActionDropdown2
 		ScrollingFrame_3 = Instance.new("ScrollingFrame"); -- StarterGui.ScreenGui.CanvasGroup.Page.ScrollingFrame.SectionFrame.Actions.ActionDropdown2.ScrollingFrame
 		UIListLayout_5 = Instance.new("UIListLayout"); -- StarterGui.ScreenGui.CanvasGroup.Page.ScrollingFrame.SectionFrame.Actions.ActionDropdown2.ScrollingFrame.UIListLayout
 		UIPadding_4 = Instance.new("UIPadding"); -- StarterGui.ScreenGui.CanvasGroup.Page.ScrollingFrame.SectionFrame.Actions.ActionDropdown2.ScrollingFrame.UIPadding
@@ -1276,7 +1276,7 @@ end
 		InputBox_14 = Instance.new("ImageButton"); -- StarterGui.ScreenGui.FloatingMaximize.InputBox
 		ImageLabel_13 = Instance.new("ImageLabel"); -- StarterGui.ScreenGui.FloatingMaximize.InputBox.ImageLabel
 		ImageLabel_14 = Instance.new("ImageLabel"); -- StarterGui.ScreenGui.FloatingMaximize.InputBox.ImageLabel
-		Notifications = Instance.new("CanvasGroup"); -- StarterGui.ScreenGui.Notifications
+		Notifications = Instance.new("Frame"); -- StarterGui.ScreenGui.Notifications
 		Notification = Instance.new("Frame"); -- StarterGui.ScreenGui.Notifications.Notification
 		Button = Instance.new("Frame"); -- StarterGui.ScreenGui.Notifications.Notification.Button
 		UIGradient_2 = Instance.new("UIGradient"); -- StarterGui.ScreenGui.Notifications.Notification.UIStroke.UIGradient
@@ -2978,7 +2978,7 @@ end
 		local Root = nil
 		local Hooked = false
 		local CameraConn = nil
-		local FitWindow = nil
+		local FitWindow, FitHost = nil, nil
 
 		Theme.DesignWidth = Width
 		Theme.DesignHeight = Height
@@ -3156,7 +3156,7 @@ end
 			end
 
 			local Limit = FitWindow:FindFirstChildOfClass("UISizeConstraint")
-			local Host = FitWindow:FindFirstChild("DesignHost")
+			local Host = FitHost
 
 			if Full then
 				if Host then
@@ -3251,8 +3251,8 @@ end
 		end
 		Theme.HookViewport = HookViewport
 
-		Theme.BindFitWindow = function(window)
-			FitWindow = window
+		Theme.BindFitWindow = function(window, host)
+			FitWindow, FitHost = window, host
 			Apply()
 		end
 
@@ -4755,7 +4755,7 @@ end
 
 				local Skin = window and window.Skin
 
-				if Child == Parts.Panel or (Skin and Child == Skin.TopBar) or not Child:IsA("GuiObject") then
+				if Child == Parts.Panel or Child.Name == "Sharp" or (Skin and Child == Skin.TopBar) or not Child:IsA("GuiObject") then
 					continue
 				end
 
@@ -5686,6 +5686,7 @@ end
 
 		Parts.Scroll:GetPropertyChangedSignal("CanvasPosition"):Connect(Parts.ResyncHover)
 		Helpers.GlideScroll(Parts.Scroll, Parts.Content, Parts.Wheel)
+		Helpers.KeepSharp(Parts.Content)
 
 		Parts.Panel:GetPropertyChangedSignal("Visible"):Connect(function()
 			Parts.ResyncHover()
@@ -7517,6 +7518,92 @@ end
 		end, Glow
 	end
 
+	Helpers.IsLowGraphics = function()
+		local Ok, Level = pcall(function()
+			local Picked = settings().Rendering.QualityLevel.Value
+
+			return Picked > 0 and Picked or game:GetService("Stats").FrameRateManager.AverageQualityLevel:GetValue()
+		end)
+
+		return Ok and Level < 10
+	end
+
+	-- Linh: low graphics makes a CanvasGroup soft, so what's inside moves to a normal frame once its fade is done
+	Helpers.KeepSharp = function(group, items, noFade)
+		local Sharp = Helpers.New("Frame", { Name = "Sharp", Active = false, BackgroundTransparency = 1, ClipsDescendants = true })
+		local Inside = group
+
+		local Mirror = function(from, to, names)
+			for _, Name in names do
+				local Copy = function()
+					to[Name] = from[Name]
+				end
+
+				from:GetPropertyChangedSignal(Name):Connect(Copy)
+				Copy()
+			end
+		end
+
+		Mirror(group, Sharp, { "AnchorPoint", "Position", "Size", "Visible", "ZIndex" })
+
+		for _, Child in group:GetChildren() do
+			if Child:IsA("UIScale") then
+				Mirror(Child, Helpers.New("UIScale", {}, Sharp), { "Scale" })
+			elseif Child:IsA("UISizeConstraint") then
+				Mirror(Child, Helpers.New("UISizeConstraint", {}, Sharp), { "MinSize", "MaxSize" })
+			end
+		end
+
+		Sharp.Parent = group.Parent
+
+		local Sync = function()
+			if not group.Visible or not group.Parent then
+				return
+			end
+
+			local Wanted = (noFade or group.GroupTransparency == 0) and Helpers.IsLowGraphics() and Sharp or group
+
+			if Wanted == Inside then
+				return
+			end
+
+			for _, Item in items or Inside:GetChildren() do
+				if Item:IsA("GuiObject") then
+					Item.Parent = Wanted
+				end
+			end
+
+			Inside = Wanted
+		end
+
+		group:GetPropertyChangedSignal("GroupTransparency"):Connect(Sync)
+		group:GetPropertyChangedSignal("Visible"):Connect(Sync)
+
+		pcall(function()
+			local Changed = UserSettings():GetService("UserGameSettings"):GetPropertyChangedSignal("SavedQualityLevel"):Connect(function()
+				task.delay(0.3, Sync)
+			end)
+
+			Runtime.TrackInterfaceConnection(Changed)
+			group.Destroying:Connect(function()
+				Changed:Disconnect()
+			end)
+		end)
+
+		Sync()
+	end
+
+	-- Linh: use it on anything that covers the whole window, or its corners stick out
+	Helpers.RoundLike = function(gui, corner)
+		local Round = Helpers.Corner(gui)
+		local Fit = function()
+			Round.CornerRadius = UDim.new(0, corner.CornerRadius.Offset / math.max(Helpers.LayoutScale(gui), 0.01))
+		end
+
+		gui:GetPropertyChangedSignal("Visible"):Connect(Fit)
+		Fit()
+	end
+
 	-- Linh: keep the page alone in here, the fade hits everything inside
 	Helpers.GlideScroll = function(scroll, group, first)
 		local New = Helpers.New
@@ -7679,7 +7766,7 @@ end
 							return false
 						end
 					end
-				elseif (Item:IsA("GuiButton") or Item:IsA("ScrollingFrame")) and not Item:IsDescendantOf(group) then
+				elseif (Item:IsA("GuiButton") or Item:IsA("ScrollingFrame")) and not Item:IsDescendantOf(scroll.Parent) then
 					return false
 				end
 			end
@@ -7957,6 +8044,7 @@ end
 				References["Notifications"].Size = UDim2.new(0, 290, 1, -48)
 				References["Notifications"].Name = "Notifications" -- CanvasGroup
 				References["Notifications"].ZIndex = 2
+				References["Notifications"].ClipsDescendants = true
 				References["Notifications"].Parent = References["ScreenGui"] -- StarterGui.ScreenGui.Notifications
 				Theme.GetNoticeCorner()
 				Theme.PlaceNoticeHost(References["Notifications"])
@@ -8514,7 +8602,7 @@ end
 		Shell.DesignHost.Size = UDim2.fromOffset(Theme.GetWindowSize())
 		Shell.DesignHost.Parent = Canvas
 		Theme.AttachScale(Shell.DesignHost)
-		Theme.BindFitWindow(Canvas)
+		Theme.BindFitWindow(Canvas, Shell.DesignHost)
 
 		-- Resize grip (PC only): drag the bottom-right corner to resize the whole window. The top-left
 		-- corner stays put. The size saves with the menu settings; double-click the grip for the default.
@@ -8668,6 +8756,7 @@ end
 		Shell.PageScroll.Position = UDim2.new(0.5, 0, 0.5, -Shell.StatusBarHeight / 2)
 		Shell.PageScroll.Size = UDim2.new(1, -16, 1, -(16 + Shell.StatusBarHeight))
 		Helpers.GlideScroll(Shell.PageScroll, Shell.PageFade)
+		Helpers.KeepSharp(Shell.PageFade, nil, true)
 
 		Shell.BodyPad = Instance.new("UIPadding")
 		Shell.BodyPad.Name = "BodyPad"
@@ -9731,9 +9820,13 @@ end
 		Look.GlowHost.Active = false
 		Look.GlowHost.BackgroundTransparency = 1
 		Look.GlowHost.BorderSizePixel = 0
-		Look.GlowHost.Size = UDim2.fromScale(1, 1)
-		Look.GlowHost.ZIndex = 1
-		Look.GlowHost.Parent = Shell.DesignHost
+		Look.GlowHost.Size = Shell.DesignHost.Size
+		Look.GlowHost.ZIndex = 0
+		Look.GlowHost.Parent = Canvas
+		Theme.AttachScale(Look.GlowHost)
+		Shell.DesignHost:GetPropertyChangedSignal("Size"):Connect(function()
+			Look.GlowHost.Size = Shell.DesignHost.Size
+		end)
 
 		Look.UpdateTopLeftGlow = Helpers.CreateRadialGlow(Look.GlowHost, UDim2.fromScale(0, 0), 820, 500, Theme.GetAccent(), 0.44, 22, 1)
 		Look.UpdateBottomRightGlow = Helpers.CreateRadialGlow(Look.GlowHost, UDim2.fromScale(1, 1), 540, 380, AccentSecond(), 0.14, 16, 1)
@@ -9748,6 +9841,7 @@ end
 		Look.TopSheen.Size = UDim2.new(1, 0, 0, 1)
 		Look.TopSheen.ZIndex = 6
 		Look.TopSheen.Parent = Canvas
+		Helpers.KeepSharp(Canvas, { Shell.DesignHost })
 
 		Look.NavLine = Instance.new("Frame")
 		Look.NavLine.Name = "SkinDivider"
@@ -10238,7 +10332,7 @@ end
 			if Look.Party then
 				Look.Party.Fit()
 			elseif Special then
-				Look.Party = Helpers.CreateParty(Special, Shell.DesignHost, References["Menu"], References["ScrollingFrame"], References["UIListLayout"])
+				Look.Party = Helpers.CreateParty(Special, Look.GlowHost, References["Menu"], References["ScrollingFrame"], References["UIListLayout"])
 				Look.Party.Play()
 			end
 
@@ -12894,6 +12988,7 @@ end
 			SpotVeil.Visible = false
 			SpotVeil.ZIndex = 40
 			SpotVeil.Parent = Shell.DesignHost
+			Helpers.RoundLike(SpotVeil, References["UICorner"])
 
 			local SpotPanel = Instance.new("CanvasGroup")
 			SpotPanel.Name = "Spotlight"
@@ -15583,6 +15678,7 @@ end
 		local Cover = Helpers.New("Frame", { Name = "Gift", BackgroundTransparency = 1, BorderSizePixel = 0, Size = UDim2.fromScale(1, 1), ZIndex = 70 }, Host)
 
 		Cover:SetAttribute("ThemeFixed", true)
+		Helpers.RoundLike(Cover, window.References["UICorner"])
 
 		local Nate = Helpers.PixelArt(Special.Sheet, {
 			AnchorPoint = Vector2.new(29 / 66, 1),
@@ -21511,6 +21607,17 @@ end
 					end
 				end
 			end
+			Object.PanelFade = Helpers.New("CanvasGroup", {
+				Name = "Fade",
+				BackgroundTransparency = 1,
+				Size = UDim2.fromScale(1, 1),
+			}, References["ActionDropdown2"])
+
+			Object.DimPanel = function(on)
+				Object.PanelFade.GroupTransparency = on and 0 or 0.5
+				References["ActionDropdown2"].BackgroundTransparency = on and 0.6 or 0.8
+			end
+
 			do
 				References["ScrollingFrame_3"].AutomaticCanvasSize = Enum.AutomaticSize.Y
 				References["ScrollingFrame_3"].CanvasSize = UDim2.new(0, 0, 0, 0)
@@ -21528,7 +21635,7 @@ end
 				References["ScrollingFrame_3"].BorderSizePixel = 0
 				References["ScrollingFrame_3"].Position = UDim2.new(0.5, 0, 0.5, 0)
 				References["ScrollingFrame_3"].Size = UDim2.new(1, -16, 1, -16)
-				References["ScrollingFrame_3"].Parent = References["ActionDropdown2"] -- StarterGui.ScreenGui.CanvasGroup.Page.ScrollingFrame.SectionFrame.Actions.ActionDropdown2.ScrollingFrame
+				References["ScrollingFrame_3"].Parent = Object.PanelFade -- StarterGui.ScreenGui.CanvasGroup.Page.ScrollingFrame.SectionFrame.Actions.ActionDropdown2.ScrollingFrame
 				do
 					References["UIListLayout_5"].Wraps = true
 					References["UIListLayout_5"].FillDirection = Enum.FillDirection.Horizontal
@@ -21552,7 +21659,7 @@ end
 				References["InputBox_10"].Position = UDim2.new(1, -16, 1, -8)
 				References["InputBox_10"].Size = UDim2.new(0, 100, 0, DropdownSelectAllHeight)
 				References["InputBox_10"].Name = "InputBox" -- ImageButton
-				References["InputBox_10"].Parent = References["ActionDropdown2"] -- StarterGui.ScreenGui.CanvasGroup.Page.ScrollingFrame.SectionFrame.Actions.ActionDropdown2.InputBox
+				References["InputBox_10"].Parent = Object.PanelFade -- StarterGui.ScreenGui.CanvasGroup.Page.ScrollingFrame.SectionFrame.Actions.ActionDropdown2.InputBox
 				do
 					References["Frame_10"].AnchorPoint = Vector2.new(0.5, 0.5)
 					References["Frame_10"].BackgroundColor3 = ControlColor()
@@ -21625,6 +21732,7 @@ end
 				PanelStroke.Color = Theme.Ink(Color3.new(1, 1, 1))
 				PanelStroke.Transparency = 0.9
 				PanelStroke.Parent = References["ActionDropdown2"]
+				Helpers.KeepSharp(Object.PanelFade)
 
 				References["UICorner_22"].Parent = References["ActionDropdown2"] -- StarterGui.ScreenGui.CanvasGroup.Page.ScrollingFrame.SectionFrame.Actions.ActionDropdown2.UICorner
 			end
@@ -21792,7 +21900,7 @@ end
 					local Rose = Accent:Lerp(Theme.Ink(Color3.new(1, 1, 1)), 0.55)
 					local Rest = Locked and 0.96 or ((Check.Hover and not On) and 0.89 or 0.93)
 
-					References["ActionDropdown2"].GroupTransparency = On and 0 or 0.5
+					Object.DimPanel(On)
 					KnobIcon.Visible = false
 
 					Check.Fill.BackgroundColor3 = Accent
@@ -21829,7 +21937,7 @@ end
 
 
 				if config.State then
-					References["ActionDropdown2"].GroupTransparency = 0
+					Object.DimPanel(true)
 	
 					KnobIcon.ImageContent = Content.fromUri(ResolveAsset("rbxassetid://102586401053545"))
 	
@@ -21845,7 +21953,7 @@ end
 					FrameTweenObject.RestoreProperty()
 					Frame2TweenObject.RestoreProperty()
 				else
-					References["ActionDropdown2"].GroupTransparency = 0.5
+					Object.DimPanel(false)
 	
 					KnobIcon.ImageContent = Content.fromUri(ResolveAsset("rbxassetid://116133320586695"))
 	
@@ -25208,6 +25316,7 @@ end
 				Visible = false,
 				ZIndex = 60,
 			}, Host)
+			Helpers.RoundLike(Ui.Veil, WindowObject.References["UICorner"])
 
 			Ui.Panel = Pick.New("CanvasGroup", {
 				Name = "PickerSheet",
