@@ -2,6 +2,11 @@
 
 Newest first. Changed something? Add a line under today: `- Name: what changed`
 
+## 2027-01-02
+
+- Hosvile: lyrics go away while a song is paused, in 3D and on the screen, and the line comes back when you resume
+- Hosvile: when the YouTube and Spotify converter hits its monthly limit, the Music tab tells players to set up their own free Apify key
+
 ## 2026-12-31
 
 - Linh: the menu and key screen don't error anymore if you run them before the game's camera is there

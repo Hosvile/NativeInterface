@@ -335,6 +335,17 @@ Core.ReadConverted = function(rows)
 	return nil, First(Row.errorMessage)
 end
 
+-- Why Apify refused to start -> what the player is told. own: the key is the player's, not the script's
+Core.ConverterTrouble = function(message, own)
+	-- "Monthly usage hard limit exceeded", "... you will exceed your remaining usage"
+	if not string.find(string.lower(message), "usage", 1, true) then
+		return "Converter: " .. message
+	end
+
+	return own and "Your Apify key hit its monthly limit. Raise it at apify.com."
+		or "Converter limit reached. Set up your own free Apify key in the options below."
+end
+
 -- The data in the page of Spotify's embedded player -> title, artist and cover
 Core.ReadSpotify = function(data)
 	for _, key in { "props", "pageProps", "state", "data", "entity" } do
@@ -1600,7 +1611,7 @@ local Start = function(Kit)
 		end
 	end
 
-	-- Draws every board for this moment of the song. Words follow the song's time, so pausing holds them.
+	-- Draws every board for this moment of the song. Words follow the song's time, so a seek redraws them.
 	World.Step = function(now, delta)
 		local Eye = workspace.CurrentCamera.CFrame.Position
 		local Clocked = os.clock()
@@ -2190,7 +2201,7 @@ local Start = function(Kit)
 
 			Trouble = Trouble and Trouble.error
 
-			return nil, type(Trouble) == "table" and type(Trouble.message) == "string" and "Converter: " .. Trouble.message or Why
+			return nil, type(Trouble) == "table" and type(Trouble.message) == "string" and Core.ConverterTrouble(Trouble.message, OwnKey ~= "") or Why
 		end
 
 		local Answer = Decode(Body)
@@ -3991,7 +4002,9 @@ local Start = function(Kit)
 		Lock.Return() -- in case no camera step ran
 		World.View = workspace.CurrentCamera.CFrame
 
-		if Playing ~= Active then
+		local Switched = Playing ~= Active
+
+		if Switched then
 			Playing = Active
 			SetIcon(MainIcon, Active and "pause" or "play")
 			SetIcon(MiniIcon, Active and "pause" or "play")
@@ -4030,10 +4043,15 @@ local Start = function(Kit)
 		local At = Core.LineAt(Lines, Now_ + 0.06)
 		local Mode = Display()
 
-		if At ~= Shown then
+		-- paused: the lyrics leave the world and the screen, and the line comes back with the song
+		if not Active and (Switched or At ~= Shown) then
+			World.Clear()
+		end
+
+		if At ~= Shown or Switched and Active and Lines[At] then
 			Shown = At
 
-			if Mode == "3D" then
+			if Mode == "3D" and Active then
 				local Current = Lines[At]
 
 				if Current then
@@ -4057,7 +4075,7 @@ local Start = function(Kit)
 		Lock.Step(delta, Active)
 		World.Step(Now_, delta)
 		Bars.Step(delta, Loaded, Active)
-		Flat.Enabled = Mode == "Screen" and #Lines > 0
+		Flat.Enabled = Mode == "Screen" and Active and #Lines > 0
 
 		if Flat.Enabled then
 			PaintFlat(Now_)
