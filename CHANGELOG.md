@@ -2,6 +2,10 @@
 
 Newest first. Changed something? Add a line under today: `- Name: what changed`
 
+## 2027-01-03
+
+- Hosvile: a dropdown you clear with Unselect All stays cleared on the next run, also when its options were never shown
+
 ## 2027-01-02
 
 - Hosvile: lyrics go away while a song is paused, in 3D and on the screen, and the line comes back when you resume

@@ -22309,6 +22309,11 @@ end
 				return
 			end
 
+			-- options that were never drawn save nothing themselves, and a cleared list came back on the next run
+			if self.SaveReady then
+				Persist.Remember(Persist.ControlId(config), Persist.ChoiceValue(config, self.ConfigOptions))
+			end
+
 			task.spawn(config.Callback or NoCallback, "__all", nil, Object.ConfigOptions)
 		end
 
